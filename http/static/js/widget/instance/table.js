@@ -11,8 +11,12 @@ export class InstanceTable {
         this.tasks = props.tasks;
     }
 
+    loading() {
+        return `<tr><td colspan="9" style="text-align: center">Loading...</td></tr>`
+    }
+
     refresh(data, func) {
-        $(this.id).html("");
+        $(this.id).html(this.loading());
         console.log("InstanceTable.refresh", data, func);
         new InstanceApi({tasks: this.tasks}).list(this,function (e) {
             $(e.data.id).html(e.data.render(e.resp));
