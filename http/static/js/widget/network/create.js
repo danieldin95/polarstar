@@ -12,9 +12,7 @@ export class NetworkCreate extends FormModal {
     }
 
     render() {
-        this.view = $(this.template());
-        this.container().html(this.view);
-
+        super.render();
         let prefix = {
             fresh: function() {
                 this.selector.find('option').remove();
@@ -47,15 +45,16 @@ export class NetworkCreate extends FormModal {
         <div class="modal-dialog modal-dialog-centered model-md" role="document">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title" id="">Create Network</h5>
+                    <h5 class="modal-title" id="">Create NAT based network</h5>
                 </div>
                 <form name="network-new">
+                    <input type="text" class="d-none" name="mode" value="nat"/>
                     <div id="" class="modal-body">
                         <div class="form-group row">
-                            <label for="name" class="col-sm-4 col-form-label-sm ">Select bridge</label>
+                            <label for="name" class="col-sm-4 col-form-label-sm ">Bridge's name</label>
                             <div class="col-sm-6">
                                 <div class="input-group">
-                                    <select class="" name="name">
+                                    <select class="select-md" name="name">
                                         <option value="virbr0" selected>virbr0</option>
                                         <option value="virbr1">virbr1</option>
                                         <option value="virbr2">virbr2</option>
@@ -64,18 +63,7 @@ export class NetworkCreate extends FormModal {
                             </div>
                         </div>
                         <div class="form-group row">
-                            <label for="mode" class="col-sm-4 col-form-label-sm">Forward mode</label>
-                            <div class="col-sm-6">
-                                <div class="input-group">
-                                    <select class="" name="mode">
-                                        <option value="nat" selected>Firewall NAT</option>
-                                        <option value="bridge">Linux Bridge</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="form-group row">
-                            <label for="address" class="col-sm-4 col-form-label-sm">Address</label>
+                            <label for="address" class="col-sm-4 col-form-label-sm">Address and prefix</label>
                             <div class="col-sm-6">
                                 <div class="input-group">
                                     <input type="text" class="form-control form-control-sm input-number-lg"
@@ -87,13 +75,22 @@ export class NetworkCreate extends FormModal {
                             </div>
                         </div>
                         <div class="form-group row">
-                            <label for="dhcp" class="col-sm-4 col-form-label-sm">Enable DHCP</label>
+                            <label for="dhcp" class="col-sm-4 col-form-label-sm ">DHCP setting</label>
                             <div class="col-sm-6">
                                 <div class="input-group">
-                                    <select class="" name="dhcp">
-                                        <option value="yes" selected>Yes</option>
-                                        <option value="no">No</option>
+                                    <select class="select-md" name="dhcp">
+                                        <option value="yes" selected>enable</option>
+                                        <option value="no">disable</option>
                                     </select>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="form-group row">
+                            <label for="range" class="col-sm-4 col-form-label-sm">Address range</label>
+                            <div class="col-sm-6">
+                                <div class="input-group">
+                                    <input type="text" class="form-control form-control-sm" 
+                                        name="range" value="172.16.1.100,172.16.1.200"/>                                         
                                 </div>
                             </div>
                         </div>
