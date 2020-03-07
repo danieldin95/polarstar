@@ -2,7 +2,7 @@ import {FormModal} from "../form/modal.js";
 import {Option} from "../option.js";
 import {Utils} from "../../com/utils.js";
 
-export class DataStoreCreate extends FormModal {
+export class DirCreate extends FormModal {
     //
     constructor (props) {
         super(props);
@@ -16,7 +16,7 @@ export class DataStoreCreate extends FormModal {
         let name = {
             fresh: function() {
                 this.selector.find('option').remove();
-                for (let i = 1; i <= 16; i++) {
+                for (let i = 1; i <= 9; i++) {
                     let alias = "datastore@"+Utils.iton(i, 2);
                     this.selector.append(new Option(alias, alias));
                 }
@@ -32,15 +32,16 @@ export class DataStoreCreate extends FormModal {
         <div class="modal-dialog modal-dialog-centered model-md" role="document">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title" id="">Create DataStore</h5>
+                    <h5 class="modal-title" id="">New DataStore</h5>
                 </div>
                 <form name="datastore-new">
+                <input type="text" class="d-none" name="type" value="dir"/>
                 <div id="" class="modal-body">
                     <div class="form-group row">
                         <label for="name" class="col-sm-4 col-form-label-sm ">Select datastore</label>
                         <div class="col-sm-6">
                             <div class="input-group">
-                                <select class="" name="name">
+                                <select class="select-lg" name="name">
                                     <option value="datastore@01" selected>datastore@01</option>
                                 </select>
                             </div>

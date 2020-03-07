@@ -2,7 +2,7 @@ import {FormModal} from "../form/modal.js";
 import {Option} from "../option.js";
 
 
-export class NetworkCreate extends FormModal {
+export class NATCreate extends FormModal {
     //
     constructor (props) {
         super(props);
@@ -28,7 +28,7 @@ export class NetworkCreate extends FormModal {
         let name = {
             fresh: function() {
                 this.selector.find('option').remove();
-                for (let i = 0; i <= 16; i++) {
+                for (let i = 0; i < 8; i++) {
                     let alias = "virbr"+i;
                     this.selector.append(new Option(alias, alias));
                 }
@@ -67,7 +67,7 @@ export class NetworkCreate extends FormModal {
                             <div class="col-sm-6">
                                 <div class="input-group">
                                     <input type="text" class="form-control form-control-sm input-number-lg"
-                                           name="address" value="172.16.1.1"/>
+                                           name="address" value="192.168.10.1"/>
                                         <select class="select-unit-right" name="prefix">
                                             <option value="24" selected>/24</option>
                                         </select>
@@ -90,7 +90,7 @@ export class NetworkCreate extends FormModal {
                             <div class="col-sm-6">
                                 <div class="input-group">
                                     <input type="text" class="form-control form-control-sm" 
-                                        name="range" value="172.16.1.100,172.16.1.200"/>                                         
+                                        name="range" value="192.168.10.100,192.168.10.200"/>                                         
                                 </div>
                             </div>
                         </div>
