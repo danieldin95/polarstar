@@ -19,7 +19,7 @@ export class InterfaceTable {
 
     refresh(data, func) {
         $(this.id).html(this.loading());
-        console.log("InterfaceTable.refresh", data, func);
+
         new InterfaceApi({
             tasks: this.tasks,
             instance: this.instance,
