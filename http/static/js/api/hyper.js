@@ -14,9 +14,9 @@ export class HyperApi extends Api {
 
     url(uuid) {
         if (uuid) {
-            return `/api/hyper/${uuid}`
+            return super.url(`/hyper/${uuid}`);
         }
-        return '/api/hyper'
+        return super.url('/hyper');
     }
 
     get(data, func) {
