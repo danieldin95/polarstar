@@ -1,5 +1,5 @@
 Name: lightstar
-Version: 0.5.90
+Version: 0.7.05
 Release: 1%{?dist}
 Summary: LightStar's Project Software
 Group: Applications/Communications
@@ -7,6 +7,7 @@ License: GPL 3.0
 URL: https://github.com/danieldin95/lightstar
 BuildRequires: go
 Requires: libvirt-daemon libvirt qemu-kvm qemu-img
+Conflicts: lightsim
 
 %define _source_dir ${RPM_SOURCE_DIR}/lightstar-%{version}
 
