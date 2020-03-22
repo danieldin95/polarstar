@@ -10,19 +10,15 @@ type ProxyTcp struct {
 	Host string
 }
 
-func (pro ProxyTcp) Url() string {
-	return pro.Host + "/api/proxy/tcp"
+func (api ProxyTcp) Url() string {
+	return api.Host + "/api/proxy/tcp"
 }
 
-func (pro ProxyTcp) Get() []schema.Target {
-	ports := make([]schema.Target, 0, 32)
-	client := pro.NewRequest(pro.Url())
-	r, err := client.Do()
-	if err == nil {
-		libstar.GetJSON(r.Body, &ports)
-	} else {
-		libstar.Error("ProxyTcp.Get %s", err)
+func (api ProxyTcp) Get(data *[]schema.Target) error {
+	client := api.NewRequest(api.Url())
+	if err := api.GetJSON(client, data); err != nil {
+		libstar.Error("DHCPLease.Get %s", err)
+		return err
 	}
-	libstar.Debug("ProxyTcp.Get %s", ports)
-	return ports
+	return nil
 }
