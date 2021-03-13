@@ -19,7 +19,7 @@ export class GraphicsCtl extends Ctl {
         this.name = props.name;
         this.inst = props.uuid;
 
-        this.checkbox = new CheckBox(props);
+        this.checkbox = new CheckBoxCtl(props);
         this.uuids = this.checkbox.uuids;
         this.table = new GraphicsTable({
             id: this.child('#display-table'),
