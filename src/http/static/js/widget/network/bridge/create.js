@@ -15,7 +15,7 @@ export class BridgeCreate extends FormModal {
         <div class="modal-dialog modal-dialog-centered model-md" role="document">
         <div class="modal-content">
             <div class="modal-header">
-                <h7 class="modal-title" id="">{{'create network' | i}}</h7>
+                <h7 class="modal-title" id="">{{'create linux bridge network' | i}}</h7>
             </div>
             <div id="" class="modal-body">
                 <form>
