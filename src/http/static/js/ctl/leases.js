@@ -1,5 +1,4 @@
 import {Ctl} from "./ctl.js";
-import {LeaseApi} from "../api/lease.js";
 import {LeaseTable} from "../widget/lease/table.js";
 import {CheckBox} from "../widget/common/checkbox.js";
 

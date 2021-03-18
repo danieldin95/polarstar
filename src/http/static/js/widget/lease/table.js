@@ -10,7 +10,6 @@ export class LeaseTable extends Widget {
     constructor(props) {
         super(props);
         this.uuid = props.uuid;
-        console.log("LeaseTable", props);
     }
 
     loading() {
