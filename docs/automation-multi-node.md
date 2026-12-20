@@ -276,6 +276,7 @@ starctl --url https://polarstar.example.com:10011 token create env-ci --group en
 | GET | `/api/v1/cluster/environments/{name}/log` | 读取成员的 bootstrap 日志 | 多成员必填 `?member=<成员名>`，返回 `bootstrap`、`log`、`checkedAt` 和可选的 `truncated`。未开始时为 `pending`，不返回完整串口日志 |
 | DELETE | `/api/v1/cluster/environments/{name}` | 删除托管环境并回收成员/网段 | 创建中返回 409 `environment_busy`；先调节点 automation 删除成员（带 `?segmentId=` 防误删新分配），再删除各节点拓扑段，最后删 manager 记录；段回收失败保留记录并标 `partial`/`cleanup_failed` |
 | POST | `/api/v1/cluster/environments/{name}/clone` | 克隆已托管环境 | 202 + `ct-`；`{name}` 必填；沿用源环境的节点/模板/项目/SSH key；有网段时复制网段定义但重置 VNI/段并重新分配 VNI/IP；同名 409 |
+| POST | `/api/v1/cluster/environments/{name}/retry` | 重试失败的托管环境创建 | 仅 `failed` 可重试（其他状态 409 `environment_not_retryable`）；沿用原记录的节点/模板/成员/网段/项目与 owner，清空成员的实例引用和错误，共享 VXLAN 重新分配实例 IP，记录回到 `creating` 并返回 202 `{taskId:"ct-…",name,state:"pending"}`；新 `ct-` 任务与创建使用同一执行/清理路径 |
 | GET | `/api/v1/cluster/tasks`、`/api/v1/cluster/tasks/{ct-id}` | 集群任务列表/详情 | 只返回 `ct-` 任务；非管理员只能看自己的任务；`t-` 或不存在 404 |
 
 Phase A **没有** `POST /cluster/environments/preflight`（仓库预检由节点创建时执行）。Phase C 的推荐流程是在 PolarStar **Create Network** 创建 VXLAN 网络，然后在 Catalog 创建模板时选择该网络；环境请求不再需要声明 `networks[]`。`POST /api/v1/cluster/environments` 仍兼容环境私有 `networks[0]`（`links[]` 非空或多个网络返回 422 `invalid_topology`），但 UI 已改用 Create Network + Template select。
@@ -307,6 +308,7 @@ Phase A 行为细节（与代码一致）：
 1. **同步拒绝**：`name` 非法 400 `invalid_name`；`clone` 非 linked/full 422 `invalid_clone`；缺 template/image 422 `invalid_template`；缺 `project.url` 422 `invalid_project`；显式 `node` 不存在 404 `node_not_found`；显式 node 为 disabled/quarantined/legacy 409 `node_not_placeable`；没有可放置节点 422 `unsatisfiable_constraints`。这些错误不创建 `ct-` 任务。
 2. **简单放置**：显式 `node` 优先；否则在 ready（排除 disabled/quarantined/legacy/unreachable）节点里优先选 facts `include=catalog` 命中的节点，否则退回第一个 ready 候选——模板/镜像缺失由节点创建时精确报错，而不是 manager 预检拦截。
 3. **异步创建**：`ct-` 任务 stage 只有 `create` → `done`（progress 按成员数递增到 100），manager 逐个成员调节点 `POST /api/v1/node/automation/environments`（每个成员 15 分钟 deadline）；成功回填成员 `instance/instanceName/state=ready`，成员失败时清理已创建成员并把记录和成员标 `failed`，节点错误码写入任务。
+   `failed` 记录保留原定义与成员放置，可在修正模板/仓库/节点问题后调用 `POST /api/v1/cluster/environments/{name}/retry`（或 Dashboard 的重试入口）重新排队；清理失败转为 `partial` 的记录不自动重试，仍需先处理残留资源/手动删除。
 4. **删除**：不排队；创建中 409；节点删除失败直接返回（节点 404 视为已不存在），成功才删 manager 记录。
 5. **当前仍不支持的能力**：`Idempotency-Key`、`cleanupPolicy`（当前固定清理已创建成员/段）、`links[]`、多 `networks[]`、OpenLAN provider、节点段状态漂移对账、集群事件（P2）。带一个共享 `networks[0]` 时已支持跨节点成员和 VNI/IPAM。
 

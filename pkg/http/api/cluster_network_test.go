@@ -324,6 +324,34 @@ func TestClusterVXLANNetworkFailureReleasesEnvironmentIPs(t *testing.T) {
 	if _, ok := nodeA.segment(network.VNI); !ok {
 		t.Fatal("failed environment removed the shared segment")
 	}
+	// A retry reserves shared-network addresses again and reuses the stored
+	// member placement instead of leaving the old released IPs attached.
+	nodeB.setFailure(false, false, "")
+	w = call(http.MethodPost, "/api/v1/cluster/environments/mesh/retry", "")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("retry environment = %d %s", w.Code, w.Body.String())
+	}
+	record = waitClusterEnvironment(t, store, "mesh", func(record schema.ClusterEnvironmentRecord) bool {
+		return record.State == "ready"
+	})
+	current, _ = networkStore.Get("lab")
+	if len(current.Allocations) != 2 {
+		t.Fatalf("retried environment allocations = %+v", current.Allocations)
+	}
+	for _, member := range record.Members {
+		if member.State != "ready" || member.IP == "" {
+			t.Fatalf("retried member = %+v", member)
+		}
+		node := nodeA
+		if member.Node == "node-b" {
+			node = nodeB
+		}
+		attachment, ok := node.attachment(clusterMemberEnvironmentName("mesh", member.Name))
+		if !ok || attachment.ID != network.ID || attachment.IP != member.IP {
+			t.Fatalf("retried member %s attachment = %+v (found %v), want id %s ip %s",
+				member.Name, attachment, ok, network.ID, member.IP)
+		}
+	}
 	w = call(http.MethodDelete, "/api/v1/cluster/environments/mesh", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete failed environment = %d %s", w.Code, w.Body.String())

@@ -574,3 +574,151 @@ func TestEnrichEnvironmentInstanceIPFillsVXLANInterface(t *testing.T) {
 		t.Fatalf("node-mismatched interface IP = %q, want empty", other.Interfaces[0].IpAddr)
 	}
 }
+
+func TestClusterEnvironmentRetry(t *testing.T) {
+	password := v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	store := &service.ClusterEnvironments{}
+	if err := store.Load(filepath.Join(t.TempDir(), "environments.json")); err != nil {
+		t.Fatal(err)
+	}
+	old := service.SERVICE.ClusterEnvs
+	service.SERVICE.ClusterEnvs = store
+	t.Cleanup(func() { service.SERVICE.ClusterEnvs = old })
+	var created, deleted []string
+	var calls sync.Mutex
+	failServer := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/node/automation/environments":
+			env := schema.Environment{}
+			if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			calls.Lock()
+			created = append(created, env.Name)
+			fail := env.Name == "lab-server" && failServer
+			calls.Unlock()
+			if fail {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				writeTestJSON(t, w, map[string]interface{}{"error": map[string]string{
+					"code": "invalid_template", "message": "missing template",
+				}})
+				return
+			}
+			env.Instance = "uuid-" + env.Name
+			env.InstanceName = env.Name
+			writeTestJSON(t, w, map[string]interface{}{"environment": env})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/node/automation/environments/"):
+			calls.Lock()
+			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/api/v1/node/automation/environments/"))
+			calls.Unlock()
+			writeTestJSON(t, w, map[string]string{"message": "deleted"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	router := federationRouter()
+	injectNode(t, cluster, schema.ClusterNode{
+		Name: "node-a", URL: server.URL, Token: "tok",
+		Status: schema.NodeStatus{State: schema.NodeStateReady},
+	})
+	call := func(method, target, body string) *httptest.ResponseRecorder {
+		return serveAPI(router, basicRequest(method, "http://lightstar"+target, "admin", password, body))
+	}
+
+	body := `{"name":"lab","node":"node-a","template":"ubuntu","project":{"url":"git@example.com:acme/app.git"},
+		"members":[{"name":"client"},{"name":"server"}]}`
+	w := call("POST", "/api/v1/cluster/environments", body)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create = %d %s", w.Code, w.Body.String())
+	}
+	var first struct {
+		TaskID string `json:"taskId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		record, ok := store.Get("lab")
+		if ok && record.State == "failed" {
+			if len(record.Members) != 2 || record.Members[0].State != "failed" {
+				t.Fatalf("failed record members = %+v", record.Members)
+			}
+			if record.TaskID != first.TaskID {
+				t.Fatalf("failed task id = %q, want %q", record.TaskID, first.TaskID)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("environment did not fail: %+v", record)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	calls.Lock()
+	failServer = false
+	calls.Unlock()
+
+	// Retrying the failed record keeps its name and members but starts a new
+	// ct- task, and finishes with fresh instance references.
+	w = call("POST", "/api/v1/cluster/environments/lab/retry", "")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s", w.Code, w.Body.String())
+	}
+	var retried struct {
+		TaskID string `json:"taskId"`
+		Name   string `json:"name"`
+		State  string `json:"state"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &retried); err != nil {
+		t.Fatalf("decode retry: %v", err)
+	}
+	if !strings.HasPrefix(retried.TaskID, "ct-") || retried.TaskID == first.TaskID ||
+		retried.Name != "lab" || retried.State != "pending" {
+		t.Fatalf("retried = %+v", retried)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		record, ok := store.Get("lab")
+		if ok && record.State == "ready" {
+			if record.TaskID != retried.TaskID || len(record.Members) != 2 {
+				t.Fatalf("retried record = %+v", record)
+			}
+			for _, member := range record.Members {
+				want := clusterMemberEnvironmentName("lab", member.Name)
+				if member.State != "ready" || member.Instance != "uuid-"+want || member.InstanceName != want {
+					t.Fatalf("retried member = %+v, want instance %q", member, want)
+				}
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("environment did not recover after retry: %+v", record)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	calls.Lock()
+	gotCreated := append([]string(nil), created...)
+	gotDeleted := append([]string(nil), deleted...)
+	calls.Unlock()
+	if len(gotCreated) != 4 || gotCreated[0] != "lab-client" || gotCreated[1] != "lab-server" ||
+		gotCreated[2] != "lab-client" || gotCreated[3] != "lab-server" {
+		t.Fatalf("node create sequence = %v", gotCreated)
+	}
+	if len(gotDeleted) != 1 || gotDeleted[0] != "lab-client" {
+		t.Fatalf("cleanup deletes = %v", gotDeleted)
+	}
+
+	// Only a failed environment may be retried; missing records stay 404.
+	w = call("POST", "/api/v1/cluster/environments/lab/retry", "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "environment_not_retryable") {
+		t.Fatalf("retry ready = %d %s", w.Code, w.Body.String())
+	}
+	w = call("POST", "/api/v1/cluster/environments/missing/retry", "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("retry missing = %d %s", w.Code, w.Body.String())
+	}
+}

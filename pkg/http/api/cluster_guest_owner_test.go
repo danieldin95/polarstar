@@ -90,6 +90,20 @@ func TestManagerGuestPasswordEnvironmentSelfService(t *testing.T) {
 		`{"name":"stolen"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("guest clones admin env = %d %s", w.Code, w.Body.String())
 	}
+	// A guest owner can retry its own failed environment, but not another
+	// owner's record.
+	if err := store.Update("guest-env-copy", func(rec *schema.ClusterEnvironmentRecord) {
+		rec.State, rec.Error = "failed", "injected failure"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := call("bob", "bob-secret", "POST", "/api/v1/cluster/environments/admin-env/retry", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("guest retries admin env = %d %s", w.Code, w.Body.String())
+	}
+	if w := call("bob", "bob-secret", "POST", "/api/v1/cluster/environments/guest-env-copy/retry", ""); w.Code != http.StatusAccepted {
+		t.Fatalf("guest retries own env = %d %s", w.Code, w.Body.String())
+	}
+	guestEnvironmentReady(t, "guest-env-copy")
 	if w := call("bob", "bob-secret", "DELETE", "/api/v1/cluster/environments/guest-env-copy", ""); w.Code != http.StatusOK {
 		t.Fatalf("guest deletes own env = %d %s", w.Code, w.Body.String())
 	}

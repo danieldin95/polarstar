@@ -977,12 +977,17 @@ environment network but keeps shared VXLAN networks; deleting a shared network
 reclaims the node segments.
 
 Users with environment write access get a selection column, a per-page select-all and a batch bar
-with **Delete**: only manager-owned environments that are not creating or
-deleting are eligible, so node-local rows are skipped. The batch asks once and
-deletes each eligible managed environment sequentially, reporting created /
-skipped / failed counts and clearing the selection afterwards. A read-only
-session sees the same rows without selection or batch controls. Managed
-environments offer **Clone environment** on the detail page: it opens the create
+with **Retry** and **Delete**: **Retry** applies only to failed manager-owned
+environments and queues a new `ct-` task from the stored definition without
+changing the environment name, members, placement, network or project; **Delete**
+applies to manager-owned environments that are not creating or deleting, so
+node-local rows are skipped. The batch asks once before deleting and runs
+sequentially, reporting succeeded / skipped / failed counts and clearing the
+selection afterwards. A failed managed row also shows a **Retry** button next to
+its state (the detail page has the same action and keeps the error inline if
+the retry is refused), so the failure can be fixed and retried without deleting
+and recreating the environment. A read-only session sees the same rows without
+selection or batch controls. Managed environments offer **Clone environment** on the detail page: it opens the create
 wizard pre-filled from the source with every field editable (name, node,
 template, instances, environment network, project URL/ref/path, deploy keys,
 automation repository, post-create commands and SSH keys), then submits the
@@ -1004,7 +1009,11 @@ can **Delete** a managed environment and confirm removal of the record and its
 instance guests; a running creation task explains why deletion is blocked.
 Direct links to `#/environments/<name>` open the detail page. The environment
 detail card grows with its content (it is not capped at the list tables' 340px
-card height).
+card height). Only a `failed` record can be retried: a retry reuses the stored
+name, owner, members, placement, network allocation and project definition,
+starts a new `ct-` task, and requires the environment write permission for the
+owner (or an administrator). Other states return 409 `environment_not_retryable`;
+a `partial` record with cleanup residue must be deleted or repaired first.
 
 ### Catalog
 

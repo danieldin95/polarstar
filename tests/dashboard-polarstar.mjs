@@ -100,6 +100,15 @@ const environments = [
         project: {url: "git@github.com:acme/repo.git"}, instance: "", instanceName: "",
         createdAt: "2026-12-13T11:00:00+08:00"},
 ];
+// A failed managed environment whose create may be retried from the detail
+// page, the list row or the batch bar. The retry mock mutates this record.
+const failedEnvironment = {
+    managed: true, name: "env-failed", node: "node-a", owner: "bob",
+    template: "ubuntu-24.04", state: "failed", taskId: "t-failed", clone: "linked",
+    createdAt: "2026-12-13T12:30:00+08:00",
+    error: "image ubuntu is not present on node-a",
+    project: {url: "https://github.com/acme/fail"}, members: [],
+};
 // Catalog-backed agent credentials, stored per account. Secrets are write-only:
 // status carries configured/updatedAt plus effective settings, all three
 // providers stay stored and the active default selects the one used by
@@ -589,6 +598,20 @@ const server = createServer(async (req, res) => {
         reply(res, {taskId: "ct-clone-1", name: payload.name, source, state: "pending"}, 202);
         return;
     }
+    if (req.method === "POST" && pathname.startsWith("/api/v1/cluster/environments/") &&
+        pathname.endsWith("/retry")) {
+        const name = decodeURIComponent(pathname.split("/")[5] || "");
+        if (name === "env-failed") {
+            failedEnvironment.state = "creating";
+            failedEnvironment.taskId = "ct-retry-1";
+            failedEnvironment.error = "";
+            reply(res, {taskId: "ct-retry-1", name, state: "pending"}, 202);
+            return;
+        }
+        reply(res, {error: {code: "environment_not_retryable",
+            message: "environment is ready; only a failed environment can be retried"}}, 409);
+        return;
+    }
     if (req.method === "POST" && pathname === "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/export") {
         const payload = JSON.parse(body || "{}");
         reply(res, {
@@ -806,11 +829,7 @@ const server = createServer(async (req, res) => {
             members: []});
         return;
     case "/api/v1/cluster/environments/env-failed":
-        reply(res, {managed: true, name: "env-failed", node: "node-a", owner: "bob",
-            template: "ubuntu-24.04", state: "failed", taskId: "t-failed", clone: "linked",
-            createdAt: "2026-12-13T12:30:00+08:00",
-            error: "image ubuntu is not present on node-a",
-            project: {url: "https://github.com/acme/fail"}, members: []});
+        reply(res, failedEnvironment);
         return;
     case "/api/v1/cluster/tasks/t-busy":
         reply(res, {id: "t-busy", state: "running", stage: "guest", progress: 40});
@@ -818,6 +837,9 @@ const server = createServer(async (req, res) => {
     case "/api/v1/cluster/tasks/t-failed":
         reply(res, {id: "t-failed", state: "failed", stage: "guest", progress: 60,
             error: "clone failed"});
+        return;
+    case "/api/v1/cluster/tasks/ct-retry-1":
+        reply(res, {id: "ct-retry-1", state: "running", stage: "create", progress: 20});
         return;
     case "/api/v1/cluster/tasks/t-1":
         reply(res, {id: "t-1", state: "done", progress: 100});
@@ -2684,8 +2706,81 @@ try {
         $('#env-state').attr('data-state') === 'failed' &&
         $('#env-task-state').text() === 'Failed · guest (60%) · clone failed' &&
         $('#env-body .alert-danger').text().includes('image ubuntu is not present on node-a') &&
-        $('#env-actions [data-action=delete]').length === 1`);
+        $('#env-actions [data-action=delete]').length === 1 &&
+        $('#env-actions [data-action=retry]').length === 1`);
     console.log("PASS a failed environment shows the record and task errors");
+    {
+        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+            "POST", "/api/v1/cluster/environments/env-failed/retry");
+        await click("#env-actions [data-action=retry]");
+        await waitRequests((items) => count(items, "POST",
+            "/api/v1/cluster/environments/env-failed/retry") === before + 1, "environment retry");
+        await waitFor("$('#env-state').attr('data-state') === 'creating' && " +
+            "$('#env-task-state').text() === 'Running · create (20%)'");
+    }
+    await waitFor("($('#lightstar-toast').text() || '').includes('Environment retry queued · task ct-retry-1')");
+    await check("retrying a failed environment from its detail page queues a new task", `
+        location.hash === '#/environments/env-failed' &&
+        $('#env-state').attr('data-state') === 'creating' &&
+        $('#env-task-state').text() === 'Running · create (20%)' &&
+        $('#env-error').hasClass('d-none') &&
+        $('#env-actions [data-action=retry]').length === 0`);
+    console.log("PASS retrying a failed environment reopens its create task");
+
+    // The list row and the batch bar offer the same retry for a failed managed
+    // environment; ready rows are not retryable and node-local rows have no
+    // manager record to retry.
+    failedEnvironment.state = "failed";
+    failedEnvironment.taskId = "t-failed";
+    failedEnvironment.error = "image ubuntu is not present on node-a";
+    environments.push(failedEnvironment);
+    await evaluate("location.hash = '#/environments'");
+    await waitFor("$('#table-body .js-row').length === 3 && " +
+        "$('#table-body tr[data-name=env-failed] [data-environment-retry]').length === 1");
+    await check("the environments list exposes retry on a failed managed row", `
+        $('#table-body tr[data-name=env-failed]').attr('data-state') === 'failed' &&
+        $('#table-body tr[data-name=env-failed] [data-environment-retry]').text().includes('Retry') &&
+        $('#table-body tr[data-name=env-1] [data-environment-retry]').length === 0`);
+    await evaluate("$('#on-all').prop('checked', true).trigger('change')");
+    await waitFor("$('#batch-count').text() === '3 selected' && " +
+        "$('[data-batch-action=retry]').prop('disabled') === false");
+    await check("the batch bar retries only failed managed environments", `
+        $('[data-batch-action=retry]').length === 1 &&
+        $('[data-batch-action=retry]').prop('disabled') === false &&
+        $('[data-batch-action=delete]').prop('disabled') === false`);
+    {
+        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+            "POST", "/api/v1/cluster/environments/env-failed/retry");
+        // Drop the failed row from the list before the batch refresh so the
+        // remaining two rows prove the retried record left the failed state.
+        environments.splice(environments.findIndex((item) => item.name === "env-failed"), 1);
+        await click("#batch-buttons [data-batch-action=retry]");
+        await waitRequests((items) => count(items, "POST",
+            "/api/v1/cluster/environments/env-failed/retry") === before + 1, "batch environment retry");
+        await waitFor("$('#table-body .js-row').length === 2 && " +
+            "$('#lightstar-toast').text().includes('1 succeeded, 0 failed') && " +
+            "$('#lightstar-toast').text().includes('2 skipped')");
+    }
+    console.log("PASS the batch bar retries failed managed environments");
+
+    failedEnvironment.state = "failed";
+    failedEnvironment.taskId = "t-failed";
+    failedEnvironment.error = "image ubuntu is not present on node-a";
+    environments.push(failedEnvironment);
+    await evaluate("$('#refresh').click()");
+    await waitFor("$('#table-body .js-row').length === 3 && " +
+        "$('#table-body tr[data-name=env-failed] [data-environment-retry]').length === 1");
+    {
+        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+            "POST", "/api/v1/cluster/environments/env-failed/retry");
+        environments.splice(environments.findIndex((item) => item.name === "env-failed"), 1);
+        await click('#table-body tr[data-name=env-failed] [data-environment-retry]');
+        await waitRequests((items) => count(items, "POST",
+            "/api/v1/cluster/environments/env-failed/retry") === before + 1, "list environment retry");
+        await waitFor("$('#table-body .js-row').length === 2 && " +
+            "($('#lightstar-toast').text() || '').includes('Environment retry queued · task ct-retry-1')");
+    }
+    console.log("PASS the failed row retries the environment from the list");
 
     // Automation is renamed Catalog; old links redirect and the first tab is
     // guest templates. Catalog is an aggregate view with a Node column and no

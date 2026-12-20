@@ -801,6 +801,83 @@ func (Cluster) DeleteClusterEnvironment(w http.ResponseWriter, r *http.Request) 
 	ResponseMsg(w, 0, "success")
 }
 
+// RetryClusterEnvironment re-runs a failed managed environment creation from
+// its stored definition. The failed attempt already released its members and
+// network allocation, so the same record goes back to creating under a new
+// ct- task; the environment keeps its name, owner, placement and network
+// definition.
+func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
+	user, record, ok := requestedClusterEnvironment(w, r)
+	if !ok {
+		return
+	}
+	// Share the deletion guard: a retry must not race a delete, another retry
+	// or the janitor reclaiming the failed record.
+	if _, busy := clusterEnvironmentDeletes.LoadOrStore(record.Name, true); busy {
+		ErrorJson(w, http.StatusConflict, "environment_busy", errEnvironmentBusy.Error())
+		return
+	}
+	defer clusterEnvironmentDeletes.Delete(record.Name)
+	current, ok := clusterEnvironmentStore().Get(record.Name)
+	if !ok {
+		ErrorJson(w, http.StatusNotFound, "not_found", "cluster environment not found")
+		return
+	}
+	if current.State != "failed" {
+		ErrorJson(w, http.StatusConflict, "environment_not_retryable",
+			fmt.Sprintf("environment is %s; only a failed environment can be retried", current.State))
+		return
+	}
+	if len(current.Members) == 0 {
+		ErrorJson(w, http.StatusConflict, "environment_not_retryable", "environment has no members to retry")
+		return
+	}
+	members := append([]schema.ClusterEnvironmentMember(nil), current.Members...)
+	// A shared VXLAN network releases the member addresses together with the
+	// failed members, so reserve them again before the create task starts.
+	if current.SharedNetwork != "" {
+		if err := releaseClusterEnvironmentIPs(current); err != nil {
+			ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
+			return
+		}
+		if err := allocateClusterEnvironmentIPs(current.Name, current.SharedNetwork, members); err != nil {
+			ErrorJson(w, http.StatusConflict, "invalid_topology", err.Error())
+			return
+		}
+	}
+	for i := range members {
+		m := &members[i]
+		m.Instance, m.InstanceName = "", ""
+		m.State, m.Error = "creating", ""
+	}
+	created := task.CreatePrefix("ct-", "cluster.environment.retry", user.Name)
+	task.Update(created.Id, func(item *task.Task) { item.Target = current.Name })
+	err := clusterEnvironmentStore().Update(current.Name, func(rec *schema.ClusterEnvironmentRecord) {
+		rec.State, rec.Error, rec.TaskID = "creating", "", created.Id
+		rec.Members = members
+		for i := range rec.Networks {
+			for j := range rec.Networks[i].Segments {
+				rec.Networks[i].Segments[j].State, rec.Networks[i].Segments[j].Error = "pending", ""
+			}
+		}
+	})
+	if err != nil {
+		_ = task.Delete(created.Id)
+		if current.SharedNetwork != "" {
+			_ = releaseClusterEnvironmentIPs(current)
+		}
+		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
+		return
+	}
+	go runClusterEnvironmentCreate(created.Id, current.Name, user.Name)
+	w.WriteHeader(http.StatusAccepted)
+	ResponseJson(w, map[string]interface{}{
+		"taskId": created.Id,
+		"name":   current.Name,
+		"state":  task.StatePending,
+	})
+}
+
 // CloneClusterEnvironment creates a copy of a managed environment on its
 // original node.
 func (Cluster) CloneClusterEnvironment(w http.ResponseWriter, r *http.Request) {

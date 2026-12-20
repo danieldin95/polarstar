@@ -411,6 +411,37 @@ class EnvironmentPage extends PolarStarPage {
         });
     }
 
+    // Retry a failed managed environment from its stored definition. The
+    // button stays disabled until the manager answers; callers refresh their
+    // view on success and surface the error on failure.
+    retryEnvironment(name, button, onQueued, onError) {
+        if (!name || !button) {
+            return;
+        }
+        button.prop("disabled", true);
+        this.api.retryEnvironment(name, (resp) => {
+            if (!this.alive) {
+                return;
+            }
+            const task = resp && resp.taskId ? String(resp.taskId) : "—";
+            Alert.success(this.api.tasks, I18N.i("environment retry queued").replace("{task}", task));
+            if (onQueued) {
+                onQueued(resp);
+            }
+        }, (err) => {
+            if (!this.alive) {
+                return;
+            }
+            button.prop("disabled", false);
+            const message = this.reason(err || {});
+            if (onError) {
+                onError(message);
+            } else {
+                Alert.danger(this.api.tasks, message);
+            }
+        });
+    }
+
     cloneModalHTML() {
         return `
         <div id="environment-clone-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true">
@@ -604,6 +635,15 @@ export class Environments extends EnvironmentPage {
                     this.openDetail(item, trigger);
                 }
             });
+        $(this.id("#table-body"))
+            .off("click.polarstar", "[data-environment-retry]")
+            .on("click.polarstar", "[data-environment-retry]", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const button = $(e.currentTarget);
+                const name = String(button.attr("data-environment-retry") || "");
+                this.retryEnvironment(name, button, () => this.refresh());
+            });
         if (!this.writer) {
             return;
         }
@@ -648,6 +688,12 @@ export class Environments extends EnvironmentPage {
             return [];
         }
         return [{
+            action: "retry", label: "retry", icon: "bi-arrow-repeat",
+            filter: (item) => item.managed === true && item.state === "failed",
+            run: (item, done, fail) => {
+                this.api.retryEnvironment(item.name, () => done(), (err) => fail(err));
+            },
+        }, {
             action: "delete", label: "delete", icon: "bi-trash", danger: true,
             filter: (item) => item.managed === true &&
                 item.state !== "creating" && item.state !== "deleting",
@@ -711,6 +757,13 @@ export class Environments extends EnvironmentPage {
                     {{if v.state}}
                     <span class="{{v.stateClass}}" data-state="{{v.state}}"
                           {{if v.error}}title="{{v.error}}"{{/if}}>{{v.stateLabel}}</span>
+                    {{if v.managed && v.writable && v.state === 'failed'}}
+                    <button type="button" class="btn btn-outline-warning btn-sm ml-2"
+                            data-environment-retry="{{v.name}}" title="{{'retry environment' | i}}"
+                            aria-label="{{'retry environment' | i}}">
+                        <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
+                    </button>
+                    {{/if}}
                     {{if v.taskID}}<div class="small text-muted"><code>{{v.taskID}}</code></div>{{/if}}
                     {{else}}—{{/if}}
                 </td>
@@ -2230,6 +2283,11 @@ export class EnvironmentDetail extends EnvironmentPage {
         <div class="row card-body-hdl">
             ${this.view?.writable ? `<div id="env-actions" class="col-auto mr-auto">
                 {{if managed}}
+                {{if state === 'failed'}}
+                <button data-action="retry" type="button" class="btn btn-outline-warning btn-sm">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
+                </button>
+                {{/if}}
                 <button data-action="clone" type="button" class="btn btn-outline-info btn-sm">
                     <i class="bi bi-files" aria-hidden="true"></i>{{'clone environment' | i}}
                 </button>
@@ -2343,6 +2401,16 @@ export class EnvironmentDetail extends EnvironmentPage {
         const action = String(button.attr("data-action") || "");
         if (action === "clone") {
             this.openClone(this.view);
+            return;
+        }
+        if (action === "retry") {
+            const name = this.view ? (this.view.name || this.name) : this.name;
+            this.retryEnvironment(name, button, () => {
+                $(this.id("#env-error")).addClass("d-none").text("");
+                this.refresh();
+            }, (message) => {
+                $(this.id("#env-error")).removeClass("d-none").text(message);
+            });
             return;
         }
         if (action !== "delete") {

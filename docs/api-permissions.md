@@ -215,7 +215,7 @@ secret:r/rw
 ### 3.3.3 Guest 管理自己的环境、catalog 资源与客户机（manager，2026-12-19）
 
 - **范围**：仅 PolarStar 管理面（10011）的 guest 密码会话；节点 listener 的 guest 密码会话仍只读（节点 Codex/目录管理仍由 admin 或带 scope 的 token 负责）。guest-owned token 的权限不变，仍按显式 scope（`env:rw`、`catalog:rw`、`image:rw` 等）控制。
-- **环境**：manager guest 密码会话可以 `GET /api/v1/cluster/environments`（只看到自己的环境）、创建（`POST /api/v1/cluster/environments`，owner 固定为自己）、查看/日志、重命名式克隆（`POST .../{name}/clone`）和删除（`DELETE .../{name}`，包括批量删除）自己名下的环境；其他 owner 的记录返回 404。创建向导的 `*/proxy/api/v1/environment/preflight` 也对该会话放行；环境创建仍只允许引用自己可见（自己或 public）的模板/镜像/密钥。
+- **环境**：manager guest 密码会话可以 `GET /api/v1/cluster/environments`（只看到自己的环境）、创建（`POST /api/v1/cluster/environments`，owner 固定为自己）、查看/日志、重命名式克隆（`POST .../{name}/clone`）、重试失败创建（`POST .../{name}/retry`）和删除（`DELETE .../{name}`，包括批量删除）自己名下的环境；其他 owner 的记录返回 404。创建向导的 `*/proxy/api/v1/environment/preflight` 也对该会话放行；环境创建仍只允许引用自己可见（自己或 public）的模板/镜像/密钥。
 - **Catalog**：manager guest 密码会话可以在节点代理上创建自己的模板/镜像/部署密钥（`POST /api/v1/nodes/{node}/proxy/api/v1/{template,image,secret,...}`）、读取/下载自己的镜像数据与部署密钥公钥、删除自己的资源、对自己资源执行 `catalog/copy`（分发）和 `PUT /api/v1/cluster/{resource}/{id}/owner`（owner 只能为自己，可切换 public/private）；manager 用所有权账本记录 owner=guest，节点侧仍由 manager service token 执行。他人资源在列表/详情中不可见或只读；guest 资源行显示行内操作，公开/他人资源不显示操作；catalog 任务历史对 guest 保持只读（不显示选择框/删除）。**私钥材料不经通用节点代理暴露**：`/proxy/api/v1/secret/{name}/private-key` 对非管理员会话/令牌统一 403（即使是 owner 或 public secret）；catalog copy 在 manager 内部直接用节点 service token 读取私钥，不经过该代理。**datastore 策略**：镜像是跨 owner 共享的基础设施写入目标，image 创建/上传与 catalog copy 的目标 datastore 仍按调用者可选择的 datastore 名称执行（与既有 `image:rw` token 行为一致，不额外按 datastore owner 拒绝）；guest UI 的 Add image 使用过滤后的聚合 datastore 列表（只显示 guest 可见的 datastore，不调用节点本地 legacy 列表），模板/镜像/密钥的引用仍按 owner/public 校验。
 - **客户机**：manager guest 密码会话可以对**自己名下**的客户机执行生命周期操作（`POST /api/v1/cluster/instances/{id}/action`：start/shutdown/reset/destroy）、删除（`DELETE /api/v1/cluster/instances/{id}`）、设置 owner/可见性（`PUT /api/v1/cluster/instances/{id}/owner`，owner 只能为自己，可切换 public/private；不能转给其他账号），以及通过节点代理访问自己的客户机数据：镜像导出（`/proxy/api/v1/instance/{id}/export`）、诊断/日志/diff/bundle（`/proxy/api/v1/instance/{id}/...`）和 `GET/DELETE /proxy/api/v1/bundle/{id}`（按 bundle 的 `instanceUUID` 归属校验；`/api/v1/bundle` 集合仍不可用）。其他 owner 的客户机（即使是 public）对这些写操作、导出和诊断均返回 404；console/SSH 仍只对自己名下的客户机启用。guest-owned token 的权限不变，仍按 `guest:rw` 等显式 scope 控制。
 - **审计**：manager guest 密码会话可读取自己的审计记录（`/api/audit`、`/api/audit/meta`、`/api/audit/export`）；`user` 过滤被强制为自己，`meta` 只返回自己的筛选维度，CSV 只导出自己的记录（§5.7）。guest-owned token 仍不可读。
@@ -421,7 +421,7 @@ token 且有 env:rw                      -> 本账号托管环境及成员客户
 | 网络 | `GET /api/v1/cluster/networks`、`.../networks/{name}`、`POST .../networks`、`.../networks/{name}/action`、`DELETE .../networks/{name}` |
 | 存储 | `GET /api/v1/cluster/datastores`、`.../datastores/{name}`、`.../volumes`、`.../stats`、`DELETE` 存储池/卷 |
 | 目录 | `GET /api/v1/cluster/templates`、`GET /api/v1/cluster/images`、`GET /api/v1/cluster/secrets` |
-| 集群环境 | `GET/POST /api/v1/cluster/environments`、`GET/DELETE .../environments/{name}`、`POST .../clone`、`POST .../{name}/renew`（续期） |
+| 集群环境 | `GET/POST /api/v1/cluster/environments`、`GET/DELETE .../environments/{name}`、`POST .../clone`、`POST .../{name}/retry`（重试失败创建）、`POST .../{name}/renew`（续期） |
 | 集群任务 | `GET /api/v1/cluster/tasks`、`GET/DELETE /api/v1/cluster/tasks/{id}`（DELETE 仅删除已完成/失败记录） |
 | Catalog 分发 | `POST /api/v1/cluster/catalog/copy`（202 + `ct-` 任务，op `cluster.catalog.copy`） |
 | 健康 | `GET /api/v1/cluster/health` |
