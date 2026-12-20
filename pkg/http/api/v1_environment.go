@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -352,6 +354,7 @@ func (EnvV1) EnvironmentClone(w http.ResponseWriter, r *http.Request) {
 	}
 	next := schema.Environment{
 		Name:      strings.TrimSpace(body.Name),
+		Labels:    maps.Clone(source.Labels),
 		Template:  source.Template,
 		Image:     source.Image,
 		Clone:     source.Clone,
@@ -359,6 +362,7 @@ func (EnvV1) EnvironmentClone(w http.ResponseWriter, r *http.Request) {
 		Project:   cloneEnvironmentProject(source.Project),
 		SSHKeys:   append([]string(nil), source.SSHKeys...),
 	}
+	delete(next.Labels, clusterEnvironmentLabel)
 	if next.Template != "" {
 		// The source records the image resolved from its template; the create
 		// path rejects template+image, so carry only the template.
@@ -384,6 +388,11 @@ func cloneEnvironmentProject(project schema.EnvironmentProject) schema.Environme
 // reports the same status and error codes. It returns an HTTP status and error
 // code plus the error when the request is invalid.
 func prepareEnvironmentPlan(req schema.Environment) (environmentPlan, int, string, error) {
+	labels, labelErr := environmentLabels(req.Labels, 1)
+	if labelErr != nil {
+		return environmentPlan{}, 422, "invalid_labels", labelErr
+	}
+	req.Labels = labels
 	req.SegmentID = "" // supplied exclusively by a verified node attachment
 	req.Name = strings.TrimSpace(req.Name)
 	req.Image = strings.TrimSpace(req.Image)
@@ -622,6 +631,15 @@ func createEnvironmentForManager(owner string, req schema.NodeEnvironmentCreate)
 	plan, status, code, err := prepareEnvironmentPlan(req.Environment)
 	if err != nil {
 		return environmentCreationResult{}, status, code, err
+	}
+	// Only the authenticated manager can supply a shared name and member count.
+	if req.ClusterName != "" {
+		count, err := strconv.Atoi(req.Labels["nodes"])
+		if err != nil || count < 1 || !service.ValidCatalogName(req.ClusterName) {
+			return environmentCreationResult{}, 422, "invalid_labels", errors.New("invalid cluster environment name or node count")
+		}
+		plan.Request.Labels["nodes"] = strconv.Itoa(count)
+		plan.Request.Labels[clusterEnvironmentLabel] = req.ClusterName
 	}
 	// The manager alone owns the expiry of a federated environment.
 	plan.Request.ExpiresAt, plan.Request.TTL = "", ""
@@ -877,9 +895,10 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 	// A template supplies image, disk, CPU, memory and initial user, exactly
 	// like POST /api/v1/instance; only the project data is environment-specific.
 	conf := &schema.Instance{
-		Name:  req.Name,
-		Start: "true",
-		Clone: clone,
+		Name:   req.Name,
+		Labels: maps.Clone(req.Labels),
+		Start:  "true",
+		Clone:  clone,
 		CloudInit: &schema.CloudInit{
 			Hostname: req.Name,
 			SSHKeys:  req.SSHKeys,
@@ -904,6 +923,10 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 		}
 		loginUser = image.DefaultUser
 		conf.Image = image.Name
+		if conf.Labels == nil {
+			conf.Labels = make(map[string]string)
+		}
+		conf.Labels[ImageLabel] = image.Name
 		conf.Arch = image.Arch
 		conf.Family = image.OsFamily
 		conf.DataStore = image.Datastore
@@ -935,6 +958,7 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 	// same directory even if the default landing path changes between builds.
 	req.Project.Path = repoPath
 	cfg := bootstrap.Config{
+		Labels:     req.Labels,
 		User:       loginUser,
 		RepoURL:    req.Project.Url,
 		Ref:        req.Project.Ref,

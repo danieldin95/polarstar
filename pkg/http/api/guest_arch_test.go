@@ -130,7 +130,7 @@ func TestImageArchitecture(t *testing.T) {
 		t.Fatalf("conflicting image architecture = %s, %v", code, err)
 	}
 	direct := &schema.Instance{Disks: []schema.Disk{{Source: "ds1:/arm.raw"}}}
-	if err := prepareGuestPlatform(direct, "amd64"); err != nil || direct.Type != "qemu" || direct.Arch != "aarch64" {
+	if err := prepareGuestPlatform(direct, "amd64"); err != nil || direct.Type != "qemu" || direct.Arch != "aarch64" || direct.Labels[ImageLabel] != "arm" {
 		t.Fatalf("direct image platform = %s/%s, %v", direct.Arch, direct.Type, err)
 	}
 	w := httptest.NewRecorder()

@@ -6,6 +6,8 @@
 > 范围：在单节点 Automation Center 保持本地执行器的前提下，为 PolarStar 增加**集群自动化控制面**：把「环境」从单台客户机升级为可跨物理节点的**拓扑环境**（成员、网络、链路、放置与清理策略），并提供集群环境 API、`ct-` 集群任务与阶段化编排。
 > 关联：[多节点统一管理设计](multi-node-management.md)、[多节点管理 MVP](multi-node-mvp.md)、[产品路线图](product-roadmap.md) §4 M13、[AI 原生测试与交付架构](ai-native-test-delivery.md)、[自动化指南](automation.md)。
 
+创建项目环境可参考[项目环境指南](project-enviroment.md)，其中包括跨宿主机 Kubernetes 部署步骤和 PostgreSQL 三节点高可用方案。
+
 <!-- TOC -->
 ## 目录
 
@@ -46,7 +48,7 @@
 | C9 | 放置确定性 | 复用多节点设计的「硬约束过滤 + 整数打分 + tie-break」；Phase A 只支持显式 `node` 或单候选，Phase C 起声明共享网段时成员可显式跨节点放置 |
 | C10 | 分阶段交付 | A：单成员集群环境 CRUD + `ct-`；B：单节点多 VM 拓扑；C：跨节点 VXLAN 放置；D：OpenLAN/provider 插件与 HA |
 
-**当前状态（2026-12-17）**：Phase A 已实现——单成员集群环境 CRUD、`ct-` 任务、节点 automation 联邦、PolarStar Environments 页面（列表/创建/详情/删除）与 `starctl cluster environment`。Phase B1 已实现——`members[]` 多成员单节点环境：manager 把每个成员映射为一个单 VM 节点环境（`<env>-<member>`），按顺序创建并记录成员进度，失败时清理已创建成员，删除/克隆遍历全部成员，PolarStar 创建弹窗支持添加成员行。Phase C 已实现——VXLAN 网络作为 manager 对象在 PolarStar **Create Network** 创建（选择节点、IPv4 子网、MTU、VNI；所选节点自动互相作为 remote，也可逐个添加额外 remote），VNI（`10000–16383`）与静态 IP 记在 `cluster/networks.json`；节点 underlay 优先用 `vxlan-under` 标签，未配置时使用管理地址（节点 URL 的 IPv4 hostname）；逐节点 `POST /api/v1/node/topology/segments` 建 `vr-<vni>` bridge 和 **nolearning** `vni<vni>`，remote 作为 permanent FDB 项显式写入，并在 bridge 端口关闭 learning/hairpin 实现水平分割；模板网络接口下拉选择该网络，环境创建时 manager 解析模板所选网络并为成员自动分配静态 IP，节点把模板 NIC 作为 overlay 网卡并下发 cloud-init network-config；失败回收成员/段并释放 IP，回收失败标 `partial/cleanup_failed`。`links[]`、节点段状态对账、集群事件与 Phase D（OpenLAN/HA）尚未开始。
+**当前状态（2026-12-17）**：Phase A 已实现——单成员集群环境 CRUD、`ct-` 任务、节点 automation 联邦、PolarStar Environments 页面（列表/创建/详情/删除）与 `starctl cluster environment`。Phase B1 已实现——`members[]` 多成员单节点环境：manager 把每个成员映射为一个单 VM 节点环境（`<env>-<member>`），按顺序创建并记录成员进度，失败时清理已创建成员，删除/克隆遍历全部成员，PolarStar 创建弹窗支持添加成员行。Phase C 已实现——VXLAN 网络作为 manager 对象在 PolarStar **Create Network** 创建（选择节点、IPv4 子网、MTU、VNI；所选节点自动互相作为 remote，也可逐个添加额外 remote），VNI（`10000–16383`）与静态 IP 记在 `cluster/networks.json`；节点 underlay 优先用 `vxlan-under` 标签，未配置时使用管理地址（节点 URL 的 IPv4 hostname）；逐节点 `POST /api/v1/node/topology/segments` 建 `vr-<vni>` bridge 和 **nolearning** `vni<vni>`，remote 作为 permanent FDB 项显式写入，并在 bridge 端口关闭 learning/hairpin 实现水平分割；模板网络接口下拉选择该网络，环境创建时 manager 解析模板所选网络并为成员自动分配静态 IP，节点把模板 NIC 作为 overlay 网卡并下发 cloud-init network-config；失败回收成员/段并释放 IP，回收失败标 `partial/cleanup_failed`。`links[]`、节点段状态对账、集群事件与 Phase D（OpenLAN 环境网络插件和 HA）尚未开始。
 
 ## 1. 目标与非目标
 
@@ -67,7 +69,7 @@
 - 不做任意跨节点二层/三层互联；只做自动化拓扑环境所需的**受控 overlay 段**（见 C7 与 `multi-node-management.md` D11 修订）。
 - 不做跨节点热迁移、分布式存储、统一 libvirt 资源池。
 - 不在 manager 上跑 libvirt 或复制节点数据面流量（拓扑段是节点间直连转发，不经 manager）。
-- 支持单节点多成员（每个成员一个单 VM 节点环境）与 PolarStar Create Network 管理的跨节点 VXLAN 网络（Phase C）；模板可选择网络并供环境自动分配静态 IP。环境可另行声明最多 3 个私有网段。`links[]` 和 OpenLAN 尚未实现。
+- 支持单节点多成员（每个成员一个单 VM 节点环境）与 PolarStar Create Network 管理的跨节点 VXLAN 网络（Phase C）；模板可选择网络并供环境自动分配静态 IP。环境可另行声明最多 3 个私有网段。`links[]` 和 OpenLAN 环境网络插件尚未实现。
 
 ## 2. 现状与缺口
 
@@ -98,7 +100,7 @@ P1 的 `pkg/http/api/cluster.go` 的 `Cluster.Environments` 只做 fan-out 聚�
 - Phase C 增加集群级 VNI 分配、每环境最多三个私有网段的 peer 编排、拓扑段生命周期与清理：manager 在环境记录中分配 VNI 和静态 IP，节点通过 `/api/v1/node/topology/segments` 建 bridge/VXLAN 并把期望状态写入 `host.json`。
 - manager 仍未做节点段状态轮询对账，也没有 `links[]`/多网段、跨环境路由或集群事件；`/api/v1/cluster/networks` 仍是只读元数据聚合。
 - 多节点管理设计旧版 D11/§2.2 把「跨节点网络互联」列为非目标；自动化拓扑需要受控例外（本次修订）。
-- 实验室已有 OpenLAN 环境，但 LightStar 目前没有任何 OpenLAN 集成代码。
+- [OpenLAN VPN 接入](openlan.md)由独立 PolarStar 提供，LightStar 节点无需安装 OpenLAN。
 
 ### 2.5 目录、镜像与密钥缺口
 
@@ -254,13 +256,13 @@ Phase A 的 manager 侧文件：`pkg/schema/cluster_environment.go`、`pkg/servi
 | `/api/v1/cluster/templates`、`images`、`secrets` | manager | 目录聚合读取 | `catalog:r` 或集群读权限 |
 | `/api/v1/cluster/environments` | manager | 集群环境创建、查询、删除、克隆和续期 | `env:rw` 限本账号，`cluster:r` 读全部，`cluster:rw` 读写全部 |
 | `/api/v1/cluster/networks` | manager | 聚合节点网络 + 创建/删除管理面 VXLAN 网络 | 读 `cluster:r`，写 `cluster:rw`（`provider=vxlan-mesh` 时由 manager 建段） |
-| `/api/v1/cluster/tasks` | manager | `ct-` 集群任务列表/详情 | `env:rw` 限本账号的环境任务，其他任务需集群读权限 |
+| `/api/v1/cluster/tasks` | manager | `ct-` 集群任务列表/详情 | `env:rw` 可查询本账号的任务 |
 | `/api/v1/cluster/events` | manager | SSE 合并事件（P2） | `cluster:r` |
 | `/api/v1/node/automation/environments` | 节点 | 节点自动化联邦：创建/查询/删除成员环境；带 `attachment` 或 `attachments` 创建还需 `node:networks:rw` | `node:instances:rw` / `node:instances:r`，带 attachment 时追加 `node:networks:rw` |
 | `/api/v1/node/topology/segments` | 节点 | 拓扑段创建/删除/状态（Phase C，节点 service token） | `node:networks:rw` / `node:networks:r` |
 | `/api/v1/environment`（节点本地） | 节点 | 既有单 VM 环境 API，行为不变 | `instance:rw` 等既有规则 |
 
-在 PolarStar 上给自动化账号签发 `env-automation`，只展开为 `catalog:r` 和 `env:rw`。同一账号下的令牌共享托管环境，可为需要相互隔离的流水线分配不同账号。节点调用仍由管理面使用独立的节点 service token 完成。
+在 PolarStar 上给自动化账号签发 `env-automation`，展开为 `catalog:r` 和 `env:rw`。`env:rw` 继承 `guest:rw`，能管理本账号的所有客户机，包括独立实例。同一账号下的令牌共享托管环境，可为需要相互隔离的流水线分配不同账号。节点调用仍由管理面使用独立的节点 service token 完成。
 
 ```bash
 starctl --url https://polarstar.example.com:10011 token create env-ci --group env-automation --expires 24h
@@ -279,6 +281,13 @@ starctl --url https://polarstar.example.com:10011 token create env-ci --group en
 | POST | `/api/v1/cluster/environments/{name}/clone` | 克隆已托管环境 | 202 + `ct-`；`{name}` 必填；沿用源环境的节点/模板/项目/SSH key；有网段时复制网段定义但重置 VNI/段并重新分配 VNI/IP；同名 409 |
 | POST | `/api/v1/cluster/environments/{name}/retry` | 重试失败的托管环境创建 | 仅 `failed` 可重试（其他状态 409 `environment_not_retryable`）；沿用原记录的节点/模板/成员/网段/项目与 owner，清空成员的实例引用和错误，共享 VXLAN 重新分配实例 IP，记录回到 `creating` 并返回 202 `{taskId:"ct-…",name,state:"pending"}`；若环境私有网络的 VNI 已被其他记录或共享网络占用，先分配新的空闲 VNI 再建段；新 `ct-` 任务与创建使用同一执行/清理路径 |
 | GET | `/api/v1/cluster/tasks`、`/api/v1/cluster/tasks/{ct-id}` | 集群任务列表/详情 | 只返回 `ct-` 任务；非管理员只能看自己的任务；`t-` 或不存在 404 |
+
+**实例标签** 使用 `members[].labels` 字符串映射，例如 `{"master":"true","zone":"east"}`。
+无 `members` 的单实例请求使用顶层 `labels`。每个实例最多 32 个自定义标签，键符合
+`^[a-z0-9][a-z0-9._/-]{0,62}$`，值不超过 255 字节且不能含换行或 NUL。
+`lightstar.io/` 前缀保留，`nodes` 始终由管理面根据实例数量重算。节点在项目执行前写入
+`/etc/polar`，每行一个键值对，包含自定义标签、`nodes` 和 `lightstar.io/cluster-environment`。
+按第一个等号分割，避免用 shell 执行文件。文件权限为 0644，请勿传入敏感信息。
 
 **多网段示例**。两个实例共用前端网络，仅数据库实例接入存储网。省略 `members[].networks`
 表示接入全部已声明的私有网络。网段名称须唯一，IPv4 前缀不可重叠。多网卡实例所在节点需
@@ -357,7 +366,7 @@ Phase C 跨节点创建请求示例：
 
 Phase C 网络与模板语义（2026-12-17 改造）：
 
-- **Create Network**：`POST /api/v1/cluster/networks` 支持 `provider:"vxlan-mesh"`（或 `mode:"vxlan"`）。请求字段为 `name`、`dhcp`（必须显式 `false`，VXLAN 不提供 DHCP，使用静态 IPAM）、`nodes[]`、`subnet`（IPv4 CIDR，默认 `10.77.0.0/24`）、`mtu`（默认 `1450`）、`vni`（0 自动，范围 `10000–16383`）和可选的 `remotes[]`。**选中多个节点时，manager 自动把每个节点的 underlay 地址加入 remotes，使选中节点互相成为远端**；`remotes[]` 里额外填写的 IP 也会保留。
+- **Create Network**：`POST /api/v1/cluster/networks` 支持 `provider:"vxlan-mesh"`（或 `mode:"vxlan"`）。请求字段为 `name`、`dhcp`（必须显式 `false`，VXLAN 不提供 DHCP，使用静态 IPAM）、`nodes[]`、`subnet`（IPv4 CIDR，可调整前缀长度，省略时从 `10.77.0.0/24` 依次分配空闲的 `/24`）、`mtu`（默认 `1450`）、`vni`（0 自动，范围 `10000–16383`）和可选的 `remotes[]`。**选中多个节点时，manager 自动把每个节点的 underlay 地址加入 remotes，使选中节点互相成为远端**；`remotes[]` 里额外填写的 IP 也会保留。
 - **underlay**：参与节点优先通过 `labels["vxlan-under"]` 提供 IPv4（旧 `labels["vxlan-ip"]` 作为兼容别名）；**没有配置 `vxlan-under` 时使用管理地址，即节点 URL 的 IPv4 hostname 作为 underlay IP**。若 URL 是 hostname 且没有标签则返回 `invalid_topology`。每节点 segment 的 peer 列表 = 合并后的 `remotes - 本节点 local`，因此选中节点互相为 peer，额外 remote 也会各自加入。
 - **VNI/IPAM**：VNI 与静态 IP 分配记录在 `cluster/networks.json`；环境成员按 `<env>/<member>` 键分配 IP，释放由环境删除/失败回收触发；模板仍引用网络时删除网络返回 409 `network_in_use`。共享 VXLAN 网络与环境私有网络共用同一个 VNI 占用集合：创建环境时先同时检查 `networks.json` 与 `environments.json` 再预留私有网络 VNI（自动分配跳过已占用值，显式冲突同步返回 409 `vni_conflict`），失败环境重试时若原 VNI 已被占用则改分配空闲 VNI。
 - **编辑成员**：`PUT /api/v1/cluster/networks/{name}` 可修改 VXLAN 网络的参与节点（以及可选额外 remotes）；新节点创建 segment，保留节点通过节点 `PUT /api/v1/node/topology/segments/{vni}` 更新 peers，移除节点删除 segment；环境/模板仍引用被移除节点时返回 409 `network_in_use`。
@@ -371,7 +380,7 @@ Phase C 网络与模板语义（2026-12-17 改造）：
 - 任务列表/详情只过滤 `ct-` 前缀：`GET /api/v1/cluster/tasks`、`GET /api/v1/cluster/tasks/{ct-id}`；非管理员只能看到自己的任务，`t-`/不存在返回 404。CLI 没有单独的 `cluster tasks` 子命令，`cluster environment create/clone` 会打印 `ct-`，可用 curl 查询任务进度。
 - Phase A 的任务 stage 只有 `create`（进行中）与 `done`；Phase C 带共享网段时为 `network`（建段）→ `create`（建成员）→ `done`；错误码取节点错误映射（`node_auth`/`node_unavailable`/`node_timeout`/`node_error`/`capability_missing` 等），段失败为 `segment_failed`，清理失败为 `cleanup_failed`。
 - 节点同步创建时，manager 的 `ct-` 任务完成表示客户机已创建。继续查询成员的 `/log`，以 `bootstrap.state` 的 `done` 或 `failed` 判断引导结果。PolarStar 使用已登记的节点凭据按 UUID 核对客户机并读取 `/api/v1/instance/{uuid}/logs/bootstrap`。节点凭据须能读取该实例和日志。
-- `env:rw` 支持[本账号成员客户机读写](api-permissions.md#54-聚合读与-typed-写)。读取 SSH 连接信息不授予 WebSSH 或通用代理权限。
+- `env:rw` 支持[本账号客户机读写及证据包采集](api-permissions.md#54-聚合读与-typed-写)。读取 SSH 连接信息不授予 WebSSH 或通用代理权限。
 - `GET /api/v1/cluster/events`（P2）把各节点 SSE 按 `ce-<seq>` 合并；Phase A 只轮询任务/环境详情，不依赖集群事件。
 
 ### 4.4 节点自动化联邦 API（Phase A）
@@ -519,9 +528,9 @@ type NetworkProvider interface {
 - **删除保护**：节点校验分配 ID、正在创建的 attachment、bridge 上的端口以及 bridge 是否被 libvirt 网络/客户机占用，避免误删外部网络或新分配。
 - **安全**：节点只接受带 `node:networks:*` scope 的节点 service token；manager 仅从已登记节点生成 peer，节点校验 peer/VNI/prefix/MTU。尚未做独立的节点 peer allowlist 校验。
 
-### 6.3 OpenLAN（后续，Phase D）
+### 6.3 OpenLAN 环境网络插件（规划，Phase D）
 
-- 实验室已有 OpenLAN 环境，但仓库当前没有 OpenLAN 集成代码；Phase D 以 `NetworkProvider` 插件接入（`openlan`）。
+- 当前 [OpenLAN 接入](openlan.md)支持通过 VPN 访问节点私网。Phase D 另行规划通过 `NetworkProvider` 插件创建环境网络。
 - 预期能力：由 OpenLAN 提供受控 L2/L3 连接与地址管理，LightStar 侧只创建成员网卡并挂到 OpenLAN 提供的接口/网段；provider 负责与 OpenLAN 控制器交互。
 - 约束：不把 OpenLAN 变成 manager 的强制依赖；默认 provider 仍是 `vxlan-mesh`，OpenLAN 为可选配置。
 

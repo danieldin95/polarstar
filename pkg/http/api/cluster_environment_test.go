@@ -612,6 +612,81 @@ func TestEnrichEnvironmentInstanceIPFillsVXLANInterface(t *testing.T) {
 	}
 }
 
+func TestEnrichEnvironmentInstanceIPMatchesMemberNetworks(t *testing.T) {
+	old := service.SERVICE.ClusterEnvs
+	t.Cleanup(func() { service.SERVICE.ClusterEnvs = old })
+	store := &service.ClusterEnvironments{}
+	service.SERVICE.ClusterEnvs = store
+	if err := store.Add(schema.ClusterEnvironmentRecord{
+		Name: "multi",
+		Networks: []schema.EnvironmentNetwork{
+			{Name: "lab", VNI: 10001},
+			{Name: "other", VNI: 10003},
+			{Name: "data", VNI: 10002},
+		},
+		Members: []schema.ClusterEnvironmentMember{
+			{Instance: "both", Networks: []string{"lab", "data"}, IP: "10.77.0.2", IPs: []string{"10.77.0.2", "10.78.0.2"}},
+			{Instance: "partial", Networks: []string{"lab", "data"}, IP: "10.77.0.3"},
+			{Instance: "data-only", Networks: []string{"data"}, IPs: []string{"10.78.0.4"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		uuid, lab, data string
+	}{
+		{"both", "10.77.0.2", "10.78.0.2"},
+		{"partial", "10.77.0.3", ""},
+		{"data-only", "", "10.78.0.4"},
+	} {
+		t.Run(tc.uuid, func(t *testing.T) {
+			instance := schema.Instance{UUID: tc.uuid, Interfaces: []schema.Interface{
+				{Source: "vr-10002", Device: "vnet7"},
+				{Source: "vr-10001", Device: "vnet6"},
+				{Source: "vr-10003"},
+				{Network: "data"},
+				{Source: "vr-10001", IpAddr: "192.0.2.1"},
+			}}
+			enrichEnvironmentInstanceIP("", &instance)
+			for i, want := range []string{tc.data, tc.lab, "", tc.data, "192.0.2.1"} {
+				if got := instance.Interfaces[i].IpAddr; got != want {
+					t.Errorf("interface %d IP = %q, want %q", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestEnrichEnvironmentInstanceIPSingleNetworkWithoutSelection(t *testing.T) {
+	old := service.SERVICE.ClusterEnvs
+	t.Cleanup(func() { service.SERVICE.ClusterEnvs = old })
+	store := &service.ClusterEnvironments{}
+	service.SERVICE.ClusterEnvs = store
+	if err := clusterNetworkFixture(t).Add(schema.ClusterNetworkRecord{Name: "shared", VNI: 10002}); err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []schema.ClusterEnvironmentRecord{
+		{Name: "legacy", Networks: []schema.EnvironmentNetwork{{Name: "lab", VNI: 10001}},
+			Members: []schema.ClusterEnvironmentMember{{Instance: "a", IP: "10.77.0.2"}}},
+		{Name: "shared", SharedNetwork: "shared",
+			Members: []schema.ClusterEnvironmentMember{{Instance: "b", IP: "10.78.0.2"}}},
+	} {
+		if err := store.Add(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ uuid, bridge, ip string }{
+		{"a", "vr-10001", "10.77.0.2"},
+		{"b", "vr-10002", "10.78.0.2"},
+	} {
+		instance := schema.Instance{UUID: tc.uuid, Interfaces: []schema.Interface{{Source: tc.bridge}}}
+		enrichEnvironmentInstanceIP("", &instance)
+		if got := instance.Interfaces[0].IpAddr; got != tc.ip {
+			t.Errorf("%s IP = %q, want %q", tc.bridge, got, tc.ip)
+		}
+	}
+}
+
 func TestClusterEnvironmentRetry(t *testing.T) {
 	password := v1Fixture(t)
 	cluster := clusterApiFixture(t)

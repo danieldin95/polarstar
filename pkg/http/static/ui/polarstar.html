@@ -42,7 +42,7 @@
             position: sticky;
             top: 0;
             height: 100vh;
-            overflow-y: auto;
+            z-index: 10;
         }
         .polarstar-brand {
             display: flex;
@@ -69,6 +69,7 @@
         .polarstar-menu {
             display: flex;
             flex: 1 1 auto;
+            overflow-y: auto;
             flex-direction: column;
             gap: 2px;
         }
@@ -153,17 +154,59 @@
             width: 1rem;
             text-align: center;
         }
-        /* Signed-in identity at the bottom of the rail, above the version and
-           logout row. The collapsed rail keeps only the avatar (title carries
-           the full "signed in as" identity). */
+        /* Only the section list scrolls, so the account menu can extend
+           beyond a collapsed rail without clipping. */
+        .polarstar-account {
+            flex: 0 0 auto;
+            border-top: 1px solid rgba(127, 127, 127, .22);
+            padding-top: 8px;
+        }
         .polarstar-side-user {
             display: flex;
             align-items: center;
-            gap: 10px;
-            min-width: 0;
-            padding: 10px 8px 6px;
-            margin-top: 4px;
-            border-top: 1px solid rgba(127, 127, 127, .22);
+            gap: 8px;
+            width: 100%;
+            padding: 8px;
+            border: 0;
+            border-radius: 8px;
+            color: inherit;
+            background: transparent;
+            text-align: left;
+            cursor: pointer;
+        }
+        .polarstar-side-user:hover,
+        .polarstar-side-user[aria-expanded="true"],
+        .polarstar-account .dropdown-item:hover,
+        .polarstar-account .dropdown-item:focus {
+            background: rgba(127, 127, 127, .16);
+            color: white;
+        }
+        .polarstar-side-user:focus-visible {
+            outline: 2px solid #38bdf8;
+        }
+        .polarstar-side-user:focus:not(:focus-visible) {
+            outline: none;
+        }
+        .polarstar-account .dropdown-menu {
+            min-width: 190px;
+            padding: 5px;
+            border-radius: 10px;
+            box-shadow: var(--card-shadow);
+            background: #1b1b1b;
+        }
+        .polarstar-account .dropdown-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 9px;
+            border-radius: 6px;
+            font-size: 13px;
+            color: #e3e3e3;
+            cursor: pointer;
+        }
+        .polarstar-account .dropdown-divider {
+            border-color: var(--card-border);
+            margin: 4px;
         }
         /* The avatar carries the signed-in role colour. is-admin/is-guest is
            set by the server fallback and kept in sync by polarstar.js; the
@@ -195,6 +238,7 @@
             box-shadow: inset 0 0 0 1px rgba(251, 191, 36, .45);
         }
         .polarstar-user-text {
+            flex: 1;
             display: flex;
             flex-direction: column;
             min-width: 0;
@@ -211,42 +255,6 @@
             font-size: 11px;
             opacity: .68;
         }
-        /* Version and logout share one row: version on the left, logout on the
-           right, vertically centered. Read-only sessions prepend a lock chip
-           to this row; it stays compact so all three still fit the 210px rail. */
-        .polarstar-side-foot {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            padding: 0 8px 10px;
-            font-size: 11px;
-            line-height: 1.4;
-            color: #8f8f8f;
-        }
-        .polarstar-side-foot a {
-            color: #a6a6a6;
-            text-decoration: none;
-            border-radius: 5px;
-        }
-        .polarstar-side-foot a:hover,
-        .polarstar-side-foot a:focus {
-            color: #eaf6ff;
-            text-decoration: none;
-        }
-        .polarstar-side-foot a:focus-visible {
-            outline: 2px solid rgba(56, 189, 248, .62);
-            outline-offset: 2px;
-        }
-        .polarstar-side-foot #polarstar-readonly {
-            gap: 3px;
-            padding: 1px 6px;
-            font-size: 9.5px;
-            letter-spacing: 0;
-        }
-        .polarstar-side-foot #polarstar-readonly .bi {
-            font-size: 10px;
-        }
         .polarstar-main {
             flex: 1 1 auto;
             min-width: 0;
@@ -255,6 +263,67 @@
            rail is part of the flex shell, so no extra offset applies. */
         .polarstar-main .context {
             margin-left: 0;
+        }
+        #polarstar-about .modal-dialog {
+            max-width: 560px;
+            min-height: calc(100% - 2rem);
+            margin: 1rem auto;
+            width: calc(100% - 2rem);
+            align-items: center;
+        }
+        #polarstar-about .modal-content {
+            border-radius: var(--card-radius);
+            overflow: hidden;
+        }
+        #polarstar-about .close {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            padding: 6px;
+            color: white;
+            text-shadow: none;
+        }
+        #polarstar-about header {
+            padding: 2.5rem 1rem 1.5rem;
+            background: radial-gradient(ellipse at top, #26394e, transparent 72%);
+        }
+        #polarstar-about h1 {
+            font-size: 1.85rem;
+            font-weight: 700;
+        }
+        #polarstar-about h2 {
+            font-size: 1.1rem;
+            line-height: 1.5;
+            color: #bae6fd;
+            text-wrap: balance;
+        }
+        #polarstar-about p {
+            max-width: 30rem;
+            margin-inline: auto;
+            color: #b0bac6;
+            line-height: 1.7;
+            text-wrap: balance;
+        }
+        #polarstar-about dl,
+        #polarstar-about footer {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 1rem 2rem;
+            margin: 0;
+            padding: 1.25rem 0;
+        }
+        #polarstar-about dt {
+            font-size: .75rem;
+            font-weight: 400;
+            color: #a6a6a6;
+        }
+        #polarstar-about dd {
+            margin: .25rem 0 0;
+        }
+        #polarstar-about footer {
+            background: var(--card-head-bg);
+            border-top: 1px solid var(--card-border);
         }
 
         /* Narrow screens collapse the rail into a top bar. */
@@ -303,17 +372,12 @@
                 height: 14px;
                 border-radius: 4px;
             }
-            .polarstar-side-user {
-                flex-basis: 100%;
-                margin-top: 0;
-                padding: 2px 8px;
-                border-top: none;
-                justify-content: flex-end;
-            }
-            .polarstar-side-foot {
-                flex-basis: 100%;
-                justify-content: flex-end;
-                padding: 2px 8px;
+            .polarstar-account {
+                margin-left: auto;
+                width: 190px;
+                max-width: 100%;
+                border: 0;
+                padding: 0;
             }
         }
         /* Table column titles are uppercase on every PolarStar page so the
@@ -387,19 +451,6 @@
             background: rgba(56, 189, 248, .18);
             color: #bae6fd;
         }
-        .polarstar-foot-logout {
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            padding: 2px 4px;
-            margin: -2px -4px -2px 0;
-            white-space: nowrap;
-        }
-        .polarstar-foot-logout:hover,
-        .polarstar-foot-logout:focus {
-            background: rgba(156, 156, 156, .12);
-            color: #eaf6ff;
-        }
         /* Label/value-only detail dialogs (Node details, memberless Environment
            details) center the whole definition block: labels right-aligned and
            values left-aligned, instead of stretching a four/eight-column row
@@ -431,15 +482,12 @@
             text-align: left;
             overflow-wrap: anywhere;
         }
-        /* Read-only session marker: guests and cluster:r tokens browse the
-           same views without any write entry. The chip is inserted by
-           polarstar.js when Permission.canWriteCluster() is false. */
+        /* Read-only sessions retain the lock next to the identity. */
         .polarstar-readonly-chip {
             display: inline-flex;
             align-items: center;
-            gap: 5px;
-            max-width: 100%;
-            padding: 2px 8px;
+            gap: 3px;
+            padding: 1px 5px;
             border: 1px solid rgba(251, 191, 36, .45);
             border-radius: 999px;
             background: rgba(251, 191, 36, .12);
@@ -479,8 +527,8 @@
             }
             html.polarstar-collapsed .polarstar-brand span,
             html.polarstar-collapsed .polarstar-tab-label,
-            html.polarstar-collapsed .polarstar-foot-version,
-            html.polarstar-collapsed .polarstar-foot-logout span {
+            html.polarstar-collapsed .polarstar-user-text,
+            html.polarstar-collapsed .polarstar-user-more {
                 display: none;
             }
             html.polarstar-collapsed .polarstar-brand img {
@@ -523,25 +571,33 @@
                 justify-content: center;
                 padding: 8px 0;
             }
-            html.polarstar-collapsed .polarstar-user-text {
-                display: none;
-            }
-            html.polarstar-collapsed .polarstar-side-foot {
-                justify-content: center;
-                padding: 8px 0;
-            }
-            html.polarstar-collapsed .polarstar-foot-logout {
-                gap: 0;
-                margin: 0;
-                padding: 0;
-                font-size: 14px;
-            }
         }
         /* List pages paginate their tables; let the card grow instead of
            nesting another scrollbar around a short page. */
         .polarstar-page .card-body {
             max-height: none;
             overflow: visible;
+        }
+        #openlan .ol-overview {
+            background: rgba(56, 189, 248, .065);
+            border: 1px solid rgba(56, 189, 248, .17);
+        }
+        #openlan .ol-overview strong {
+            font-variant-numeric: tabular-nums;
+        }
+        #openlan .table th, #openlan .table td {
+            padding: .65rem .8rem;
+            vertical-align: middle;
+            white-space: nowrap;
+        }
+        #openlan input[type=checkbox] {
+            appearance: auto;
+            -webkit-appearance: checkbox;
+            background: none;
+            accent-color: #17a2b8;
+            width: 15px;
+            height: 15px;
+            vertical-align: middle;
         }
         .polarstar-pager {
             display: flex;
@@ -749,20 +805,31 @@
             </a>
             {{ end }}
         </nav>
-        <div class="polarstar-side-user {{.RoleClass}}" id="polarstar-user" role="status"
-             title="Signed in as: {{.User.Name}} ({{.RoleLabel}})"
-             aria-label="Signed in as: {{.User.Name}} ({{.RoleLabel}})">
-            <span class="polarstar-user-avatar" id="polarstar-user-avatar" aria-hidden="true">{{.Initial}}</span>
-            <span class="polarstar-user-text">
-                <span class="polarstar-user-name" id="polarstar-user-name">{{.User.Name}}</span>
-                <span class="polarstar-user-role" id="polarstar-user-role">{{.RoleLabel}}</span>
-            </span>
-        </div>
-        <div class="polarstar-side-foot">
-            <span class="polarstar-foot-version">{{.Version.Version}}</span>
-            <a class="polarstar-foot-logout" href="/ui/login">
-                <i class="bi bi-box-arrow-right" aria-hidden="true"></i><span>Log out</span>
-            </a>
+        <div class="polarstar-account dropup">
+            <button class="polarstar-side-user {{.RoleClass}}" id="polarstar-user" type="button"
+                    data-toggle="dropdown" aria-expanded="false" aria-controls="polarstar-account-menu"
+                    title="Signed in as: {{.User.Name}} ({{.RoleLabel}})"
+                    aria-label="Signed in as: {{.User.Name}} ({{.RoleLabel}})">
+                <span class="polarstar-user-avatar" id="polarstar-user-avatar" aria-hidden="true">{{.Initial}}</span>
+                <span class="polarstar-user-text">
+                    <span class="polarstar-user-name" id="polarstar-user-name">{{.User.Name}}</span>
+                    <span class="polarstar-user-role" id="polarstar-user-role">{{.RoleLabel}}</span>
+                </span>
+                <i class="bi bi-chevron-expand polarstar-user-more" aria-hidden="true"></i>
+            </button>
+            <div class="dropdown-menu" id="polarstar-account-menu" aria-labelledby="polarstar-user">
+                <button id="polarstar-show-about" class="dropdown-item" type="button"
+                        aria-haspopup="dialog" aria-controls="polarstar-about">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    <span data-i18n="about polarstar">About PolarStar</span>
+                    <small class="ml-auto text-muted">{{.Version.Version}}</small>
+                </button>
+                <div class="dropdown-divider"></div>
+                <a class="dropdown-item" href="/ui/login">
+                    <i class="bi bi-box-arrow-right" aria-hidden="true"></i>
+                    <span data-i18n="logout">Log out</span>
+                </a>
+            </div>
         </div>
     </aside>
     <main class="polarstar-main">
@@ -772,6 +839,45 @@
             </div>
         </div>
     </main>
+</div>
+<div id="polarstar-about" class="modal" tabindex="-1" role="dialog" aria-modal="true"
+     aria-hidden="true" data-i18n="[aria-label]about polarstar">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+        <div class="modal-content text-center">
+            <header>
+                <button type="button" class="close" data-dismiss="modal" data-i18n="[aria-label]close">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+                <img src="/static/images/polarstar.svg" width="68" height="68" alt="">
+                <h1 class="mt-3 mb-1">PolarStar</h1>
+                <p class="mb-0" data-i18n="polarstar tagline"></p>
+            </header>
+            <div class="px-4">
+                <h2 data-i18n="brand tagline"></h2>
+                <p data-i18n="polarstar description"></p>
+                <dl>
+                    <div><dt data-i18n="version"></dt><dd>{{.Version.Version}}</dd></div>
+                    {{ if .Version.CommitShort }}
+                    <div><dt data-i18n="commit"></dt><dd>{{.Version.CommitShort}}</dd></div>
+                    {{ end }}
+                    <div><dt data-i18n="license"></dt><dd>
+                        <a href="https://github.com/danieldin95/lightstar/blob/master/LICENSE"
+                           target="_blank" rel="noopener noreferrer">GPL v3</a>
+                    </dd></div>
+                </dl>
+            </div>
+            <footer>
+                <a href="https://github.com/danieldin95/lightstar/tree/master/docs"
+                   target="_blank" rel="noopener noreferrer">
+                    <i class="bi bi-book mr-1" aria-hidden="true"></i><span data-i18n="documentation"></span>
+                </a>
+                <a href="https://github.com/danieldin95/lightstar"
+                   target="_blank" rel="noopener noreferrer">
+                    <i class="bi bi-github mr-1" aria-hidden="true"></i><span data-i18n="source code"></span>
+                </a>
+            </footer>
+        </div>
+    </div>
 </div>
 <!-- JQuery Javascript -->
 <script src="/static/asset/jquery-1.12.4.js"></script>

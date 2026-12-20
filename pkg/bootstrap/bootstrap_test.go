@@ -51,6 +51,37 @@ func flatten(t *testing.T, text string) string {
 	return strings.Join(parts, "\n")
 }
 
+func TestGuestLabels(t *testing.T) {
+	cfg := Config{User: "ubuntu", RepoURL: "https://example.org/k8s", RepoPath: "/home/ubuntu/repo",
+		Labels: map[string]string{"worker": "true", "nodes": "3", "note": "a'=$(echo bad)"}}
+	script, _, err := renderScript(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(script, "polar_tmp=")
+	end := strings.Index(script, `mv -f "$polar_tmp" /etc/polar`)
+	if start < 0 || end <= start || end >= strings.Index(script, "git clone") {
+		t.Fatal("missing pre-clone label file")
+	}
+	dir := t.TempDir()
+	block := strings.ReplaceAll(script[start:end+len(`mv -f "$polar_tmp" /etc/polar`)], "/etc/", dir+"/")
+	if err := exec.Command("bash", "-eu", "-c", block).Run(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "polar"))
+	if err != nil || string(data) != "nodes=3\nnote=a'=$(echo bad)\nworker=true\n" {
+		t.Fatalf("labels: %q, %v", data, err)
+	}
+	rerun, err := RerunCommand(cfg)
+	if err != nil || !strings.Contains(rerun, "worker=true") || !strings.Contains(rerun, "/etc/polar") {
+		t.Fatal("rerun lost labels")
+	}
+	cfg.Labels["note"] = "hello\nmaster=true"
+	if _, err := UserData(cfg); err == nil {
+		t.Fatal("accepted multiline labels")
+	}
+}
+
 func TestUserDataIncludesDeployKeyAndClone(t *testing.T) {
 	data, err := UserData(Config{
 		User:       "ubuntu",
@@ -264,6 +295,98 @@ su() { case "$4" in *"git clone"*) return 0;; *) bash -c "$4";; esac; }
 	}
 	if strings.Contains(transcript, "failed rc=0") {
 		t.Fatalf("a passing stage was reported as failed: %q", transcript)
+	}
+}
+
+func TestPostCreateSingleFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, body string
+		rerun             bool
+		exitCode          int
+	}{
+		{"bare filename", "  xx.sh\r\n", "#!/bin/bash\n[[ -n $BASH_VERSION ]] && echo ran > result\n", false, 0},
+		{"relative path", "k8s/postcreate.sh", "#!/bin/sh\necho ran > result\n", true, 0},
+		{"python shebang", "./setup", "#!/usr/bin/env python3\nwith open('result', 'w') as f: print('ran', file=f)\n", false, 0},
+		{"propagate failure", "fail.sh", "#!/bin/sh\necho ran > result\nexit 17\n", false, 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if strings.Contains(tc.body, "python3") {
+				if _, err := exec.LookPath("python3"); err != nil {
+					t.Skip("python3 unavailable")
+				}
+			}
+			dir := t.TempDir()
+			repo := filepath.Join(dir, "project with space's")
+			file := filepath.Join(repo, strings.TrimSpace(tc.input))
+			if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(repo, ".git"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(tc.body), 0644); err != nil {
+				t.Fatal(err)
+			}
+			logPath := filepath.Join(dir, "bootstrap.log")
+			data, err := UserData(Config{RepoURL: "https://example.org/project.git", RepoPath: repo,
+				PostCreate: tc.input, LogPath: logPath, Rerun: tc.rerun})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := runScriptError(t, data, dir, `install() { return 0; }
+mv() { return 0; }
+su() { case "$4" in *"git clone"*) return 0;; *) /bin/sh -c "$4";; esac; }
+`)
+			if (err != nil) != (tc.exitCode != 0) {
+				t.Fatalf("bootstrap: %v\n%s", err, out)
+			}
+			log, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, transcript, _ := ParseConsole(string(log))
+			if status.Stage != "post-create" || status.ExitCode != tc.exitCode || (status.State == "failed") != (tc.exitCode != 0) {
+				t.Fatalf("status = %+v, transcript = %s", status, transcript)
+			}
+			if info, err := os.Stat(file); err != nil || info.Mode()&0100 == 0 {
+				t.Fatalf("script did not gain execute permission: %v", err)
+			}
+			if result, err := os.ReadFile(filepath.Join(repo, "result")); err != nil || string(result) != "ran\n" {
+				t.Fatalf("result = %q, %v\n%s", result, err, transcript)
+			}
+		})
+	}
+}
+
+func TestPostCreateKeepsShellCommands(t *testing.T) {
+	for _, input := range []string{"bash xx.sh", "xx.sh --flag", "echo ok\nmake", "a&&b", "echo>result", "$AUTO/setup", "X=1"} {
+		if got := postCreateCommand(input); got != input {
+			t.Errorf("rewrote shell command %q as %q", input, got)
+		}
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "project")
+	if err := os.Mkdir(repo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(dir, "outside.sh")
+	for _, file := range []string{outside, filepath.Join(repo, "true")} {
+		if err := os.WriteFile(file, []byte("#!/bin/sh\nexit 9\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "link.sh")); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{"true", "missing-script.sh", "./link.sh"} {
+		cmd := exec.Command("/bin/sh", "-ec", postCreateCommand(input))
+		cmd.Dir = repo
+		if err := cmd.Run(); (err == nil) != (input == "true") {
+			t.Fatalf("unexpected result for %s: %v", input, err)
+		}
+	}
+	if info, err := os.Stat(outside); err != nil || info.Mode()&0111 != 0 {
+		t.Fatalf("changed permissions outside the project: %v", err)
 	}
 }
 

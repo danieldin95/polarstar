@@ -842,19 +842,19 @@ class Suite:
                        "/api/v1/nodes/%s/proxy/api/v1/secret/%s/public-key" %
                        (self.node, urllib.parse.quote(admin_private_secret)), "bob_oa", 404)
 
-        # env-automation = catalog:r + env:rw, no cluster or instance access.
+        # env:rw inherits guest:rw, including guest placement and task reads.
         paths("bob_ea", [
             ("env-automation reads templates", "GET", "/api/v1/cluster/templates?limit=500&fresh=true", 200, None),
             ("env-automation reads images", "GET", "/api/v1/cluster/images?limit=500&fresh=true", 200, None),
             ("env-automation reads secrets", "GET", "/api/v1/cluster/secrets?limit=500&fresh=true", 200, None),
             ("env-automation reads environments", "GET", "/api/v1/cluster/environments?limit=500&fresh=true", 200, None),
             ("env-automation reads own tasks", "GET", "/api/v1/cluster/tasks", 200, None),
-            ("env-automation cannot read nodes", "GET", "/api/v1/nodes", 403, None),
-            ("env-automation cannot read instances", "GET", "/api/v1/cluster/instances?limit=500&fresh=true", 403, None),
+            ("env-automation reads nodes", "GET", "/api/v1/nodes", 200, None),
+            ("env-automation reads instances", "GET", "/api/v1/cluster/instances?limit=500&fresh=true", 200, None),
             ("env-automation cannot read networks", "GET", "/api/v1/cluster/networks?limit=500&fresh=true", 403, None),
-            ("env-automation cannot read datastores", "GET", "/api/v1/cluster/datastores?limit=500&fresh=true", 403, None),
-            ("env-automation cannot read node tasks", "GET", "/api/v1/cluster/node-tasks", 403, None),
-            ("env-automation cannot read health", "GET", "/api/v1/cluster/health", 403, None),
+            ("env-automation reads datastores", "GET", "/api/v1/cluster/datastores?limit=500&fresh=true", 200, None),
+            ("env-automation reads node tasks", "GET", "/api/v1/cluster/node-tasks", 200, None),
+            ("env-automation reads health", "GET", "/api/v1/cluster/health", 200, None),
             ("env-automation cannot manage users", "GET", "/api/user", 403, None),
             ("env-automation proxy collection GET is forbidden", "GET",
              "/api/v1/nodes/%s/proxy/api/v1/template" % self.node, 403, None),
@@ -971,12 +971,12 @@ class Suite:
             ("env:rw reads environments", "GET", "/api/v1/cluster/environments?limit=500&fresh=true", 200, None),
             ("env:rw reads tasks", "GET", "/api/v1/cluster/tasks", 200, None),
             ("env:rw cannot read templates", "GET", "/api/v1/cluster/templates?limit=500&fresh=true", 403, None),
-            ("env:rw cannot read nodes", "GET", "/api/v1/nodes", 403, None),
-            ("env:rw cannot read instances", "GET", "/api/v1/cluster/instances?limit=500&fresh=true", 403, None),
+            ("env:rw reads nodes", "GET", "/api/v1/nodes", 200, None),
+            ("env:rw reads instances", "GET", "/api/v1/cluster/instances?limit=500&fresh=true", 200, None),
             ("env:rw cannot read networks", "GET", "/api/v1/cluster/networks?limit=500&fresh=true", 403, None),
-            ("env:rw cannot read datastores", "GET", "/api/v1/cluster/datastores?limit=500&fresh=true", 403, None),
-            ("env:rw cannot read health", "GET", "/api/v1/cluster/health", 403, None),
-            ("env:rw cannot read node tasks", "GET", "/api/v1/cluster/node-tasks", 403, None),
+            ("env:rw reads datastores", "GET", "/api/v1/cluster/datastores?limit=500&fresh=true", 200, None),
+            ("env:rw reads health", "GET", "/api/v1/cluster/health", 200, None),
+            ("env:rw reads node tasks", "GET", "/api/v1/cluster/node-tasks", 200, None),
         ])
 
         # admin-owned cluster-read, cluster-write and admin-scope token gates.

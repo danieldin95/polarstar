@@ -73,6 +73,11 @@ func (n *Network) GetXMLDesc(_ int) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// PersistentXML excludes runtime-only state and includes pending configuration.
+func (n *Network) PersistentXML() (string, error) {
+	return n.run("net-dumpxml", n.networkRef(), "--inactive")
+}
+
 func (n *Network) GetBridgeName() (string, error) {
 	xmlObj := NewNetworkXMLFromNet(n)
 	if xmlObj == nil {

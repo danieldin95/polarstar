@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -267,6 +268,16 @@ func probeAll() {
 }
 
 func (Cluster) Router(router *mux.Router) {
+	if !localNodeEnabled && os.Getenv("POLARSTAR_OPENLAN_DIR") != "" {
+		router.HandleFunc("/api/v1/cluster/openlan", Cluster{}.OpenLAN).Methods("GET", "PUT")
+		router.HandleFunc("/api/v1/cluster/openlan/plan", Cluster{}.OpenLAN).Methods("POST")
+		router.HandleFunc("/api/v1/cluster/openlan/profile", Cluster{}.OpenLANProfile).Methods("POST")
+		router.HandleFunc("/api/v1/cluster/openlan/lease", Cluster{}.OpenLANLease).Methods("GET")
+		router.HandleFunc("/api/v1/cluster/openlan/lease/renew", Cluster{}.OpenLANLease).Methods("POST")
+		router.HandleFunc("/api/v1/cluster/openlan/connection", Cluster{}.OpenLANConnection).Methods("GET", "PUT")
+		router.HandleFunc("/api/v1/cluster/openlan/connection/test", Cluster{}.OpenLANConnection).Methods("POST")
+		router.HandleFunc("/api/v1/cluster/openlan/connection/create", Cluster{}.OpenLANConnection).Methods("POST")
+	}
 	router.HandleFunc("/api/v1/nodes", Cluster{}.ListNodes).Methods("GET")
 	router.HandleFunc("/api/v1/nodes", Cluster{}.AddNode).Methods("POST")
 	router.HandleFunc("/api/v1/nodes/{node}", Cluster{}.GetNode).Methods("GET")
@@ -296,6 +307,7 @@ func (Cluster) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/cluster/networks/{name}/action", Cluster{}.NetworkAction).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/networks/{name}", Cluster{}.Network).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/networks/{name}", Cluster{}.UpdateNetwork).Methods("PUT", "PATCH")
+	router.HandleFunc("/api/v1/cluster/networks/{name}/dns", Cluster{}.UpdateNetworkDNS).Methods("PUT")
 	router.HandleFunc("/api/v1/cluster/networks/{name}/ports", Cluster{}.NetworkPorts).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/networks/{name}/leases", Cluster{}.NetworkLeases).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/networks/{name}/stats", Cluster{}.NetworkStats).Methods("GET")
@@ -641,27 +653,48 @@ func filterClusterOwnedGuests(items []schema.ClusterInstance, user schema.User) 
 	return out
 }
 
-// clusterGuestReadable checks one node-scoped guest read for an owner-scoped
-// guest session. Administrators and token identities skip the extra node read.
-func clusterGuestReadable(w http.ResponseWriter, r *http.Request, node schema.ClusterNode, id string) bool {
-	user, ok := GetUser(r)
+// Resolve the guest once for owner-scoped operations. Public visibility
+// permits reads only. Pin subsequent requests to the UUID that was checked.
+func scopedGuestTarget(w http.ResponseWriter, r *http.Request, user schema.User, nodeName, id string) (schema.ClusterNode, string, bool) {
+	// Existing environment clients can omit the node for a unique member.
+	if user.Token != "" && HasScope(user, service.ScopeEnvRW) && nodeName == "" && r.URL.Query().Get("node") == "" {
+		for _, record := range clusterEnvironmentStore().List(user.Name) {
+			if record.State != "ready" && record.State != "degraded" {
+				continue
+			}
+			for _, m := range record.Members {
+				if m.Instance != id || m.State != "ready" {
+					continue
+				}
+				if nodeName != "" {
+					ErrorJson(w, http.StatusConflict, "ambiguous_uuid", "select one node with ?node=")
+					return schema.ClusterNode{}, "", false
+				}
+				nodeName = m.Node
+			}
+		}
+	}
+	node, ok := clusterTargetNode(w, r, nodeName)
 	if !ok {
-		ErrorJson(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return false
+		return schema.ClusterNode{}, "", false
 	}
 	if isManagerAdmin(user) || (user.Token != "" && len(user.Scopes) == 0) {
-		return true
+		return node, id, true
 	}
 	instance, err := readNodeInstance(r.Context(), node, id, clusterReadTimeout)
 	if err != nil {
 		writeInstanceLookupError(w, err)
-		return false
+		return schema.ClusterNode{}, "", false
 	}
-	if !clusterResourceVisibleWithPublic(user, instance.Owner, instance.Public) {
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if !clusterResourceVisibleWithPublic(user, instance.Owner, read && instance.Public) {
 		ErrorJson(w, http.StatusNotFound, "instance_not_found", "instance not found")
-		return false
+		return schema.ClusterNode{}, "", false
 	}
-	return true
+	if instance.UUID != "" {
+		id = instance.UUID
+	}
+	return node, id, true
 }
 
 func sanitizeNode(node schema.ClusterNode) schema.ClusterNode {
@@ -1340,15 +1373,25 @@ func nodeRequestRawWithClient(ctx context.Context, node schema.ClusterNode, clie
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		reply, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		limit := int64(512)
+		networkConflict := resp.StatusCode == http.StatusConflict && strings.HasPrefix(path, "/api/v1/node/networks/")
+		if networkConflict {
+			limit = 64 << 10 // The node can return multiple template names.
+		}
+		reply, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 		probe := &probeError{status: resp.StatusCode}
 		var envelope struct {
 			Error struct {
-				Code string `json:"code"`
+				Code         string `json:"code"`
+				ForceAllowed bool   `json:"forceAllowed"`
+				networkTemplateConflict
 			} `json:"error"`
 		}
 		if json.Unmarshal(reply, &envelope) == nil {
 			probe.nodeCode = envelope.Error.Code
+			if networkConflict && probe.nodeCode == "network_in_use" && envelope.Error.ForceAllowed {
+				return nil, &envelope.Error.networkTemplateConflict
+			}
 		}
 		switch resp.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
@@ -1883,18 +1926,11 @@ func writeClusterOpError(w http.ResponseWriter, err error) {
 // that node; without one it resolves the UUID across the cluster, as the
 // design requires (a duplicate UUID is ambiguous and rejected).
 func (Cluster) Instance(w http.ResponseWriter, r *http.Request) {
-	user, ok := authorizeCluster(w, r, service.ScopeEnvRW, service.ScopeGuestRW)
+	user, ok := authorizeCluster(w, r, service.ScopeGuestRW)
 	if !ok {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	if needsEnvironmentGuest(user, r.Method) {
-		if target, ok := requestedEnvironmentGuest(w, r, user, "", id, false); ok {
-			enrichEnvironmentInstanceIP(target.node.Name, &target.guest)
-			ResponseJson(w, schema.ClusterInstance{Node: target.node.Name, Instance: target.guest})
-		}
-		return
-	}
 	if name := strings.TrimSpace(r.URL.Query().Get("node")); name != "" {
 		node, ok := clusterTargetNode(w, r, name)
 		if !ok {
@@ -1993,7 +2029,7 @@ func (Cluster) Instance(w http.ResponseWriter, r *http.Request) {
 // InstanceByName resolves a node-scoped guest name. Names are not globally
 // unique, so ?node= is mandatory.
 func (Cluster) InstanceByName(w http.ResponseWriter, r *http.Request) {
-	user, ok := authorizeCluster(w, r, service.ScopeEnvRW, service.ScopeGuestRW)
+	user, ok := authorizeCluster(w, r, service.ScopeGuestRW)
 	if !ok {
 		return
 	}
@@ -2001,13 +2037,6 @@ func (Cluster) InstanceByName(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(r.URL.Query().Get("node")) == "" {
 		ErrorJson(w, http.StatusConflict, "ambiguous_name",
 			"guest names are node-scoped; pass ?node= to disambiguate")
-		return
-	}
-	if needsEnvironmentGuest(user, r.Method) {
-		if target, ok := requestedEnvironmentGuest(w, r, user, "", id, true); ok {
-			enrichEnvironmentInstanceIP(target.node.Name, &target.guest)
-			ResponseJson(w, schema.ClusterInstance{Node: target.node.Name, Instance: target.guest})
-		}
 		return
 	}
 	node, ok := clusterTargetNode(w, r, "")
@@ -2027,16 +2056,50 @@ func (Cluster) InstanceByName(w http.ResponseWriter, r *http.Request) {
 	ResponseJson(w, schema.ClusterInstance{Node: node.Name, Instance: instance})
 }
 
-// enrichEnvironmentInstanceIP fills the VXLAN interface address from the
-// environment IP ledger. libvirt's interface XML carries the bridge but not the
-// static guest address, so the manager supplies the address on detail reads.
+// memberInterfaceIPs indexes allocated addresses by both bridge and network
+// name. IPs follows the member's selection, which may skip environment networks.
+func memberInterfaceIPs(record schema.ClusterEnvironmentRecord, member schema.ClusterEnvironmentMember) map[string]string {
+	ips := make(map[string]string)
+	if record.SharedNetwork != "" {
+		if shared, ok := clusterNetworkStore().Get(record.SharedNetwork); ok {
+			ips[shared.Bridge()] = member.IP
+			ips[shared.Name] = member.IP
+		}
+		return ips
+	}
+	for _, network := range record.Networks {
+		i := slices.Index(member.Networks, network.Name)
+		if len(member.Networks) == 0 && len(record.Networks) == 1 {
+			i = 0 // Legacy single-network records may omit the selection.
+		}
+		if i < 0 {
+			continue
+		}
+		var ip string
+		if i < len(member.IPs) {
+			ip = member.IPs[i]
+		} else if i == 0 {
+			ip = member.IP
+		}
+		if ip != "" {
+			ips[network.Bridge()] = ip
+			if network.Name != "" {
+				ips[network.Name] = ip
+			}
+		}
+	}
+	return ips
+}
+
+// libvirt's interface XML carries the bridge but omits the static guest IP.
+// Fill missing VXLAN addresses from the environment ledger on detail reads.
 func enrichEnvironmentInstanceIP(node string, instance *schema.Instance) {
 	if instance == nil {
 		return
 	}
 	for _, record := range clusterEnvironmentStore().List("") {
 		for _, member := range record.Members {
-			if member.IP == "" || (node != "" && member.Node != "" && member.Node != node) {
+			if node != "" && member.Node != "" && member.Node != node {
 				continue
 			}
 			byUUID := member.Instance != "" && member.Instance == instance.UUID
@@ -2044,32 +2107,16 @@ func enrichEnvironmentInstanceIP(node string, instance *schema.Instance) {
 			if !byUUID && !byName {
 				continue
 			}
-			bridges := make(map[string]bool)
-			for _, network := range record.Networks {
-				bridges[network.Bridge()] = true
-				if network.Name != "" {
-					bridges[network.Name] = true
-				}
-			}
-			if record.SharedNetwork != "" {
-				if shared, ok := clusterNetworkStore().Get(record.SharedNetwork); ok {
-					network := clusterNetworkEnvironment(shared)
-					bridges[network.Bridge()] = true
-					if network.Name != "" {
-						bridges[network.Name] = true
-					}
-				}
-			}
-			if len(bridges) == 0 {
-				continue
-			}
+			ips := memberInterfaceIPs(record, member)
 			for i := range instance.Interfaces {
 				iface := &instance.Interfaces[i]
 				if iface.IpAddr != "" {
 					continue
 				}
-				if bridges[iface.Source] || bridges[iface.Network] {
-					iface.IpAddr = member.IP
+				if ip := ips[iface.Source]; ip != "" {
+					iface.IpAddr = ip
+				} else {
+					iface.IpAddr = ips[iface.Network]
 				}
 			}
 		}
@@ -2126,7 +2173,7 @@ func writeInstanceLookupError(w http.ResponseWriter, err error) {
 
 // InstanceAction runs a power action on the guest's owning node.
 func (Cluster) InstanceAction(w http.ResponseWriter, r *http.Request) {
-	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW, service.ScopeGuestRW)
+	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeGuestRW)
 	if !ok {
 		return
 	}
@@ -2139,11 +2186,7 @@ func (Cluster) InstanceAction(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	if needsEnvironmentGuest(user, r.Method) && (!guestActionAllowed(body.Action) || body.Action == "undefine") {
-		ErrorJson(w, http.StatusBadRequest, "unsupported_action", "expected a guest power action")
-		return
-	}
-	node, target, ok := scopedGuestTarget(w, r, user, body.Node, id)
+	node, id, ok := scopedGuestTarget(w, r, user, body.Node, id)
 	if !ok {
 		return
 	}
@@ -2166,11 +2209,7 @@ func (Cluster) InstanceAction(w http.ResponseWriter, r *http.Request) {
 		path := "/api/v1/node/instances/" + url.PathEscape(id) + "/action"
 		if err := nodeRequestJSON(node, http.MethodPost, path,
 			map[string]string{"action": body.Action}, nil); err != nil {
-			if target != nil {
-				writeEnvironmentGuestError(w, err)
-			} else {
-				writeClusterOpError(w, err)
-			}
+			writeClusterOpError(w, err)
 			return
 		}
 	}
@@ -2180,12 +2219,12 @@ func (Cluster) InstanceAction(w http.ResponseWriter, r *http.Request) {
 
 // DeleteInstance removes an inactive guest from its owning node.
 func (Cluster) DeleteInstance(w http.ResponseWriter, r *http.Request) {
-	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW, service.ScopeGuestRW)
+	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeGuestRW)
 	if !ok {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	node, target, ok := scopedGuestTarget(w, r, user, "", id)
+	node, id, ok := scopedGuestTarget(w, r, user, "", id)
 	if !ok {
 		return
 	}
@@ -2201,25 +2240,19 @@ func (Cluster) DeleteInstance(w http.ResponseWriter, r *http.Request) {
 	} else {
 		path := "/api/v1/node/instances/" + url.PathEscape(id)
 		if err := nodeRequestJSON(node, http.MethodDelete, path, nil, nil); err != nil {
-			if target != nil {
-				writeEnvironmentGuestError(w, err)
-			} else {
-				writeClusterOpError(w, err)
-			}
+			writeClusterOpError(w, err)
 			return
 		}
 	}
-	if target != nil {
-		if err := target.markDeleted(); err != nil && !errors.Is(err, os.ErrNotExist) {
-			ErrorJson(w, http.StatusInternalServerError, "environment_store", "guest removed but environment update failed")
-			return
-		}
+	if err := markEnvironmentGuestDeleted(node.Name, id); err != nil && !errors.Is(err, os.ErrNotExist) {
+		ErrorJson(w, http.StatusInternalServerError, "environment_store", "guest removed but environment update failed")
+		return
 	}
 	if store := clusterOwnerStore(); store != nil {
+		// A different guest may have the deleted UUID as its name.
 		var err error
-		if target != nil {
-			// Del also matches names. Remove only this exact node and UUID.
-			err = store.Set(node.Name, target.guest.UUID, "", "", "")
+		if _, found := store.Get(node.Name, id); found || !isManagerAdmin(user) {
+			err = store.Set(node.Name, id, "", "", "")
 		} else {
 			err = store.Del(node.Name, id)
 		}
@@ -2312,9 +2345,10 @@ func (Cluster) Networks(w http.ResponseWriter, r *http.Request) {
 	total := len(items)
 	page := pageSlice(items, q.offset, q.limit)
 	ResponseJson(w, schema.ListClusterNetwork{
-		Items:    page,
-		Metadata: newClusterMeta(total, len(page), q.offset, results, errs),
-		Errors:   errs,
+		SuggestedSubnets: suggestedVXLANSubnets(nil),
+		Items:            page,
+		Metadata:         newClusterMeta(total, len(page), q.offset, results, errs),
+		Errors:           errs,
 	})
 }
 
@@ -2361,7 +2395,10 @@ func (Cluster) NetworkAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer net.Free()
-		if err := applyNetworkAction(net, body.Action); err != nil {
+		if err := applyNetworkAction(net, body.Action, queryBool(r, "force")); err != nil {
+			if writeNetworkConflict(w, r, err) {
+				return
+			}
 			status, code := http.StatusInternalServerError, "network_action_failed"
 			if errors.Is(err, errUnsupportedAction) {
 				status, code = http.StatusBadRequest, "unsupported_action"
@@ -2371,9 +2408,14 @@ func (Cluster) NetworkAction(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		path := "/api/v1/node/networks/" + url.PathEscape(name) + "/action"
+		if body.Action == "remove" && queryBool(r, "force") {
+			path += "?force=true"
+		}
 		if err := nodeRequestJSON(node, http.MethodPost, path,
 			map[string]string{"action": body.Action}, nil); err != nil {
-			writeClusterOpError(w, err)
+			if !writeNetworkConflict(w, r, err) {
+				writeClusterOpError(w, err)
+			}
 			return
 		}
 	}
@@ -2394,7 +2436,10 @@ func (Cluster) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 		if _, ok := clusterResourceAllowed(w, r, clusterResourceNetwork, schema.ClusterManagerNode, name, record.Owner); !ok {
 			return
 		}
-		if err := deleteClusterVXLANNetwork(name); err != nil {
+		if err := deleteClusterVXLANNetwork(name, queryBool(r, "force")); err != nil {
+			if writeNetworkConflict(w, r, err) {
+				return
+			}
 			switch {
 			case errors.Is(err, errClusterNetworkInUse):
 				ErrorJson(w, http.StatusConflict, "network_in_use", err.Error())
@@ -2417,14 +2462,22 @@ func (Cluster) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if node.Name == schema.LocalNodeName {
-		if err := localNetworkDelete(name); err != nil {
+		if err := localNetworkDelete(name, queryBool(r, "force")); err != nil {
+			if writeNetworkConflict(w, r, err) {
+				return
+			}
 			ErrorJson(w, http.StatusInternalServerError, "network_delete_failed", err.Error())
 			return
 		}
 	} else {
 		path := "/api/v1/node/networks/" + url.PathEscape(name)
+		if queryBool(r, "force") {
+			path += "?force=true"
+		}
 		if err := nodeRequestJSON(node, http.MethodDelete, path, nil, nil); err != nil {
-			writeClusterOpError(w, err)
+			if !writeNetworkConflict(w, r, err) {
+				writeClusterOpError(w, err)
+			}
 			return
 		}
 	}
@@ -2805,9 +2858,10 @@ func writeClusterEnvironments(w http.ResponseWriter, q clusterQuery, items []sch
 	total := len(items)
 	page := pageSlice(items, q.offset, q.limit)
 	ResponseJson(w, schema.ListClusterEnvironment{
-		Items:    page,
-		Metadata: newClusterMeta(total, len(page), q.offset, results, errs),
-		Errors:   errs,
+		SuggestedSubnets: suggestedVXLANSubnets(nil),
+		Items:            page,
+		Metadata:         newClusterMeta(total, len(page), q.offset, results, errs),
+		Errors:           errs,
 	})
 }
 

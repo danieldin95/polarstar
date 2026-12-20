@@ -564,6 +564,9 @@ func (ins Instance) Post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// Derive catalog references from the resolved source, never from input labels.
+	delete(conf.Labels, ImageLabel)
+	delete(conf.Labels, TemplateLabel)
 	if status, _, err := applyCatalogSource(conf); err != nil {
 		http.Error(w, err.Error(), status)
 		return
@@ -574,6 +577,16 @@ func (ins Instance) Post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dom.Free()
+	if conf.Labels[ImageLabel] != "" {
+		user, _ := GetUser(r)
+		refs := map[string]string{ImageLabel: conf.Labels[ImageLabel]}
+		if name := conf.Labels[TemplateLabel]; name != "" {
+			refs[TemplateLabel] = name
+		}
+		if err := saveInstanceMeta(&schema.Instance{Name: dom.Name}, user.Name, refs, "", ""); err != nil {
+			libstar.Warn("Instance.Post: save catalog references for %s: %v", dom.Name, err)
+		}
+	}
 	if domXML := compute.NewDomainXMLFromDom(dom, true); domXML != nil {
 		ResponseJson(w, domXML)
 	} else {
@@ -687,11 +700,25 @@ func (ins Instance) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dom.Free()
-	if status, err := deleteInstance(dom); err != nil {
+	if status, err := deleteGuestAndMetadata(dom); err != nil {
 		http.Error(w, err.Error(), status)
 		return
 	}
 	ResponseMsg(w, 0, "success")
+}
+
+// Keep metadata until deletion succeeds. An environment that still exists
+// continues to protect its own catalog references independently.
+func deleteGuestAndMetadata(dom *compute.Domain) (int, error) {
+	if status, err := deleteInstance(dom); err != nil {
+		return status, err
+	}
+	if service.SERVICE.Meta != nil {
+		if err := service.SERVICE.Meta.Del(dom.Name); err != nil {
+			return http.StatusInternalServerError, err
+		}
+	}
+	return 0, nil
 }
 
 // deleteInstance removes an inactive guest and its owned disks. It returns an

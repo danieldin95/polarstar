@@ -76,7 +76,8 @@ func TestApplyNetworkXMLDNS(t *testing.T) {
   <forward mode='nat'/>
   <bridge name='ltbrlab' stp='on' delay='0'/>
   <domain name='lab.local'/>
-  <dns><forwarder addr='8.8.8.8'/><forwarder addr='1.1.1.1'/></dns>
+  <dns><forwarder addr='8.8.8.8'/><forwarder addr='1.1.1.1'/>
+    <forwarder domain='corp.lan' addr='192.0.2.53'/></dns>
   <ip address='10.77.0.1' prefix='24'>
     <dhcp><range start='10.77.0.2' end='10.77.0.254'/></dhcp>
   </ip>

@@ -129,8 +129,8 @@ Commands:
         --netmask <mask>         netmask instead of the prefix length
         --dns <addr[,addr]>      upstream DNS servers for the network's dnsmasq
         --domain <name>          local DNS domain, e.g. lab.local
-  network remove <id|name>       remove a network
-  network show|xml|start|stop|undefine|ports <id|name>
+  network remove|undefine <id|name> [--force]  override template references
+  network show|xml|start|stop|ports <id|name>
   network autostart <id|name> <true|false>
   network leases [id|name]       list DHCP leases for one or all networks
 
@@ -836,15 +836,22 @@ func (c *commands) network(args []string) int {
 		}
 		fmt.Printf("created  %s on %s\n", name, *bridge)
 		return 0
-	case "remove":
-		if len(args) != 2 {
-			return c.missing("network remove <id|name>")
+	case "remove", "undefine":
+		if len(args) != 2 && !(len(args) == 3 && args[2] == "--force") {
+			return c.missing("network " + args[0] + " <id|name> [--force]")
 		}
 		path, err := c.resourcePath("/api/network", args[1])
 		if err != nil {
 			return c.fail(err)
 		}
-		raw, err := c.client.Delete(path)
+		query := ""
+		if len(args) == 3 {
+			query = "?force=true"
+		}
+		if args[0] == "undefine" {
+			return c.send("PUT", path+"/remove"+query, nil)
+		}
+		raw, err := c.client.Delete(path + query)
 		if err != nil {
 			return c.fail(err)
 		}

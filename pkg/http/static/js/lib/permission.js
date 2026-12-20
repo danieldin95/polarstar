@@ -358,6 +358,10 @@ export class Permission {
         }
         const scopes = this.scopes();
         const value = String(scope);
+        // Match HasScope without changing literal grants used for token issuance.
+        if ((value === "guest:rw" || value === "guest:r") && scopes.includes("env:rw")) {
+            return true;
+        }
         if (scopes.indexOf("admin") >= 0 || scopes.indexOf(value) >= 0) {
             return true;
         }

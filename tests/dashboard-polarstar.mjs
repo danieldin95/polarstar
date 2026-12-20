@@ -50,7 +50,9 @@ function renderShell(role, scopes = "") {
         .replaceAll("{{.Initial}}", admin ? "A" : "G")
         .replaceAll("{{.RoleLabel}}", admin ? "Administrator" : "Guest")
         .replaceAll("{{.RoleClass}}", admin ? "is-admin" : "is-guest")
-        .replaceAll("{{.Version.Version}}", "test");
+        .replaceAll("{{.Version.Version}}", "test")
+        .replace(/\{\{ if \.Version\.CommitShort \}\}([\s\S]*?)\{\{ end \}\}/, "$1")
+        .replaceAll("{{.Version.CommitShort}}", "1234abcd5678");
 }
 let nodeBState = "ready";
 const guests = [
@@ -59,7 +61,8 @@ const guests = [
     {node: "node-a", uuid: "g-3", name: "cache-1", arch: "x86_64", state: "running", maxCpu: 4, maxMem: 4096, owner: "admin"},
 ];
 const networks = [
-    {node: "node-a", name: "net-a", state: "active", bridge: "virbr0", mode: "nat", type: "nat", address: "192.168.122.1"},
+    {node: "node-a", name: "net-a", state: "active", bridge: "virbr0", mode: "nat", type: "nat",
+        address: "192.168.122.1", dns: ["192.0.2.53"], domain: "old.lan"},
     {node: "node-b", name: "net-b", state: "inactive", bridge: "virbr1", mode: "bridge", type: "bridge"},
 ];
 const vxlanNetworks = [
@@ -232,8 +235,22 @@ function auditRows(params, records = auditRecords) {
 
 const chromeFlags = process.env.LIGHTSTAR_TEST_CHROME_NO_SANDBOX ? ["--no-sandbox"] : [];
 const requests = [];
+const olNodes = {
+    "node-a": {prefix: "192.168.236.0/24", nexthop: "local"},
+    "node-b": {prefix: "192.168.251.0/24", nexthop: "100.100.5.250"},
+};
+const olVPN = {listen: "100.100.5.254:1194", subnet: "192.168.232.0/24", protocol: "tcp", state: "running"};
+const olState = nodes => ({snat: "openvpn", openvpn: olVPN, routes: nodes.map(name => ({
+    ...olNodes[name], metric: 600, nexthop: name === "node-a" ? "192.168.231.1" : "100.100.5.250",
+})), hostPolicy: {nodes: olNodes, vpn: olVPN.subnet}});
+let olCurrent = olState(Object.keys(olNodes));
+let olVisible = false;
+let olMissing = false;
+let olLease = {account:"admin@polar", exists:false, expired:false};
+const olConnection = {url: "https://127.0.0.1:10000", network: "polar", bridge: "192.168.231.1/24"};
 let memberLog = "booting\n".repeat(100);
-
+const memberBundles = new Map();
+let failSecondCapture = true;
 const preflightRequests = [];
 let preflightFailure = false;
 // Catalog distribute: one POST carries the whole selection (one group per
@@ -311,6 +328,50 @@ const server = createServer(async (req, res) => {
     await new Promise((done) => req.on("end", done));
     requests.push({method: req.method, path: pathname + url.search, body, role,
         contentType: req.headers["content-type"] || ""});
+    if (pathname.startsWith("/api/v1/cluster/openlan/connection")) {
+        if (req.method === "GET") reply(res, olConnection);
+        else if (pathname.endsWith("/create")) {
+            olMissing = false;
+            reply(res, {connected: true});
+        } else if (olMissing) reply(res, {error: {code: "openlan_network_missing"}}, 422);
+        else reply(res, {connected: true});
+        return;
+    }
+    if (pathname === "/api/v1/cluster/openlan/plan") {
+        const input = JSON.parse(body);
+        const desired = olState(input.nodes);
+        desired.openvpn = {...olVPN, listen: input.listen.replace(/^:/, "0.0.0.0:")};
+        reply(res, {current: olCurrent, desired, revision: "test-plan"});
+        return;
+    }
+    if (pathname === "/api/v1/cluster/openlan/lease") {
+        assert.equal(req.method, "GET");
+        reply(res, olLease);
+        return;
+    }
+    if (pathname === "/api/v1/cluster/openlan/lease/renew") {
+        assert.equal(req.method, "POST");
+        assert.deepEqual(JSON.parse(body), {leaseTime: olLease.leaseTime, renewDate:"2027-01-15"});
+        olLease.leaseTime = "2027-01-15T10:00:00Z";
+        olLease.renewal = {...olLease.renewal,baseDate:"2027-01-15",defaultDate:"2027-01-22"};
+        reply(res, olLease);
+        return;
+    }
+    if (pathname === "/api/v1/cluster/openlan/profile") {
+        olLease = {account:"admin@polar", exists:true, expired:false, leaseTime:"2027-01-02T10:00:00Z",
+            renewal: {baseDate:"2027-01-02", defaultDate:"2027-01-09", maxDate:"2028-01-01"}};
+        assert.equal(req.method, "POST");
+        assert.equal(req.headers["x-polarstar-profile"], "rotate");
+        res.writeHead(200, {"Content-Type":"application/x-openvpn-profile"});
+        res.end("client\nremote 192.0.2.1 1194\n");
+        return;
+    }
+    if (pathname === "/api/v1/cluster/openlan") {
+        if (olMissing) return reply(res, {error: {code: "openlan_network_missing"}}, 422);
+        if (req.method === "PUT") olCurrent = olState(JSON.parse(body).nodes);
+        reply(res, olCurrent);
+        return;
+    }
     // Users stay administrator-only; a guest must never probe /api/user.
     // Audit is scoped for the guest password session below (own records only),
     // and guests get a self-service /api/v1/token surface for their account.
@@ -469,8 +530,8 @@ const server = createServer(async (req, res) => {
                     message: "deepseek backend returned HTTP 503: no accounts available"}}, 502);
                 return;
             }
-            if (provider === "codex" && entry.authMode === "authjson" &&
-                !String(payload.apiKey || "").trim()) {
+            if (provider === "codex" && payload.authMode === "authjson" &&
+                (!payload.content && entry.authMode !== "authjson" || "apiKey" in payload || "baseUrl" in payload)) {
                 reply(res, {error: {code: "invalid_backend_test_config",
                     message: "codex api key auth is required"}}, 422);
                 return;
@@ -568,9 +629,8 @@ const server = createServer(async (req, res) => {
             return;
         }
     }
-    // Catalog row actions delete through the manager's node proxy. A protected
-    // template and an in-use image are refused until the dialog retries with
-    // ?force=true, exactly like the node catalog API.
+    // The image gains a reference after the list was loaded, while the
+    // template is already marked protected when the dialog opens.
     if (req.method === "DELETE" && pathname.startsWith("/api/v1/nodes/") &&
         pathname.includes("/proxy/api/v1/")) {
         const forced = url.searchParams.get("force") === "true";
@@ -646,6 +706,44 @@ const server = createServer(async (req, res) => {
     if (req.method === "DELETE" && pathname === "/api/v1/cluster/environments/env-busy") {
         reply(res, {error: {code: "environment_busy",
             message: "environment operation is still running"}}, 409);
+        return;
+    }
+    if (["/api/v1/nodes/node-b/proxy/api/v1/instance/g-local/bundle",
+        "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/bundle",
+        "/api/v1/nodes/node-b/proxy/api/v1/instance/g-4/bundle",
+        "/api/v1/nodes/node-a/proxy/api/v1/instance/g-4/bundle",
+        "/api/v1/nodes/node-a/proxy/api/v1/instance/g-9/bundle"].includes(pathname)) {
+        const items = memberBundles.get(pathname) || [];
+        if (req.method === "GET") {
+            reply(res, {items});
+            return;
+        }
+        if (pathname.includes("/g-4/") && failSecondCapture) {
+            failSecondCapture = false;
+            reply(res, {error: {message: "node <busy>"}}, 503);
+            return;
+        }
+        const bundle = {id: "bundle-" + (items.length + 1), reason: url.searchParams.get("reason"),
+            createdAt: "2026-12-14T10:00:00+08:00", snapshotId: "snapshot-1",
+            entries: [{name: "console.log", size: 128, sha256: "a".repeat(64)}]};
+        memberBundles.set(pathname, [bundle, ...items]);
+        reply(res, bundle, 201);
+        return;
+    }
+    if (req.method === "DELETE" && pathname === "/api/v1/cluster/networks/net-a" &&
+        url.searchParams.get("force") !== "true") {
+        reply(res, {error: {code: "network_in_use", network: "net-a", templates: ["dev", "qa"],
+            message: "network still in use", forceAllowed: true}}, 409);
+        return;
+    }
+    if (req.method === "PUT" && pathname === "/api/v1/cluster/networks/net-a/dns") {
+        const config = JSON.parse(body);
+        if (config.dns.includes("invalid")) {
+            reply(res, {error: {message: "invalid DNS server"}}, 400);
+            return;
+        }
+        Object.assign(networks[0], config);
+        reply(res, {code: 0, message: "success"});
         return;
     }
     if (req.method !== "GET") {
@@ -766,9 +864,6 @@ const server = createServer(async (req, res) => {
     case "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/diff":
         reply(res, {equal: true, changes: [], checks: [], generatedAt: "2026-12-14T10:00:00+08:00"});
         return;
-    case "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/bundle":
-        reply(res, {items: []});
-        return;
     case "/api/v1/cluster/instances/g-1/snapshots":
         reply(res, {metadata: meta(), items: [
             {name: "clean", state: "shutoff", isCurrent: true, uptime: "—"},
@@ -784,7 +879,7 @@ const server = createServer(async (req, res) => {
         return;
     }
     case "/api/v1/cluster/instances/g-1/ssh":
-        // Environment-scoped bundles intentionally omit WebSSH.
+        // This node has no WebSSH link.
         reply(res, {host: "192.168.122.10", port: 22, user: "root"});
         return;
     case "/api/v1/cluster/instances/g-9/ssh":
@@ -794,8 +889,8 @@ const server = createServer(async (req, res) => {
             webssh: "/static/sshy/index.html?target=192.168.122.10%3A22&user=root"});
         return;
     case "/api/v1/cluster/networks/net-a":
-        reply(res, {node: "node-a", name: "net-a", state: "active", bridge: "virbr0",
-            mode: "nat", type: "nat", address: "192.168.122.1", prefix: "24",
+        reply(res, {...networks[0], type: "", prefix: "24", netmask: "255.255.255.0",
+            suggestedRange: {start: "192.168.122.2", end: "192.168.122.254"}, suggestedPool: 253,
             uuid: "net-a-uuid", autostart: true});
         return;
     case "/api/v1/cluster/networks/net-a/ports":
@@ -813,7 +908,7 @@ const server = createServer(async (req, res) => {
         const range = url.searchParams.get("range") || "1h";
         const step = range === "24h" ? 300 : range === "6h" ? 60 : 30;
         const end = 1765600000;
-        reply(res, {ports: {total: 1, active: 1}, leases: {used: 1, pool: 100},
+        reply(res, {ports: {total: 1, active: 1}, leases: {used: 1, pool: 0},
             rx: 1024, tx: 2048, start: end - 3600, end, step, points: [
                 {t: end - 2 * step, rx: 512, tx: 1024},
                 {t: end - step, rx: 1024, tx: 2048},
@@ -822,8 +917,8 @@ const server = createServer(async (req, res) => {
     }
     case "/api/v1/cluster/environments/k8s-dev":
         reply(res, {...environments[0], name: "k8s-dev", members: [
-            {name: "master", node: "node-a", template: "ubuntu-24.04"},
-            {name: "worker", node: "node-b", template: "rocky-9"},
+            {name: "master", node: "node-a", template: "ubuntu-24.04", labels: {master: "true", note: "x,y", nodes: "2"}},
+            {name: "worker", node: "node-b", template: "rocky-9", labels: {worker: "true", nodes: "2"}},
         ]});
         return;
     case "/api/v1/cluster/environments/env-1":
@@ -888,9 +983,16 @@ const server = createServer(async (req, res) => {
         });
         return;
     case "/api/v1/cluster/networks": {
+        if (olVisible) {
+            reply(res, {metadata: meta(), items: Object.entries(olNodes).map(([node, n]) => ({
+                node, name: "private", mode: "nat", state: "active", address: n.prefix.replace(".0/24", ".1"),
+                netmask: "255.255.255.0",
+            }))});
+            return;
+        }
         const node = url.searchParams.get("node");
         if (!node) {
-            reply(res, {metadata: meta(), items: networks});
+            reply(res, {metadata: meta(), suggestedSubnets: ["10.77.1.0/24"], items: networks});
             return;
         }
         const items = networks.filter((item) => item.node === node).concat(
@@ -902,7 +1004,7 @@ const server = createServer(async (req, res) => {
         reply(res, {metadata: meta(), items: datastores});
         return;
     case "/api/v1/cluster/environments":
-        reply(res, {metadata: meta(), items: role === "guest" ? environments.concat([guestOwnedEnvironment]) : environments});
+        reply(res, {metadata: meta(), suggestedSubnets: ["10.77.1.0/24", "10.77.2.0/24", "10.77.3.0/24"], items: role === "guest" ? environments.concat([guestOwnedEnvironment]) : environments});
         return;
     case "/api/v1/nodes":
         reply(res, {items: [
@@ -919,7 +1021,7 @@ const server = createServer(async (req, res) => {
                 owner: "admin", defaultCpu: 2, defaultMem: 2048, protected: false,
                 osFamily: "ubuntu", defaultUser: "ubuntu", minDisk: "10GiB",
                 createdAt: "2026-12-13T10:00:00+08:00",
-                interfaces: [{source: "virbr0", model: "virtio"}]},
+                interfaces: [{network: "net-a", source: "old-br", model: "virtio"}, {network: "lab", source: "vr-10000", model: "virtio"}]},
             {node: "node-b", name: "rocky-9", image: "rocky", arch: "x86_64", version: "v1",
                 owner: "admin", defaultCpu: 4, defaultMem: 4096, protected: true,
                 osFamily: "rocky", defaultUser: "root", createdAt: "2026-12-13T11:00:00+08:00",
@@ -1158,20 +1260,26 @@ try {
             html.includes('id="polarstar-user-avatar" aria-hidden="true">A<') &&
             html.includes('id="polarstar-user-role">Administrator<') &&
             html.includes('Signed in as: admin (Administrator)'))`);
-    await check("sidebar avatar carries the admin tint and the footer is one aligned row", `
-        (() => {
-            const avatar = getComputedStyle(document.querySelector('#polarstar-user-avatar'));
-            const user = document.querySelector('#polarstar-user').getBoundingClientRect();
-            const foot = document.querySelector('.polarstar-side-foot').getBoundingClientRect();
-            const version = document.querySelector('.polarstar-foot-version').getBoundingClientRect();
-            const logout = document.querySelector('.polarstar-foot-logout').getBoundingClientRect();
-            return avatar.backgroundColor === 'rgba(56, 189, 248, 0.22)' &&
-                avatar.color === 'rgb(186, 230, 253)' &&
-                Math.abs((version.top + version.height / 2) - (logout.top + logout.height / 2)) <= 2 &&
-                version.left < logout.left &&
-                logout.right <= foot.right + 1 &&
-                user.bottom <= foot.top + 1;
-        })()`);
+    await check("the admin avatar opens one account menu", `
+        $('#polarstar-user-avatar').css('background-color') === 'rgba(56, 189, 248, 0.22)' &&
+        $('#polarstar-user-avatar').css('color') === 'rgb(186, 230, 253)' &&
+        $('#polarstar-user').attr('aria-expanded') === 'false' &&
+        !$('#polarstar-account-menu').is(':visible')`);
+    await click("#polarstar-user");
+    await check("the account menu groups About, version and logout", `
+        $('#polarstar-user').attr('aria-expanded') === 'true' &&
+        $('#polarstar-show-about').is(':visible') &&
+        $('#polarstar-show-about small').text() === 'test' &&
+        $('#polarstar-account-menu a[href="/ui/login"]').is(':visible')`);
+    await click("#polarstar-show-about");
+    await check("About opens over the active page and dismisses the menu", `
+        $('#polarstar-about.show').attr('aria-label') === 'About PolarStar' &&
+        !$('#polarstar-account-menu').is(':visible') &&
+        location.hash === '#/guests' && $('#table-body .js-row').length === 3`);
+    await click("#polarstar-about .close");
+    await check("closing About restores focus without leaving a backdrop", `
+        document.activeElement.id === 'polarstar-user' &&
+        !$('#polarstar-about').is(':visible') && !$('.modal-backdrop').length`);
 
     await check("bulk bar is hidden until a row is selected", `
         $('#batch-bar').hasClass('d-none') && $('#batch-count').text() === '0 selected'`);
@@ -1230,7 +1338,190 @@ try {
     await check("filtering drops the selection", `
         $('#batch-bar').hasClass('d-none') && $('#table-body .js-row').length === 1`);
 
-    await evaluate("location.hash = '#/networks'");
+    olVisible = true;
+    await click('[data-tab="networks"]');
+    await waitFor("$('#access-lease').text().includes('admin@polar')");
+    await check("Access Network and Virtual Networks have separate panels", `
+        $('#index > #access-network.card + #page-card.card').length === 1 &&
+        $('#access-network > .card-header #access-title').text().trim() === 'Access Network' &&
+        $('#access-network > .card-body #access-status').length === 1 &&
+        $('#page-card > .card-header .page-head-title').text().trim() === 'Virtual networks' &&
+        $('#page-card > .card-body #table-body').length === 1`);
+    await check("Access Network explains private access and offers the first profile", `
+        $('#access-network .page-head-desc').text().includes('private network') &&
+        $('#access-network .page-head-desc').text().includes('OpenLAN') &&
+        $('#access-status').text().includes('192.168.232.0/24') && $('#access-status').text().includes('192.168.251.0/24') &&
+        $('#access-lease #ol-download:visible').text().trim() === 'Download profile' &&
+        $('#access-lease').text().includes('24 hours') && !$('#access-lease time').length`);
+    await check("the network name is the only link to OpenLAN", `
+        $('#access-status a#access-vpn:not(.btn)').text() === 'polar' &&
+        !$('#access-network').text().includes('Manage Access') &&
+        Math.abs($('#access-title').offset().left - $('#page-card .page-head-title').offset().left) < 1 &&
+        $('#access-vpn').attr('href') === '#/openlan' && $('[href="#/openlan"]').length === 1 &&
+        !$('#access-edit,#ol-renew').length`);
+    await click("#access-lease #ol-download");
+    await waitFor("$('#ol-download-title').text() === 'Download profile'");
+    await click("#ol-download-modal [data-dismiss]");
+    const originalRoutes = olCurrent.routes;
+    olCurrent.routes = originalRoutes.concat([1, 2, 3, 4].map(n => ({prefix: '10.10.' + n + '.0/24'})));
+    await click("#refresh");
+    await waitFor("$('#access-routes').text().includes('+3')");
+    await check("narrow access summaries wrap route pairs and count the remaining routes", `(() => {
+        const block = $('#access-routes').css('width', '220px')[0];
+        const routes = block.querySelectorAll('.text-nowrap');
+        return routes.length === 3 && routes[1].offsetTop > routes[0].offsetTop &&
+            block.scrollWidth <= block.clientWidth && routes[0].parentElement.textContent === 'node-a · 192.168.236.0/24';
+    })()`);
+    olCurrent.routes = originalRoutes;
+    olMissing = true;
+    await click("#refresh");
+    await waitFor("$('#access-state').text().includes('Network polar is missing')");
+    await check("a missing network keeps the management link and clears stale profile actions", `
+        $('#access-vpn:visible').text() === 'polar' && !$('#access-lease,#access-routes,#ol-download').length`);
+    olMissing = false;
+    assert.ok(!requests.some(r => r.method !== "GET" && r.path.includes("/cluster/openlan")));
+    const checkAccessButtons = selector => check("dark access actions in " + selector, `(() => {
+        const buttons = $('${selector}').find('button:visible, a.btn:visible').get();
+        return buttons.length > 0 && buttons.every(button => {
+            const rgb = getComputedStyle(button).backgroundColor.match(/\\d+/g).slice(0, 3).map(Number);
+            return button.classList.contains('btn-outline-dark') && Math.max(...rgb) < 70;
+        });
+    })()`);
+    await click("#access-vpn");
+    await waitFor("$('#ol-lease').text().includes('admin@polar')");
+    await checkAccessButtons("#openlan");
+    await click("#ol-edit");
+    await waitFor("$('#ol-url').val() === 'https://127.0.0.1:10000'");
+    await check("connection settings identify polar without disclosing stored credentials", `
+        $('#ol-token').val() === '' && $('#ol-token').attr('type') === 'password' &&
+        $('#ol-access-fields').text().includes('polar') && $('#ol-access-fields code').text() === '192.168.231.1/24' &&
+        $('#ol-access-fields').text().includes('169.254.169.254/32')`);
+    await evaluate("$('#ol-token').val('test.replace')");
+    olMissing = true;
+    await click("#ol-test");
+    await waitFor("$('#ol-create').is(':visible')");
+    assert.equal(count(requests, "POST", "/connection/create"), 0);
+    await checkAccessButtons("#ol-connection");
+    await click("#ol-create");
+    await waitFor("$('#ol-feedback').text().includes('Network created')");
+    await click("#ol-save");
+    await waitFor("!$('#ol-connection').length && $('#ol-form input:checked').length === 2");
+    assert.equal(JSON.parse(requests.find(r => r.method === "PUT" && r.path.endsWith("/openlan/connection")).body).token, "test.replace");
+
+    await check("OpenLAN stays under Networks without a separate sidebar entry", `
+        location.hash === '#/openlan' &&
+        $('#polarstar-tabs [href="#/openlan"]').length === 0 &&
+        $('#polarstar-tabs .active[aria-current=page]').attr('data-tab') === 'networks'`);
+    await waitFor("$('#ol-lease').text().includes('admin@polar')");
+    await check("OpenLAN identifies the signed-in account before issue and links back to Networks", `
+        !$('#ol-account #ol-renew').length && $('#ol-account #ol-download:visible').text().trim() === 'Download profile' &&
+        !$('#ol-lease').text().includes('create your account') && $('#ol-back').attr('href') === '#/networks' &&
+        $('#ol-back .bi-arrow-left').length === 1`);
+    const networkHeaderLayout = () => evaluate(`(() => {
+        const header = document.querySelector('#openlan .card-header, #network-detail .card-header');
+        return ['a[href="#/networks"]', '.page-mark', '.page-head-title', '#ol-refresh, #refresh'].map(selector => {
+            const box = header.querySelector(selector).getBoundingClientRect();
+            return [Math.round(box.left), Math.round(box.top + box.height / 2)];
+        });
+    })()`);
+    const openLANHeader = await networkHeaderLayout();
+    await click("#ol-download");
+    await click("#ol-download-modal [data-dismiss]");
+    assert.equal(count(requests, "POST", "/cluster/openlan/profile"), 0);
+    await click("#ol-download");
+    await checkAccessButtons("#ol-download-modal");
+    await click("#ol-issue");
+    await waitFor("!$('#ol-download-modal').length");
+    await waitRequests(list => count(list, "POST", "/cluster/openlan/profile") === 1, "OpenVPN download");
+    await waitFor("$('#ol-lease time').attr('datetime') === '2027-01-02T10:00:00Z'");
+    const checkLeaseLayout = selector => check("expiry is secondary to the account in " + selector, `(() => {
+        const row = $('${selector}');
+        const account = row.find('strong')[0];
+        const date = row.find('time')[0];
+        return account.textContent === 'admin@polar' && row.text().includes('Lease expires') &&
+            date.getBoundingClientRect().top >= account.getBoundingClientRect().bottom &&
+            parseFloat(getComputedStyle(date).fontSize) < parseFloat(getComputedStyle(account).fontSize);
+    })()`);
+    await checkLeaseLayout('#ol-lease');
+    await evaluate("$('#ol-listen').val(':1194')");
+    await click("#ol-renew");
+    await waitFor("$('#ol-renew-modal').is(':visible')");
+    await checkAccessButtons("#ol-renew-modal");
+    await check("renewal starts seven days after expiry and shows the server cap", `
+        $('#ol-renew-days').val() === '7' && $('#ol-renew-date').val() === '2027-01-09' &&
+        $('#ol-renew-date').attr('max') === '2028-01-01' && $('#ol-renew-days').attr('max') === '364'`);
+    await evaluate("$('#ol-renew-date').val('2028-01-02').trigger('input')");
+    await check("date beyond the year is blocked", "$('#ol-renew-confirm').is(':disabled')");
+    await evaluate("$('#ol-renew-days').val('3.5').trigger('input')");
+    await check("fractional duration is blocked", "$('#ol-renew-confirm').is(':disabled')");
+    await evaluate("$('#ol-renew-days').val(364).trigger('input')");
+    await check("last allowed day is selectable", "$('#ol-renew-date').val()==='2028-01-01' && !$('#ol-renew-confirm').prop('disabled')");
+    await click("#ol-renew-modal [data-dismiss]");
+    await waitFor("!$('#ol-renew-modal').length");
+    assert.equal(count(requests, "POST", "/cluster/openlan/lease/renew"), 0);
+    await click("#ol-renew");
+    await evaluate("$('#ol-renew-date').val('2027-01-15').trigger('input')");
+    await check("choosing a custom date updates days", "$('#ol-renew-days').val() === '13'");
+    await click("#ol-renew-confirm");
+    await waitFor("!$('#ol-renew-modal').length && $('#ol-lease time').attr('datetime') === '2027-01-15T10:00:00Z'");
+    await check("lease renewal keeps the listener edit and existing profile", `
+        $('#ol-listen').val() === ':1194' && $('#ol-lease').text().includes('Lease renewed')`);
+    assert.equal(count(requests, "POST", "/cluster/openlan/lease/renew"), 1);
+    assert.equal(count(requests, "POST", "/cluster/openlan/profile"), 1);
+    await click("#ol-preview");
+    await waitFor("$('#ol-review.show').text().includes('0.0.0.0:1194') && $('#ol-review').text().includes('all IPv4')");
+    await check("OpenLAN preview separates the SNAT scope and value", "$('#ol-review').text().includes('scope · openvpn')");
+    await checkAccessButtons("#ol-review");
+    await click("#ol-review [data-dismiss]");
+    await evaluate("$('#ol-listen').val('100.100.5.254:1194')");
+    await check("OpenLAN shows the two routes and locks the host settings", `
+        $('#ol-body').text().includes('100.100.5.254:1194') &&
+        $('#ol-form').text().includes('Direct') && $('#ol-form').text().includes('100.100.5.250') &&
+        $('#ol-subnet').prop('readOnly') && $('#ol-snat').prop('disabled') &&
+        $('#ol-snat').val() === 'openvpn' && $('#ol-snat option:selected').text() === 'scope · openvpn' &&
+        $('.ol-overview').text().includes('scope · openvpn')`);
+    await click('#ol-form input[value="node-b"]');
+    await click("#ol-preview");
+    await waitFor("$('#ol-review.show').text().includes('− 192.168.251.0/24')");
+    await click("#ol-review [data-dismiss]");
+    assert.ok(!requests.some(r => r.method === "PUT" && r.path.endsWith("/cluster/openlan")));
+    await click("#ol-preview");
+    await waitFor("$('#ol-review.show #ol-confirm').length === 1");
+    await checkAccessButtons("#ol-review");
+    await click("#ol-confirm");
+    await waitFor("$('#ol-form input:checked').length === 1 && $('#ol-message').hasClass('alert-success')");
+    assert.deepEqual(JSON.parse(requests.find(r => r.method === "PUT" && r.path.endsWith("/cluster/openlan")).body),
+        {nodes: ["node-a"], openvpnSubnet: olVPN.subnet, listen: olVPN.listen, snat: "openvpn", revision: "test-plan"});
+    olVisible = false;
+    await click("#ol-back");
+    await waitFor("location.hash === '#/networks' && $('#access-lease time').attr('datetime') === '2027-01-15T10:00:00Z'");
+    await checkLeaseLayout('#access-lease');
+    await check("issued accounts can renew from Networks without rotating the profile", `
+        $('#access-lease #ol-renew').is(':visible:enabled') && !$('#ol-lease,#ol-download,#ol-edit').length`);
+    olLease = {account:"admin@polar", exists:true, expired:true, leaseTime:"2020-01-01T10:00:00Z"};
+    await click("#refresh");
+    await waitFor("$('#access-lease .text-danger time').attr('datetime') === '2020-01-01T10:00:00Z'");
+    await check("expired accounts show a warning with their expiry", `
+        $('#access-lease .text-danger').text().includes('Expired')`);
+    olLease = {account:"admin@polar", exists:false, expired:false};
+    await click("#refresh");
+    await waitFor("$('#access-lease #ol-download').is(':visible')");
+    await click("#access-lease #ol-download");
+    await click("#ol-issue");
+    await waitFor("$('#access-lease time').attr('datetime') === '2027-01-02T10:00:00Z'");
+    await check("first download updates the lease on Networks without navigating away", `
+        location.hash === '#/networks' && !$('#ol-download,#ol-download-modal').length &&
+        $('#access-lease #ol-renew').is(':visible:enabled')`);
+    await click("#access-lease #ol-renew");
+    await waitFor("$('#ol-renew-modal').is(':visible') && $('#ol-renew-days').val() === '7'");
+    await evaluate("$('#ol-renew-date').val('2027-01-15').trigger('input')");
+    await click("#ol-renew-confirm");
+    await waitFor("!$('#ol-renew-modal').length && $('#access-lease time').attr('datetime') === '2027-01-15T10:00:00Z'");
+    await check("Networks refreshes the expiry in place after renewal", `
+        location.hash === '#/networks' && $('#access-lease').text().includes('Lease renewed') &&
+        $('#access-lease #ol-renew').is(':enabled')`);
+    assert.equal(count(requests, "POST", "/cluster/openlan/profile"), 2);
+    console.log("PASS OpenLAN previews and applies only confirmed route changes");
     await waitFor("$('#table-body .js-row').length === 2 && location.hash === '#/networks'");
     await evaluate(`$('#table-body .js-select').eq(1).prop('checked', true).trigger('change')`);
     await check("network bulk actions follow the state", `
@@ -1243,6 +1534,7 @@ try {
         assert.ok(hit, "network start was not forwarded: " + JSON.stringify(list));
     }
     console.log("PASS network start is forwarded");
+    await waitFor("$('#table-body .js-select:checked').length === 0");
 
     await evaluate(`$('#table-body .js-select').eq(0).prop('checked', true).trigger('change')`);
     await click('[data-batch-action=delete]');
@@ -1254,7 +1546,16 @@ try {
             item.path.includes("/networks/net-a?node=node-a"));
         assert.ok(hit, "network delete was not forwarded: " + JSON.stringify(list));
     }
-    console.log("PASS network delete is forwarded with the owning node");
+    await waitFor("$('#network-force-modal').hasClass('show')");
+    await check("batch force removal lists the node and templates and requires consent", `
+        $('#network-force-modal').text().includes('node-a / net-a') &&
+        $('#network-force-modal').text().includes('dev, qa') &&
+        $('#network-force-modal [name=finish-btn]').prop('disabled')`);
+    await click("#network-force-modal [name=cancel-btn]");
+    await waitFor("$('#network-force-modal').length === 0 && $('#table-body .js-select:checked').length === 0");
+    assert.equal(count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+        "DELETE", "/networks/net-a"), 1);
+    console.log("PASS network delete is forwarded with the owning node and cancellation prevents retry");
 
     await evaluate("location.hash = '#/datastores'");
     await waitFor("$('#table-body .js-row').length === 2 && location.hash === '#/datastores'");
@@ -1749,6 +2050,12 @@ try {
         !$('#guest-disks').text().includes('/lightstar/datastore/01/')`);
     await click("#guest-interfaces-tab");
     await waitFor("$('#guest-interfaces').hasClass('show')");
+    await click("#guest-detail #refresh");
+    await waitFor("$('#guest-interfaces.show.active').length === 1");
+    await check("refresh keeps the guest interfaces tab selected", `
+        $('#guest-detail-tabs .active[aria-selected=true]').attr('id') === 'guest-interfaces-tab' &&
+        $('#guest-detail-content > .active').length === 1 &&
+        location.hash === '#/guests/node-a/g-1'`);
     await check("guest detail lists the interfaces", `
         $('#guest-interfaces').text().includes('52:54:00:00:00:01') &&
         $('#guest-interfaces').text().includes('192.168.122.10') &&
@@ -1838,7 +2145,21 @@ try {
     await waitFor("!$('#guest-diagnostics-modal').hasClass('show')");
     await evaluate("window.setInterval = window.__origSetInterval");
     await click("#guest-snapshots-tab");
-    await waitFor("$('#guest-snapshot-body').text().includes('clean')");
+    await waitFor("$('#guest-snapshots.show.active').length === 1");
+    {
+        const before = requests.length;
+        await send("Page.reload", {}, sessionId);
+        // Wait for the new document to request the guest before evaluating in it.
+        const deadline = Date.now() + 10000;
+        while (!requests.slice(before).some(r => r.path === "/api/v1/cluster/instances/g-1?node=node-a")) {
+            if (Date.now() > deadline) throw new Error("Guest did not reload");
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+    }
+    await waitFor("$('#guest-snapshots.show.active #guest-snapshot-body').text().includes('clean')");
+    await check("browser reload restores the guest snapshots tab", `
+        $('#guest-detail-tabs .active[aria-selected=true]').attr('id') === 'guest-snapshots-tab' &&
+        $('#guest-detail-content > .active').length === 1`);
     await check("guest detail lists the snapshots", `
         $('#guest-snapshot-body').text().includes('clean') &&
         $('#guest-snapshot-body').text().includes('Current')`);
@@ -1940,8 +2261,7 @@ try {
     console.log("PASS guest detail opens the console and SSH dialog with both access modes");
 
     // ---- networks: create dialog, row actions and detail (administrator) --
-    // NAT and bridge are the two create modes; the dialog disables the address
-    // fields in bridge mode and only sends the fields the mode uses.
+    // Only NAT exposes and submits address and DNS fields.
     await evaluate("location.hash = '#/networks'");
     await waitFor("$('#table-body .js-row').length === 2 && $('#create').length === 1");
     await click("#create");
@@ -1960,7 +2280,9 @@ try {
         $('#create-net-address').val('10.10.0.1');
         $('#create-net-prefix').val('24');
         $('#create-net-range-start').val('10.10.0.10');
-        $('#create-net-range-end').val('10.10.0.20')`);
+        $('#create-net-range-end').val('10.10.0.20');
+        $('#create-net-dns').val('192.0.2.53, 192.0.2.54 2001:db8::53');
+        $('#create-net-domain').val(' lab.lan ')`);
     await click("#create-modal [name=finish-btn]");
     {
         const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
@@ -1971,22 +2293,24 @@ try {
             node: "node-a", name: "net-new", mode: "nat", bridge: "",
             address: "10.10.0.1", prefix: "24",
             range: [{start: "10.10.0.10", end: "10.10.0.20"}],
+            dns: ["192.0.2.53", "192.0.2.54", "2001:db8::53"], domain: "lab.lan",
         });
     }
     await waitFor("$('#create-modal').hasClass('show') === false");
     await waitFor(`${toastText}.includes('Network created')`);
-    console.log("PASS create network posts the NAT address, prefix and DHCP range");
+    console.log("PASS create NAT network posts the address, prefix, DHCP range and DNS");
 
     await waitFor("$('#table-body .js-row').length === 2");
     await click("#create");
     await waitFor("$('#create-modal').hasClass('show') && " +
         "$('#create-net-node option').length === 2");
-    await evaluate("$('#create-net-mode').val('bridge').trigger('change')");
+    await evaluate("$('#create-net-dns').val('192.0.2.53'); $('#create-net-mode').val('bridge').trigger('change')");
     await check("bridge mode disables the address fields and requires the bridge", `
         $('#create-net-address').prop('disabled') === true &&
         $('#create-net-prefix').prop('disabled') === true &&
         $('#create-net-range-start').prop('disabled') === true &&
         $('#create-net-range-end').prop('disabled') === true &&
+        $('#create-net-dns, #create-net-domain').filter(':disabled').length === 2 &&
         $('#create-net-bridge').attr('required') === 'required'`);
     await evaluate(`$('#create-net-name').val('net-br');
         $('#create-net-bridge').val('virbr0')`);
@@ -2012,7 +2336,9 @@ try {
         $('#create-modal [data-vxlan-fields]').hasClass('d-none') === false &&
         $('#create-modal [data-net-single-node]').hasClass('d-none') &&
         $('#create-net-address').prop('disabled') === true &&
+        $('#create-net-subnet').val() === '10.77.1.0/24' &&
         $('#create-net-vxlan-nodes input:checked').length === 1 &&
+        $('#create-net-dns, #create-net-domain').filter(':visible').length === 0 &&
         $('#create-net-no-dhcp').prop('checked') === true &&
         $('#create-net-no-dhcp').prop('disabled') === true &&
         $('#create-net-remotes input[name=remote]').length === 1`);
@@ -2037,6 +2363,24 @@ try {
     await waitFor("$('#create-modal').hasClass('show') === false");
     console.log("PASS create network in VXLAN mode sends nodes, subnet, MTU, VNI and remotes");
 
+    await waitFor("$('#table-body [data-action=dns]').length === 1");
+    await click("#table-body tr:first-child .table-row-more");
+    await click("#table-body tr:first-child [data-action=dns]");
+    await waitFor("$('#dns-modal').hasClass('show') && $('#edit-net-dns').val() === '192.0.2.53'");
+    await check("NAT DNS editor shows the domain and warns about a restart", `
+        $('#edit-net-domain').val() === 'old.lan' && $('#dns-modal').text().includes('restarts')`);
+    await evaluate("$('#edit-net-dns').val('invalid')");
+    await click("#dns-modal [name=finish-btn]");
+    await waitFor("$('#dns-modal [data-dns-error]').text().includes('invalid DNS server')");
+    await evaluate("$('#edit-net-dns').val('192.0.2.1,192.0.2.2'); $('#edit-net-domain').val('new.lan')");
+    await click("#dns-modal [name=finish-btn]");
+    await waitFor("!$('#dns-modal').hasClass('show')");
+    const dnsRoute = "/api/v1/cluster/networks/net-a/dns?node=node-a";
+    {
+        const tally = await waitRequests((items) => count(items, "PUT", dnsRoute) === 2, "edit NAT DNS");
+        assert.deepEqual(JSON.parse(tally.filter((item) => item.path === dnsRoute).pop().body),
+            {dns: ["192.0.2.1", "192.0.2.2"], domain: "new.lan"});
+    }
     await waitFor("$('#table-body .js-row').length === 2");
     await click("#table-body tr:nth-child(2) .table-row-more");
     await waitFor("$('#table-body tr:nth-child(2) .table-row-menu').hasClass('show')");
@@ -2064,6 +2408,7 @@ try {
         "$('#net-port-body').text().includes('db-1') && " +
         "$('[data-net-rx]').text() === '1.00 KiB/s' && " +
         "$('[data-net-spark-plot] .line-spark').length === 1");
+    assert.deepEqual(openLANHeader, await networkHeaderLayout(), "OpenLAN and Network Detail header alignment");
     await check("network detail renders the configuration and live counters", `
         document.title.includes('net-a · node-a') &&
         $('#net-node').text().trim() === 'node-a' &&
@@ -2076,6 +2421,24 @@ try {
         $('[data-net-rx]').text() === '1.00 KiB/s' &&
         $('[data-net-tx]').text() === '2.00 KiB/s' &&
         $('[data-net-spark-plot] .line-spark').length === 1`);
+    await check("network detail distinguishes calculated ranges from configured DHCP", `
+        $('#net-body').text().includes('255.255.255.0') &&
+        $('#net-body').text().includes('Linux bridge') &&
+        $('#net-body').text().includes('192.168.122.2 - 192.168.122.254') &&
+        $('#net-body').text().includes('DHCP range not configured') &&
+        $('[data-net-leases-sub]').text().includes('Potential pool 253')`);
+    await check("network detail shows updated DNS", `
+        $('#net-body').text().includes('192.0.2.1, 192.0.2.2') && $('#net-body').text().includes('new.lan')`);
+    await click("#net-actions [data-action=dns]");
+    await waitFor("$('#dns-modal').hasClass('show') && $('#edit-net-domain').val() === 'new.lan'");
+    await evaluate("$('#edit-net-dns, #edit-net-domain').val('')");
+    await click("#dns-modal [name=finish-btn]");
+    await waitFor("!$('#dns-modal').hasClass('show') && !$('#net-body').text().includes('new.lan') && " +
+        "$('[data-net-spark-plot] .line-spark').length === 1");
+    {
+        const tally = await waitRequests((items) => count(items, "PUT", dnsRoute) === 3, "clear NAT DNS");
+        assert.deepEqual(JSON.parse(tally.filter((item) => item.path === dnsRoute).pop().body), {dns: [], domain: ""});
+    }
     // The traffic tile is a card like the bridge tile and opens the full chart:
     // axes, hover values and a 1h/6h/24h range switch that re-reads the node.
     await check("the traffic summary is a clickable card", `
@@ -2161,6 +2524,11 @@ try {
         await waitRequests((items) => count(items, "DELETE",
             "/api/v1/cluster/networks/net-a?node=node-a") === deleteBefore + 1,
             "network detail delete");
+        await waitFor("$('#network-force-modal').hasClass('show')");
+        await click("#network-force-modal input[type=checkbox]");
+        await click("#network-force-modal [name=finish-btn]");
+        await waitRequests((items) => count(items, "DELETE",
+            "/api/v1/cluster/networks/net-a?node=node-a&force=true") === 1, "forced network delete");
     }
     await waitFor(`${toastText}.includes('Action completed')`);
     console.log("PASS network detail renders ports, leases, stats and fans the actions out");
@@ -2232,6 +2600,17 @@ try {
         $('#table-body .js-environment-detail').length === 2 &&
         $('#table-body tr[data-name="env-1"] a.js-environment-detail').attr('href') === '#/environments/env-1' &&
         $('#table-body tr[data-name="env-2"] button.js-environment-detail').length === 1`);
+    await check("only a deployed environment exposes Capture evidence", `
+        $('#table-body tr[data-name="env-1"] [data-environment-bundles]').text().includes("Capture evidence") &&
+        !$('#table-body tr[data-name="env-2"] [data-environment-bundles]').length`);
+    {
+        const start = requests.length;
+        await click('#table-body tr[data-name="env-1"] [data-environment-bundles]');
+        await waitFor("$('#env-bundles-modal.show [data-bundle-target]:checked:enabled').length === 2");
+        assert.equal(requests.slice(start).filter(r => r.method === "POST").length, 0);
+        await click("#env-bundles-modal [data-diag-close]");
+        await waitFor("$('.modal-backdrop').length === 0");
+    }
     await click('#table-body tr[data-name="env-1"] .js-environment-detail');
     await waitFor("location.hash === '#/environments/env-1' && $('#env-title').text() === 'env-1' && " +
         "$('#env-task-state').text() === 'Completed (100%)'");
@@ -2250,7 +2629,7 @@ try {
         $('#env-body').text().includes('/srv/app') &&
         $('#env-body h3').map((i, el) => $(el).text()).get().includes('Instances') &&
         $('#env-body table thead th').map((i, el) => $(el).text()).get().join('|') ===
-            'Name|Node|Template|Clone mode|State|Networks|Instance|Error' &&
+            'Name|Node|Template|Clone mode|State|Networks|Instance' &&
         $('#env-body table a[href="#/guests/node-a/g-1"]').text().trim() === 'db-1' &&
         $('#env-body table a[href="#/guests/node-a/g-4"]').text().trim() === 'db-2' &&
         $('#env-body table [data-member-log="env-1"]').length === 1 &&
@@ -2277,6 +2656,20 @@ try {
         $('#env-body table').text().includes('k8s-net') &&
         $('#env-actions [data-action=delete]').length === 1`);
     await check("near expiry is highlighted on the environment", "$('#env-body .alert-warning').text().includes('Expires within 7 days')");
+    for (const width of [1440, 390]) {
+        await send("Emulation.setDeviceMetricsOverride",
+            {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await check("Capture evidence sits beside Renew at " + width + "px", `(() => {
+            const renew = document.querySelector('#env-actions [data-action=renew]');
+            const capture = document.querySelector('#env-actions [data-environment-bundles]');
+            if (!renew || !capture || document.querySelectorAll('#env-body [data-environment-bundles]').length !== 1) return false;
+            const a = renew.getBoundingClientRect(), b = capture.getBoundingClientRect();
+            return capture.textContent.includes('Capture evidence') && a.width > 0 && b.width > 0 &&
+                Math.abs(a.top - b.top) < 1 && a.right <= b.left && b.right <= window.innerWidth;
+        })()`);
+    }
+    await send("Emulation.setDeviceMetricsOverride",
+        {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
     await click("#env-actions [data-action=renew]");
     await evaluate("$('#env-renew-days').val(90)");
     await click("#env-renew button");
@@ -2293,6 +2686,58 @@ try {
     await click("#envLogModal .modal-footer [data-diag-close]");
     await check("closing the worker log returns to its instance", `
         !$('#envLogModal, .modal-backdrop').length && document.activeElement.dataset.memberLog === 'env-1-b'`);
+    {
+        const original = environments[0].members;
+        environments[0].members = [original[0], {...original[1], node: "node-b", state: "failed", error: "agent <offline>"},
+            {name: "deleted", state: "deleted", node: "node-b", instance: "g-7"},
+            {name: "unplaced", state: "creating"}];
+        await click("#refresh");
+        await waitFor("$('#env-body table a[href=\"#/guests/node-b/g-4\"]').length === 1");
+        environments[0].members = original;
+        await check("instance error is escaped and shown below State in the same cell", `
+            $('#env-body table tbody tr').eq(1).children('td').length === 7 &&
+            $('#env-body table [data-state=failed]').next('[data-member-error]').text() === 'agent <offline>' &&
+            !$('#env-body table offline').length &&
+            !$('#env-body table tbody tr').first().find('[data-member-error]').length`);
+        await click("#env-body [data-environment-bundles]");
+        await waitFor("$('#env-bundles-modal.show [data-bundle-capture]:enabled').length === 1");
+        await check("only the two deployed members are selected for evidence capture", `
+            $('#env-bundles-modal [data-bundle-target]').length === 2 &&
+            $('[data-bundle-target]:checked').length === 2 && $('[data-bundle-all]').prop('checked')`);
+        await click("[data-bundle-all]");
+        await check("capture requires at least one member", "$('[data-bundle-capture]').prop('disabled')");
+        await click("[data-bundle-all]");
+        const start = requests.length;
+        await evaluate("$('[data-bundle-reason]').val('  test & <b>logs</b>  ')");
+        await click("[data-bundle-capture]");
+        await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '1 succeeded, 1 failed'");
+        const captures = () => requests.slice(start).filter((r) => r.method === "POST").map((r) => r.path);
+        const suffix = "/bundle?reason=" + encodeURIComponent("test & <b>logs</b>");
+        const first = "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1" + suffix;
+        const second = "/api/v1/nodes/node-b/proxy/api/v1/instance/g-4" + suffix;
+        assert.deepEqual(captures().sort(), [first, second]);
+        await check("partial capture keeps successful evidence and selects only the failed member", `
+            $('[data-bundle-member=env-1] [data-bundle-history]').val() === 'bundle-1' &&
+            $('[data-bundle-all]').prop('indeterminate') &&
+            $('[data-bundle-member=env-1-b] [data-bundle-target]').prop('checked') &&
+            $('[data-bundle-member=env-1-b] [data-bundle-state]').text().includes('node <busy>')`);
+        await click("[data-bundle-capture]");
+        await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '1 succeeded, 0 failed'");
+        assert.deepEqual(captures().sort(), [first, second, second]);
+        await click("[data-bundle-member=env-1-b] [data-bundle-open]");
+        await check("bundle details escape reasons and use the selected node for downloads", `
+            $('[data-bundle-detail]').text().includes('test & <b>logs</b>') &&
+            !$('[data-bundle-detail] b').length && $('[data-bundle-detail]').text().includes('snapshot-1') &&
+            $('[data-bundle-detail] a[download]').attr('href') ===
+                '/api/v1/nodes/node-b/proxy/api/v1/bundle/bundle-1/entries/console.log'`);
+        await click("#env-bundles-modal [data-diag-refresh]");
+        await waitFor("$('#env-bundles-modal [data-diag-refresh]:enabled').length === 1");
+        await click("[data-bundle-member=env-1] [data-bundle-open]");
+        await check("history with identical node-local IDs resolves to the correct member", `
+            $('[data-bundle-detail] a[download]').attr('href') ===
+                '/api/v1/nodes/node-a/proxy/api/v1/bundle/bundle-1/entries/console.log'`);
+        await click("#env-bundles-modal [data-diag-close]");
+    }
     await evaluate("location.hash = '#/environments'");
     await waitFor("$('#table-body .js-row').length === 2");
     await evaluate("$('#filter').val('env-2').trigger('input')");
@@ -2317,6 +2762,25 @@ try {
     await check("closing environment details preserves the list filter", `
         $('#filter').val() === 'env-2' && $('#table-body .js-row').length === 1 &&
         $('.modal-backdrop').length === 0`);
+    {
+        const local = environments[1];
+        Object.assign(local, {instance: "g-local", instanceName: "local-app"});
+        await click("#refresh");
+        await waitFor("$('#table-body tr[data-name=env-2] [data-environment-bundles]').length === 1");
+        await click("#table-body tr[data-name=env-2] .js-environment-detail");
+        await waitFor("$('#environment-detail-modal.show [data-detail-action=bundles]').length === 1");
+        await click("#environment-detail-modal [data-detail-action=bundles]");
+        await waitFor("$('#env-bundles-modal.show [data-bundle-capture]:enabled').length === 1");
+        await check("node environment targets its own guest in a single dialog", `
+            $('.modal-backdrop').length === 1 && $('[data-bundle-target]:checked').length === 1 &&
+            $('[data-bundle-member=env-2]').text().includes("local-app")`);
+        await click("#env-bundles-modal [data-bundle-capture]");
+        await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '1 succeeded, 0 failed'");
+        assert.equal(count(requests, "POST", "/api/v1/nodes/node-b/proxy/api/v1/instance/g-local/bundle"), 1);
+        await click("#env-bundles-modal [data-diag-close]");
+        await waitFor("$('.modal-backdrop').length === 0");
+        Object.assign(local, {instance: "", instanceName: ""});
+    }
     await evaluate("$('#filter').val('').trigger('input')");
     await click("#create");
     await waitFor("$('#create-modal').hasClass('show') && " +
@@ -2527,7 +2991,7 @@ try {
     await check("the wizard limits networks to three distinct subnets", `
         $('#create-env-add-network').prop('disabled') &&
         $('#create-env-networks [name=networkPrefix]').map((i,el) => el.value).get().join() ===
-            '10.77.0.0/24,10.78.0.0/24,10.79.0.0/24' &&
+            '10.77.1.0/24,10.77.2.0/24,10.77.3.0/24' &&
         $('#create-env-networks [data-network-members] input:checked').length === 6`);
     await evaluate(`$('#create-env-networks [data-network-members]').eq(1).find('input').first().prop('checked', false);
         $('#create-env-networks [data-network-members]').eq(2).find('input').last().prop('checked', false);
@@ -2539,7 +3003,7 @@ try {
     await check("environment network row defaults and add limit", `
         $('#create-env-networks [data-env-network-row]').length === 1 &&
         $('#create-env-networks input[name=networkName]').val() === 'lab' &&
-        $('#create-env-networks input[name=networkPrefix]').val() === '10.77.0.0/24' &&
+        $('#create-env-networks input[name=networkPrefix]').val() === '10.77.1.0/24' &&
         $('#create-env-networks input[name=networkMtu]').val() === '1450' &&
         $('#create-env-networks input[name=networkVni]').val() === '' &&
         $('#create-env-add-network').prop('disabled') === false &&
@@ -2579,8 +3043,8 @@ try {
             ],
             networks: [
                 {name: "k8s-net", provider: "vxlan-mesh", prefix: "10.77.0.0/24", mtu: 1450},
-                {name: "lab2", provider: "vxlan-mesh", prefix: "10.78.0.0/24", mtu: 1450},
-                {name: "lab3", provider: "vxlan-mesh", prefix: "10.79.0.0/24", mtu: 1450},
+                {name: "lab2", provider: "vxlan-mesh", mtu: 1450},
+                {name: "lab3", provider: "vxlan-mesh", mtu: 1450},
             ],
         });
     }
@@ -2630,12 +3094,22 @@ try {
         $('[data-environment-error]').text().includes('Instance names must be unique') &&
         !$('#create-env-pane-basics').hasClass('d-none')`);
     await evaluate("$('#create-env-members [name=memberName]').val('worker').trigger('input')");
+    await evaluate("$('#create-env-first-labels').val('nodes=4')");
+    await click("#env-wizard-next");
+    await check("node count is automatic and cannot be supplied as a label", `
+        $('[data-environment-error]').text().includes('nodes') &&
+        $('[data-node-count]').text() === 'nodes=2nodes=2'`);
+    await evaluate("$('#create-env-first-labels').val('master=true, zone=east'); $('[name=memberLabels]').val('zone=a, zone=b')");
+    await click("#env-wizard-next");
+    await check("duplicate comma-separated labels are rejected on the worker",
+        "$('[data-environment-error]').text().includes('worker') && !$('#create-env-pane-basics').hasClass('d-none')");
+    await evaluate("$('[name=memberLabels]').val('worker=true， pool=gpu\\ntype=a=b')");
     await check("members can pick their own node and preview guest hostnames", `
         $('#create-env-members [name=memberTemplate]').val() === 'rocky-9' &&
         $('#create-env-hostnames').text().endsWith('k8s-dev-master, k8s-dev-worker')`);
     await click("#create-env-add-network");
     await evaluate(`$('#create-env-project').val('https://github.com/acme/k8s-env.git');
-        $('#create-env-post').val('bash k8s/postcreate.sh')`);
+        $('#create-env-post').val('k8s/postcreate.sh')`);
     await click("#create-env-steps [data-step='3']");
     await click("#create-modal [name=finish-btn]");
     {
@@ -2645,23 +3119,29 @@ try {
         const body = JSON.parse(tally.find(mesh).body);
         assert.equal(body.node, "node-a");
         assert.deepEqual(body.members, [
-            {name: "master", template: "ubuntu-24.04", clone: "linked"},
-            {name: "worker", node: "node-b", template: "rocky-9", clone: "linked"},
+            {name: "master", template: "ubuntu-24.04", clone: "linked", labels: {master: "true", zone: "east"}},
+            {name: "worker", node: "node-b", template: "rocky-9", clone: "linked", labels: {worker: "true", pool: "gpu", type: "a=b"}},
         ]);
         assert.deepEqual(body.networks, [
-            {name: "lab", provider: "vxlan-mesh", prefix: "10.77.0.0/24", mtu: 1450},
+            {name: "lab", provider: "vxlan-mesh", mtu: 1450},
         ]);
-        assert.equal(body.project.postCreate, "bash k8s/postcreate.sh");
+        assert.equal(body.project.postCreate, "k8s/postcreate.sh");
     }
     await waitFor("$('#create-modal').hasClass('show') === false");
     console.log("PASS cross-node Kubernetes environment includes role names, VXLAN and post-create");
 
     await evaluate("location.hash = '#/environments/k8s-dev'");
     await waitFor("$('#env-title').text() === 'k8s-dev' && $('#env-actions [data-action=clone]').length === 1");
+    await check("environment member labels are visible", "$('#env-body [data-member-labels]').text().includes('worker=true')");
     await click("#env-actions [data-action=clone]");
     await waitFor(`$('#create-modal').hasClass('show') && $('#create-env-first-name').val() === 'master' &&
         $('#create-env-members [name=memberName]').val() === 'worker' &&
         $('#create-env-hostnames').text().endsWith('k8s-dev-copy-master, k8s-dev-copy-worker')`);
+    await check("clones keep editable labels and regenerate the instance count", `
+        $('#create-env-first-labels').val() === 'master=true, note=x\\\\,y' && $('[name=memberLabels]').val() === 'worker=true'`);
+    await click("#create-env-add-member");
+    await check("node count tracks all three members", "$('[data-node-count]').text() === 'nodes=3nodes=3nodes=3'");
+    await evaluate("$('#create-env-members [data-remove-member]').last().trigger('click')");
     await click("#create-env-members [data-remove-member]");
     await check("a named single instance keeps its hostname after removing the worker",
         "$('#create-env-hostnames').text().endsWith('k8s-dev-copy-master')");
@@ -2672,7 +3152,7 @@ try {
             JSON.parse(item.body).name === "k8s-dev-copy";
         const tally = await waitRequests((items) => items.some(single), "single named instance clone");
         assert.deepEqual(JSON.parse(tally.find(single).body).members, [
-            {name: "master", template: "ubuntu-24.04", clone: "linked"},
+            {name: "master", template: "ubuntu-24.04", clone: "linked", labels: {master: "true", note: "x,y"}},
         ]);
     }
     await waitFor("!$('#create-modal').hasClass('show')");
@@ -2972,6 +3452,8 @@ try {
         $('#catalog-auth-panel [data-auth-active]:disabled').length === 3 &&
         $('#catalog-auth-panel [data-auth-card]').length === 3 &&
         $('#catalog-auth-panel [data-auth-card]:visible').length === 3 &&
+        $('#catalog-auth-panel [role=radiogroup] [data-auth-badge]').length === 3 &&
+        $('#catalog-auth-panel [data-auth-card] [data-auth-badge]').length === 0 &&
         $('#catalog-auth-panel [data-auth-badge=codex]').text() === 'Not configured' &&
         $('#catalog-auth-panel [data-auth-badge=deepseek]').text() === 'Not configured' &&
         $('#catalog-auth-panel [data-auth-badge=codexLb]').text() === 'Not configured' &&
@@ -2981,6 +3463,7 @@ try {
         $('#catalog-auth-panel [data-auth-model=deepseek]').val() === 'deepseek-flash' &&
         $('#catalog-auth-panel [data-auth-model=codex-lb]').val() === 'gpt-6.3-astra' &&
         $('#catalog-auth-panel [data-auth-test]:visible').length === 3 &&
+        $('#catalog-auth-panel [data-auth-test]:visible').toArray().every(el => el.textContent.trim() === "Test Access") &&
         $('#catalog-auth-panel [data-auth-card]').toArray().every((el) =>
             getComputedStyle(el).borderTopColor === 'rgb(74, 74, 74)')`);
     // Every writer card carries the download action, but until a provider is
@@ -3024,6 +3507,7 @@ try {
         "$('#catalog-auth-panel [data-auth-active=codex]').prop('checked') === true && " +
         "!$('#catalog-auth-panel [data-auth-in-use=codex]').hasClass('d-none')");
     await check("saving Codex API-key auth keeps it as the active default without echoing the key", `
+        $('#catalog-auth-panel [data-auth-card].is-active').attr('data-auth-card') === 'codex' &&
         $('#catalog-auth-panel [data-auth-badge=deepseek]').text() === 'Not configured' &&
         $('#catalog-auth-panel [data-auth-badge=codexLb]').text() === 'Not configured' &&
         $('#catalog-auth-panel [data-auth-key=codex]').val() === '' &&
@@ -3141,6 +3625,13 @@ try {
         "!$('#catalog-auth-panel [data-auth-in-use=deepseek]').hasClass('d-none') && " +
         "$('#catalog-auth-panel [data-auth-in-use=codex]').hasClass('d-none')");
     await evaluate("fetch('/__auth-hold?ms=0')");
+    await check("only the new default has a highlighted card and matching label", `
+        $('#catalog-auth-panel [data-auth-card].is-active').length === 1 &&
+        $('#catalog-auth-panel [data-auth-card=deepseek]').hasClass('is-active') &&
+        $('#catalog-auth-panel [data-auth-card=deepseek]').css('border-color') !==
+            $('#catalog-auth-panel [data-auth-card=codex]').css('border-color') &&
+        $('#catalog-auth-panel [data-auth-active=deepseek] + label').css('color') ===
+            $('#catalog-auth-panel [data-auth-card=deepseek]').css('border-color')`);
     await check("selecting DeepSeek as default keeps every provider configured", `
         $('#catalog-auth-panel [data-auth-badge=codex]').text() === 'Configured' &&
         $('#catalog-auth-panel [data-auth-badge=deepseek]').text() === 'Configured' &&
@@ -3176,7 +3667,7 @@ try {
     await waitFor("$('#catalog-auth-panel [data-auth-test-result=deepseek]').hasClass('alert-danger') && " +
         "$('#catalog-auth-panel [data-auth-test-result=deepseek]').text().includes('no accounts available')");
     await check("a failing backend test shows the backend error", `
-        $('#catalog-auth-panel [data-auth-test-result=deepseek]').text().includes('Backend test failed') &&
+        $('#catalog-auth-panel [data-auth-test-result=deepseek]').text().includes('Access test failed') &&
         $('#catalog-auth-panel [data-auth-test-result=deepseek]').text().includes('HTTP 503')`);
 
     await evaluate("$('#catalog-auth-panel [data-auth-key=deepseek]').val(''); " +
@@ -3236,6 +3727,7 @@ try {
         "$('#catalog-auth-panel [data-auth-model=codex]').val() === 'gpt-6.3-astra' && " +
         "$('#catalog-auth-panel [data-auth-codex-mode=apikey]').prop('checked') === true");
     await check("switching the owner to a guest loads that account's empty auth and updates downloads", `
+        $('#catalog-auth-panel [data-auth-card].is-active').length === 0 &&
         $('#catalog-auth-panel [data-auth-owner]').val() === 'bob' &&
         $('#catalog-auth-panel [data-auth-owner]').attr('data-auth-owner') === 'bob' &&
         $('#catalog-auth-panel [data-auth-active]:checked').length === 0 &&
@@ -3338,10 +3830,20 @@ try {
     await waitFor("$('#catalog-auth-panel [data-auth-codex-mode=authjson]').prop('checked') === true && " +
         "!$('#catalog-auth-panel [data-auth-codex-panel=authjson]').hasClass('d-none') && " +
         "$('#catalog-auth-panel [data-auth-codex-panel=apikey]').hasClass('d-none') && " +
-        "$('#catalog-auth-panel [data-auth-test=codex]').hasClass('d-none')");
+        "$('#catalog-auth-panel [data-auth-test=codex]').is(':visible:enabled')");
     await evaluate("$('#catalog-auth-panel [data-auth-json=codex]').val('{\"auth_mode\":\"chatgpt\",\"tokens\":{}}'); " +
         "$('#catalog-auth-panel [data-auth-model=codex]').val('gpt-6.1-sol'); " +
         "$('#catalog-auth-panel [data-auth-reasoning=codex]').val('low')");
+    await evaluate(`$('[data-auth-json=codex]').val(JSON.stringify({auth_mode:"chatgpt",tokens:{access_token:"fake-session"}}))`);
+    await click("#catalog-auth-panel [data-auth-test=codex]");
+    await waitFor("$('#catalog-auth-panel [data-auth-test-result=codex]').hasClass('alert-success')");
+    const codexTests = () => requests.filter(r => r.path === "/api/v1/catalog/auth/codex/test?user=admin");
+    assert.deepEqual(JSON.parse(codexTests().at(-1).body), {
+        authMode: "authjson", content: '{"auth_mode":"chatgpt","tokens":{"access_token":"fake-session"}}',
+        model: "gpt-6.1-sol", reasoningEffort: "low",
+    });
+    await check("Test Access leaves the unsaved Codex credential in the editor",
+        "$('[data-auth-json=codex]').val().includes('fake-session')");
     await click("#catalog-auth-panel [data-auth-save=\"codex\"]");
     await waitRequests((items) => items.some((item) => item.method === "PUT" &&
         item.path === "/api/v1/catalog/auth/codex?user=admin" &&
@@ -3352,12 +3854,15 @@ try {
     await waitFor("$('#catalog-auth-panel [data-auth-model=codex]').val() === 'gpt-6.1-sol' && " +
         "$('#catalog-auth-panel [data-auth-reasoning=codex]').val() === 'low' && " +
         "$('#catalog-auth-panel [data-auth-json=codex]').val() === '' && " +
-        "$('#catalog-auth-panel [data-auth-test=codex]').hasClass('d-none')");
+        "$('#catalog-auth-panel [data-auth-test=codex]').is(':visible:enabled')");
     await check("saving auth.json mode keeps the credential, model and think mode", `
         $('#catalog-auth-panel [data-auth-badge=codex]').text() === 'Configured' &&
         $('#catalog-auth-panel [data-auth-badge=deepseek]').text() === 'Configured' &&
         $('#catalog-auth-panel [data-auth-active=deepseek]').prop('checked') === true &&
-        $('#catalog-auth-panel [data-auth-test=codex]').hasClass('d-none')`);
+        $('#catalog-auth-panel [data-auth-test=codex]').is(':visible:enabled')`);
+    await click("#catalog-auth-panel [data-auth-test=codex]");
+    await waitFor("$('#catalog-auth-panel [data-auth-test-result=codex]').hasClass('alert-success')");
+    assert.equal(JSON.parse(codexTests().at(-1).body).content, "");
     await check("auth.json mode still offers the Codex config download", `
         $('#catalog-auth-panel [data-auth-download="codex"]').hasClass('disabled') === false &&
         $('#catalog-auth-panel [data-auth-download="codex"]').attr('aria-disabled') === undefined &&
@@ -3395,6 +3900,8 @@ try {
     await waitFor("$('#catalog-auth-panel [data-auth-badge=codex]').text() === 'Not configured' && " +
         "$('#catalog-auth-panel [data-auth-active=codex-lb]').prop('checked') === true && " +
         "!$('#catalog-auth-panel [data-auth-in-use=codex-lb]').hasClass('d-none')");
+    await check("the highlight follows the fallback to codex-lb", `
+        $('#catalog-auth-panel [data-auth-card].is-active').attr('data-auth-card') === 'codex-lb'`);
     await click("#catalog-auth-panel [data-auth-clear=\"codex-lb\"]");
     await waitFor("$('#codex-auth-confirm').hasClass('show')");
     await click("#codex-auth-confirm [name=finish-btn]");
@@ -3403,6 +3910,7 @@ try {
     await waitFor("$('#catalog-auth-panel [data-auth-badge=codexLb]').text() === 'Not configured' && " +
         "$('#catalog-auth-panel [data-auth-active]:checked').length === 0");
     await check("clearing the last provider leaves no active default and disables Clear", `
+        $('#catalog-auth-panel [data-auth-card].is-active').length === 0 &&
         $('#catalog-auth-panel [data-auth-active]:disabled').length === 3 &&
         $('#catalog-auth-panel [data-auth-badge=codex]').text() === 'Not configured' &&
         $('#catalog-auth-panel [data-auth-badge=deepseek]').text() === 'Not configured' &&
@@ -3767,29 +4275,44 @@ try {
         $('#catalog-body tr:nth-child(2) [data-action=download-public-key]').length === 0`);
     await click("#catalog-body tr:nth-child(2) [data-action=delete]");
     await waitFor("$('#catalog-remove-modal').hasClass('show')");
-    await click("#catalog-remove-submit");
-    await waitFor("$('#catalog-remove-title').text() === 'Force remove' && " +
-        "$('#catalog-remove-submit').prop('disabled') === false");
-    await check("a protected template needs a second confirmation", `
-        $('#catalog-remove-modal').hasClass('show') &&
+    await check("protected template requires an unchecked Force box before any deletion", `
         $('#catalog-remove-title').text() === 'Force remove' &&
-        $('#catalog-remove-submit').text() === 'Force remove' &&
-        $('#catalog-remove-hint').text().includes('protected') &&
-        $('#catalog-remove-error').hasClass('d-none')`);
+        !$('#catalog-remove-force-group').hasClass('d-none') &&
+        !$('#catalog-remove-force').prop('checked') && $('#catalog-remove-submit').prop('disabled')`);
+    await evaluate("$('#catalog-remove-submit').trigger('click')");
+    await click("#catalog-remove-force");
+    await click("#catalog-remove-cancel");
+    await waitFor("!$('#catalog-remove-modal').hasClass('show')");
+    await evaluate("$('#catalog-body tr:nth-child(2) [data-action=delete]').trigger('click')");
+    await waitFor("$('#catalog-remove-modal').hasClass('show') && !$('#catalog-remove-force').prop('checked')");
+    await click("#catalog-remove-force");
     await click("#catalog-remove-submit");
     {
-        const tally = await waitRequests((items) => items.filter((item) => item.method === "DELETE" &&
-            item.path.includes("/proxy/api/v1/template/rocky-9")).length === 2,
-            "forced template delete");
+        const tally = await waitRequests((items) => items.some((item) => item.method === "DELETE" &&
+            item.path.endsWith("/template/rocky-9?force=true")), "forced template delete");
         const hits = tally.filter((item) => item.method === "DELETE" &&
             item.path.includes("/proxy/api/v1/template/rocky-9"));
-        assert.equal(hits[0].path, "/api/v1/nodes/node-b/proxy/api/v1/template/rocky-9",
-            "the first delete must not force");
-        assert.equal(hits[1].path, "/api/v1/nodes/node-b/proxy/api/v1/template/rocky-9?force=true",
-            "the retry after the second confirmation must force");
+        assert.deepEqual(hits.map((item) => item.path), ["/api/v1/nodes/node-b/proxy/api/v1/template/rocky-9?force=true"]);
     }
-    await waitFor("$('#catalog-remove-modal').hasClass('show') === false");
-    console.log("PASS protected template delete retries with force after the second confirmation");
+    await waitFor("!$('#catalog-remove-modal').hasClass('show')");
+    console.log("PASS Force resets after cancellation and is required for protected template deletion");
+
+    await evaluate("$('#catalog-body .js-select').slice(0,2).prop('checked', true).trigger('change')");
+    await waitFor("$('#catalog-batch-count').text() === '2 selected'");
+    await click("#catalog-batch-buttons [data-batch-action=delete]");
+    await waitFor("$('#catalog-remove-modal').hasClass('show') && $('#catalog-remove-submit').prop('disabled')");
+    await click("#catalog-remove-force");
+    await click("#catalog-remove-submit");
+    await waitFor("!$('#catalog-remove-modal').hasClass('show')");
+    {
+        const tally = await evaluate("fetch('/__requests').then((r) => r.json())");
+        const hits = tally.filter((item) => item.method === "DELETE" && item.path.includes("/proxy/api/v1/template/"));
+        assert.deepEqual(hits.slice(-2).map((item) => item.path).sort(), [
+            "/api/v1/nodes/node-a/proxy/api/v1/template/ubuntu-24.04",
+            "/api/v1/nodes/node-b/proxy/api/v1/template/rocky-9?force=true",
+        ]);
+    }
+    console.log("PASS mixed batch forces only protected rows");
 
     await evaluate("$('#catalog-tabs .devices-tab[data-tab=images]').click()");
     await waitFor("$('#catalog-body').text().includes('ubuntu.img') && $('#catalog-head th').last().text() === 'Actions'");
@@ -3814,11 +4337,13 @@ try {
     await waitFor("$('#catalog-remove-modal').hasClass('show')");
     await click("#catalog-remove-submit");
     await waitFor("$('#catalog-remove-title').text() === 'Force remove' && " +
-        "$('#catalog-remove-submit').prop('disabled') === false");
+        "$('#catalog-remove-submit').prop('disabled') === true");
     await check("an in-use image needs the force confirmation", `
         $('#catalog-remove-modal').hasClass('show') &&
+        !$('#catalog-remove-force').prop('checked') &&
         $('#catalog-remove-hint').text().includes('used by template') &&
         $('#catalog-remove-submit').text() === 'Force remove'`);
+    await click("#catalog-remove-force");
     await click("#catalog-remove-submit");
     {
         const tally = await waitRequests((items) => items.filter((item) => item.method === "DELETE" &&
@@ -3953,14 +4478,46 @@ try {
             name: "tpl-new", version: "v1", image: "ubuntu", osFamily: "linux",
             defaultUser: "root", defaultCpu: 2, defaultMem: 2048, minDisk: "10GiB",
             interfaces: [
-                {source: "virbr0", model: "virtio"},
-                {source: "vr-10000", model: "virtio"},
+                {network: "net-a", source: "virbr0", model: "virtio"},
+                {network: "lab", source: "vr-10000", model: "virtio"},
             ],
         });
     }
     await waitFor("$('#catalog-add-template-modal').hasClass('show') === false");
     await waitFor(`${toastText}.includes('Template created')`);
     console.log("PASS add template posts the node-local template payload");
+
+    await click("#catalog-body tr:first-child .table-row-more");
+    await click("#catalog-body tr:first-child [data-action=clone]");
+    await waitFor("$('#catalog-add-template-modal').hasClass('show') && !$('#catalog-add-template-submit').prop('disabled')");
+    await check("clone keeps the source image, settings and ordered virtual networks", `
+        $('#catalog-add-template-title').text() === 'Clone template' &&
+        $('#catalog-add-template-name').val() === 'ubuntu-24.04-copy' &&
+        $('#catalog-add-template-user').val() === 'ubuntu' &&
+        $('#catalog-add-template-mindisk').val() === '10' &&
+        $('#catalog-add-template-image').val() === 'ubuntu' &&
+        $('#catalog-add-template-networks select').map((_, el) => el.value).get().join(',') === 'virbr0,vr-10000'`);
+    await evaluate("$('#catalog-add-template-node').val('node-b').trigger('change')");
+    await waitFor("$('#catalog-add-template-networks select').first().text().includes('net-b')");
+    await check("clone does not substitute networks when switching nodes", `
+        $('#catalog-add-template-submit').prop('disabled') &&
+        $('#catalog-add-template-networks select').first().val() === ''`);
+    await evaluate("$('#catalog-add-template-node').val('node-a').trigger('change')");
+    await waitFor("!$('#catalog-add-template-submit').prop('disabled')");
+    await evaluate("$('#catalog-add-template-cpu').val(6)");
+    await click("#catalog-add-template-submit");
+    {
+        const cloned = (item) => item.method === "POST" && item.path.endsWith("/proxy/api/v1/template") &&
+            JSON.parse(item.body).name === "ubuntu-24.04-copy";
+        const tally = await waitRequests((items) => items.some(cloned), "template clone");
+        assert.deepEqual(JSON.parse(tally.find(cloned).body), {
+            name: "ubuntu-24.04-copy", version: "v1", image: "ubuntu", osFamily: "ubuntu",
+            defaultUser: "ubuntu", defaultCpu: 6, defaultMem: 2048, minDisk: "10GiB",
+            interfaces: [{network: "net-a", source: "virbr0", model: "virtio"}, {network: "lab", source: "vr-10000", model: "virtio"}],
+        });
+    }
+    await waitFor("!$('#catalog-add-template-modal').hasClass('show')");
+    console.log("PASS clone submits edited defaults as an independent template");
 
     await evaluate("$('#catalog-tabs .devices-tab[data-tab=images]').click()");
     await waitFor("$('#catalog-body').text().includes('ubuntu.img')");
@@ -4136,13 +4693,18 @@ try {
         getComputedStyle(document.querySelector('#catalog-detail-body dl')).display === 'grid' &&
         getComputedStyle(document.querySelector('#catalog-detail-body dl')).justifyContent === 'center' &&
         $('#catalog-detail-body').text().includes('ubuntu-24.04') &&
-        $('#catalog-detail-body').text().includes('virbr0') &&
+        $('#catalog-detail-body').text().includes('net-a · old-br') &&
         $('#catalog-detail-body').text().includes('10GiB') &&
+        $('#catalog-detail-actions [data-detail-action=clone]').length === 1 &&
         $('#catalog-detail-body').text().includes('ubuntu') &&
         $('#catalog-detail-actions [data-detail-action=delete]').length === 1 &&
         $('#catalog-detail-actions [data-detail-action=download]').length === 0`);
-    await click("#catalog-detail-close");
-    await waitFor("$('#catalog-detail-modal').hasClass('show') === false");
+    await click("#catalog-detail-actions [data-detail-action=clone]");
+    await waitFor("!$('#catalog-detail-modal').hasClass('show') && $('#catalog-add-template-modal').hasClass('show') && " +
+        "!$('#catalog-add-template-modal').data('bs.modal')._isTransitioning && !$('#catalog-add-template-submit').prop('disabled')");
+    await check("template detail Clone opens an editable copy", "$('#catalog-add-template-name').val() === 'ubuntu-24.04-copy'");
+    await click("#catalog-add-template-cancel");
+    await waitFor("!$('#catalog-add-template-modal').hasClass('show')");
 
     await evaluate("$('#catalog-tabs .devices-tab[data-tab=images]').click()");
     await waitFor("$('#catalog-body').text().includes('ubuntu.img')");
@@ -4624,8 +5186,8 @@ try {
     await send("Page.navigate", {url: new URL("/runner#/users", url).href}, sessionId);
     await waitFor("location.hash === '#/environments' && $('#table-body').text().includes('env-1')");
     await check("automation login opens Environments and limits navigation to its scopes", `
-        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') === 'environments,catalog' &&
-        $('#polarstar-readonly, #table-body a[href^="#/guests"]').length === 0 &&
+        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') === 'dashboard,cluster,guests,datastores,environments,catalog' &&
+        !$('#polarstar-readonly').length && $('#table-body a[href^="#/guests"]').length >= 2 &&
         $('#create').length === 1`);
     await click("#create");
     await waitFor("$('#create-env-template option').length === 4 && $('#create-env-secret option').length === 2");
@@ -4676,7 +5238,7 @@ try {
     await waitFor("$('#catalog-body').text().includes('cluster.environment.create')");
     const runnerRequests = requests.slice(requests.findLastIndex((item) => item.path === "/runner"));
     assert.deepEqual(runnerRequests.filter((item) => item.path.startsWith("/api/") &&
-        !/^\/api\/v1\/(?:cluster\/(environments|templates|images|secrets|tasks)(\?|$)|catalog\/auth(?:\/|\?|$))/.test(item.path)), []);
+        !/^\/api\/v1\/(?:nodes(?:\?|$)|cluster\/(instances|datastores|environments|templates|images|secrets|tasks)(\?|$)|catalog\/auth(?:\/|\?|$))/.test(item.path)), []);
     console.log("PASS automation login avoids unrelated manager and node APIs");
 
     const memberStart = requests.length;
@@ -4686,6 +5248,16 @@ try {
     await click('#table-body tr[data-name="env-1"] .js-environment-detail');
     await waitFor("location.hash === '#/environments/env-1' && " +
         "$('#env-body table [data-member-log=\"env-1\"]').length === 1");
+    await click("#env-body [data-environment-bundles]");
+    await waitFor("$('#env-bundles-modal [data-bundle-capture]:enabled').length === 1");
+    await click("#env-bundles-modal [data-bundle-capture]");
+    await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '2 succeeded, 0 failed'");
+    assert.deepEqual(requests.slice(memberStart).filter((r) => r.method === "POST").map((r) => r.path).sort(), [
+        "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/bundle",
+        "/api/v1/nodes/node-a/proxy/api/v1/instance/g-4/bundle",
+    ]);
+    await click("#env-bundles-modal [data-diag-close]");
+    console.log("PASS env-automation inherits multi-member bundle capture");
     // Drive the 10s timer ourselves so the test can check each update independently.
     await evaluate(`
         window.__setInterval = window.setInterval;
@@ -4733,9 +5305,9 @@ try {
     await check("leaving environment details stops the open bootstrap log", `
         window.__memberPoll === null && !$('.modal-backdrop').length && !$('body').hasClass('modal-open')`);
     await evaluate("window.setInterval = window.__setInterval; window.clearInterval = window.__clearInterval");
-    await check("automation token only offers member operations", `
+    await check("automation token inherits guest actions including diagnostics", `
         $('#guest-actions [data-action=delete], #guest-actions [data-action=ssh]').length === 2 &&
-        $('#guest-actions [data-action=owner], #guest-actions [data-action=export], #guest-actions [data-action=console], #guest-actions [data-action=diagnostics]').length === 0`);
+        $('#guest-actions [data-action=owner], #guest-actions [data-action=export], #guest-actions [data-action=console], #guest-actions [data-action=diagnostics]').length === 4`);
     await click("#guest-actions [data-action=ssh]");
     await waitFor("$('#guest-ssh-modal').hasClass('show')");
     await check("environment member gets the local SSH command without WebSSH", `
@@ -4752,7 +5324,7 @@ try {
     const memberCalls = requests.slice(memberStart).filter((r) => r.path.startsWith("/api/"));
     assert.ok(memberCalls.some((r) => r.path === "/api/v1/cluster/environments/env-1/log?member=env-1"));
     assert.deepEqual(memberCalls.filter((r) =>
-        !/^\/api\/v1\/cluster\/(environments|tasks|templates|images|secrets|instances\/g-1)([/?]|$)/.test(r.path)), []);
+        !/^\/api\/v1\/(?:nodes(?:\?|$)|nodes\/node-a\/proxy\/api\/v1\/instance\/g-[14]\/bundle$|cluster\/(environments|tasks|templates|images|secrets|datastores|instances)([/?]|$))/.test(r.path)), []);
     environments[0].owner = "alice";
     console.log("PASS automation token tracks bootstrap and operates one environment member");
 
@@ -4818,6 +5390,9 @@ try {
         $('[data-tab-count=audit]').length === 0`);
     await check("read-only guest token Codex auth tab shows a disabled Test action without writes", `
         $('#catalog-auth-panel [data-auth-card]').length === 3 &&
+        $('#catalog-auth-panel [data-auth-card=deepseek]').hasClass('is-active') &&
+        $('#catalog-auth-panel [role=radiogroup] [data-auth-badge=deepseek]').text() === 'Configured' &&
+        $('#catalog-auth-panel [data-auth-card] [data-auth-badge]').length === 0 &&
         $('#catalog-auth-panel [data-auth-owner]').length === 0 &&
         $('#catalog-auth-panel [data-auth-download]').length === 0 &&
         $('#catalog-auth-panel [data-auth-save]').length === 0 &&
@@ -4829,6 +5404,35 @@ try {
         $('#catalog-auth-panel [data-auth-summary=deepseek]').text().includes('deepseek-v4-pro') &&
         $('#catalog-auth-panel').text().includes('Read-only identity cannot change credentials')`);
     console.log("PASS read-only guest token Codex auth tab stays a summary with a disabled Test action");
+
+    await click("#polarstar-collapse");
+    await click("#polarstar-user");
+    await waitFor("$('#polarstar-account-menu').is(':visible') && $('.polarstar-side').outerWidth() <= 75");
+    await check("a collapsed read-only rail keeps the lock and an unclipped account menu", `
+        (() => {
+            const rect = document.querySelector('#polarstar-show-about').getBoundingClientRect();
+            return $('#polarstar-readonly').is(':visible') && !$('.polarstar-user-text').is(':visible') &&
+                !!document.elementFromPoint(rect.right - 8, rect.top + 12)?.closest('#polarstar-show-about');
+        })()`);
+    await click("#polarstar-show-about");
+    await check("read-only About shows build details without replacing the Catalog tab", `
+        location.hash === '#/catalog?tab=auth' && $('#polarstar-tabs [data-tab=catalog]').hasClass('active') &&
+        $('#polarstar-about.show h2').text() === 'Build Faster. Deliver with Confidence.' &&
+        $('#polarstar-about dd').eq(0).text() === 'test' &&
+        $('#polarstar-about dd').eq(1).text() === '1234abcd5678'`);
+    await click("#polarstar-about .close");
+    await click("#polarstar-collapse");
+    await evaluate("location.hash = '#/about'");
+    await waitFor("$('#polarstar-about').hasClass('show') && location.hash === '#/catalog?tab=auth'");
+    await click("#polarstar-about .close");
+
+    await evaluate("location.hash = '#/environments/env-guest'");
+    await waitFor("$('#env-body [data-environment-bundles]').length === 1");
+    await click("#env-body [data-environment-bundles]");
+    await waitFor("$('#env-bundles-modal [data-bundle-state]').text().includes('No evidence bundles')");
+    await check("cluster readers can inspect bundles without capture controls", `
+        !$('#env-bundles-modal [data-bundle-capture], #env-bundles-modal [data-bundle-target]').length`);
+    await click("#env-bundles-modal [data-diag-close]");
 
     // ---- guest shell: owner-scoped env/catalog management, read-only elsewhere
     // A guest account signs in to PolarStar: Users/audit stay hidden, the guest
@@ -4852,16 +5456,11 @@ try {
             html.includes('id="polarstar-user-avatar" aria-hidden="true">G<') &&
             html.includes('id="polarstar-user-role">Guest<') &&
             html.includes('Signed in as: guest (Guest)'))`);
-    await check("guest avatar carries the amber tint and the footer is one aligned row", `
-        (() => {
-            const avatar = getComputedStyle(document.querySelector('#polarstar-user-avatar'));
-            const version = document.querySelector('.polarstar-foot-version').getBoundingClientRect();
-            const logout = document.querySelector('.polarstar-foot-logout').getBoundingClientRect();
-            return avatar.backgroundColor === 'rgba(251, 191, 36, 0.2)' &&
-                avatar.color === 'rgb(253, 230, 138)' &&
-                Math.abs((version.top + version.height / 2) - (logout.top + logout.height / 2)) <= 2 &&
-                version.left < logout.left;
-        })()`);
+    await check("guest avatar carries the amber tint and has the same account menu", `
+        $('#polarstar-user-avatar').css('background-color') === 'rgba(251, 191, 36, 0.2)' &&
+        $('#polarstar-user-avatar').css('color') === 'rgb(253, 230, 138)' &&
+        $('#polarstar-user').attr('aria-controls') === 'polarstar-account-menu' &&
+        $('#polarstar-account-menu #polarstar-show-about').length === 1`);
     await check("guest shell exposes owner-scoped writes without the read-only chip", `
         $('#polarstar-readonly').length === 0 &&
         !document.documentElement.classList.contains('polarstar-readonly') &&
@@ -4935,6 +5534,7 @@ try {
     await evaluate("location.hash = '#/networks'");
     await waitFor("$('#table-body .js-row').length === 2");
     await check("guest networks page is read-only", `
+        $('#access-network,#access-vpn').length === 0 && $('#ol-connection').length === 0 &&
         $('#create').length === 0 && $('#batch-bar').length === 0 &&
         $('#table-body .js-select').length === 0 &&
         $('#table-body .table-row-more').length === 0 &&
@@ -5311,6 +5911,10 @@ try {
         $('#dashboard-nodes tr').length === 2 &&
         $('#dashboard-body [data-action]').length === 0`);
     console.log("PASS guest #/users falls back to the read-only dashboard");
+    await evaluate("location.hash = '#/openlan'");
+    await waitFor("location.hash === '#/dashboard'");
+    await check("guest cannot open OpenLAN", `$('[data-tab="openlan"], #openlan').length === 0`);
+    assert.ok(!requests.some(r => r.role === "guest" && r.path.includes("/cluster/openlan")));
 
     // A manager guest password session reads only its own audit trail: the
     // Audit tab appears, the badge counts its 12 records, and the page, meta
@@ -5383,7 +5987,9 @@ try {
     await waitFor("$('#access-tokens #confirmActionModal').hasClass('show') && " +
         "!($('#access-tokens #confirmActionModal').data('bs.modal') || {})._isTransitioning");
     await click("#access-tokens #confirmActionModal [name=finish-btn]");
-    await waitFor("!$('#access-tokens [data-table]').text().includes('guest-made')");
+    // The loading row also lacks the revoked token. Wait for the retained row.
+    await waitFor(`$('#access-tokens [data-table]').text().includes('guest-own') &&
+        !$('#access-tokens [data-table]').text().includes('guest-made')`);
     const revoke = requests.findLast((item) => item.method === "DELETE" &&
         item.path.startsWith("/api/v1/token/"));
     assert.ok(revoke && revoke.path.startsWith("/api/v1/token/t-"), "guest token revoke request");
@@ -5432,7 +6038,8 @@ try {
         const allowedProxy = /\/proxy\/api\/v1\/(?:template|image|secret|node\/images\/|environment\/preflight)/;
         const forbidden = audit.filter((item) => item.role === "guest" &&
             (item.path.startsWith("/api/user") ||
-                (item.path.includes("/proxy/") && !allowedProxy.test(item.path))));
+                (item.path.includes("/proxy/") && !allowedProxy.test(item.path) &&
+                    !(item.method === "GET" && item.path === "/api/v1/nodes/node-a/proxy/api/v1/instance/g-9/bundle"))));
         assert.equal(forbidden.length, 0,
             "guest shell must not call admin-only endpoints: " + JSON.stringify(forbidden));
         assert.ok(audit.some((item) => item.role === "guest" &&

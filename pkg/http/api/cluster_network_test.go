@@ -137,6 +137,11 @@ func TestClusterVXLANNetworkCreateAndTemplateEnvironment(t *testing.T) {
 		t.Fatalf("delete network in use = %d %s", w.Code, w.Body.String())
 	}
 
+	w = call(http.MethodDelete, "/api/v1/cluster/networks/lab?force=true", "")
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "forceAllowed") {
+		t.Fatalf("force bypassed environment protection = %d %s", w.Code, w.Body.String())
+	}
+
 	// Deleting the environment removes the members and releases their IPs but
 	// keeps the shared VXLAN network and its segments.
 	w = call(http.MethodDelete, "/api/v1/cluster/environments/mesh", "")
@@ -155,10 +160,11 @@ func TestClusterVXLANNetworkCreateAndTemplateEnvironment(t *testing.T) {
 	if w.Code != http.StatusConflict || decodeError(t, w.Body.String()).Error.Code != "network_in_use" {
 		t.Fatalf("delete network used by template = %d %s", w.Code, w.Body.String())
 	}
-	nodeA.clearTemplates()
-	nodeB.clearTemplates()
+	if !strings.Contains(w.Body.String(), `"forceAllowed":true`) || !strings.Contains(w.Body.String(), "node-a/") {
+		t.Fatalf("missing template conflict details: %s", w.Body.String())
+	}
 
-	w = call(http.MethodDelete, "/api/v1/cluster/networks/lab", "")
+	w = call(http.MethodDelete, "/api/v1/cluster/networks/lab?force=true", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete VXLAN network = %d %s", w.Code, w.Body.String())
 	}
@@ -413,5 +419,33 @@ func TestClusterVXLANNetworkEditMembers(t *testing.T) {
 	}
 	if len(record.Remotes) != 1 || record.Remotes[0] != "192.0.2.2" {
 		t.Fatalf("remotes after remove = %+v", record.Remotes)
+	}
+}
+
+func TestSharedAndPrivateVXLANSubnets(t *testing.T) {
+	envs, _, _, _, _, _, password := vxlanManagerFixture(t)
+	clusterNetworkFixture(t)
+	router := federationRouter()
+	if err := envs.Add(schema.ClusterEnvironmentRecord{Name: "existing", Networks: []schema.EnvironmentNetwork{{Prefix: "10.77.0.0/23"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, subnet, want string }{
+		{"mesh-a", "", "10.77.2.0/24"},
+		{"mesh-b", "10.77.3.128/25", "10.77.3.128/25"},
+		{"mesh-c", "", "10.77.4.0/24"},
+	} {
+		body := `{"name":"` + tc.name + `","provider":"vxlan-mesh","dhcp":false,"nodes":["node-a"],"subnet":"` + tc.subnet + `"}`
+		w := serveAPI(router, basicRequest("POST", "http://lightstar/api/v1/cluster/networks", "admin", password, body))
+		if w.Code != 201 || !strings.Contains(w.Body.String(), tc.want) {
+			t.Fatalf("%s: %d %s", tc.name, w.Code, w.Body.String())
+		}
+	}
+	nets, err := prepareEnvironmentNetwork(schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{}, {Prefix: "10.77.5.0/24"}, {}}}, []schema.ClusterEnvironmentMember{{Name: "a", Node: "node-a"}})
+	if err != nil || nets[0].Prefix != "10.77.6.0/24" || nets[2].Prefix != "10.77.7.0/24" {
+		t.Fatalf("%+v %v", nets, err)
+	}
+	got := suggestedVXLANSubnets([]schema.EnvironmentNetwork{{Prefix: "10.77.0.0/16"}})
+	if len(got) != 3 || got[0] != "10.78.0.0/24" {
+		t.Fatal(got)
 	}
 }

@@ -1,0 +1,34 @@
+# Standalone OpenLAN Switch. Use the image startup command and bundled certificates.
+services:
+  openlan:
+    image: ${OPENLAN_IMAGE:-luscis/openlan:v26.12.11.amd64.deb}
+    restart: unless-stopped
+    # The Switch manages TAP, bridges, sysctls and netfilter inside its own network namespace.
+    privileged: true
+    networks:
+      openlan-vpn:
+        ipv4_address: ${OPENLAN_IP:-172.31.255.2}
+    ports:
+      - "127.0.0.1:${OPENLAN_API_PORT:-11000}:10000/tcp"
+      - "${OPENLAN_BIND:-127.0.0.1}:${OPENLAN_PORT:-1194}:1194/tcp"
+    volumes:
+      - ${OPENLAN_ROOT:-/opt/openlan}/config:/etc/openlan
+      - ${OPENLAN_ROOT:-/opt/openlan}/vpn:/var/openlan/openvpn
+      - ${OPENLAN_ROOT:-/opt/openlan}/secret:/var/lib/openlan/secret
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--ca-certificate=/var/openlan/cert/ca.crt", "-O", "/dev/null", "https://localhost:10000/readyz"]
+      start_period: 5m
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+networks:
+  openlan-vpn:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-openlan-vpn
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: ${OPENLAN_TRANSIT:-172.31.255.0/29}
+          gateway: ${OPENLAN_GATEWAY:-172.31.255.1}

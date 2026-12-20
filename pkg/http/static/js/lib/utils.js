@@ -79,6 +79,14 @@ export class Utils {
         return `${+(value / 1024).toFixed(2)}G`;
     }
 
+    // Keep the editable size in its original unit, including older template
+    // values such as "1.5T", "512 MB" or a bare number (GiB).
+    static templateDiskFields(size) {
+        const disk = /^([\d.]+)\s*([a-z]*)$/i.exec(String(size || "").trim());
+        const units = {T: "TiB", G: "GiB", M: "MiB", K: "KiB", B: "B"};
+        return {value: disk ? disk[1] : "", unit: units[disk?.[2]?.charAt(0).toUpperCase()] || "GiB"};
+    }
+
     static diskInG(size) {
         const text = String(size === undefined || size === null ? "" : size).trim();
         if (!text) {

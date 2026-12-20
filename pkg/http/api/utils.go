@@ -177,6 +177,11 @@ func HasScope(user schema.User, scope string) bool {
 			}
 			return true
 		}
+		// Inherit guest operations at authorization time, including for
+		// existing tokens. Token issuance still checks the literal scopes.
+		if granted == service.ScopeEnvRW && (scope == service.ScopeGuestRW || readCounterpart == service.ScopeGuestRW) {
+			return true
+		}
 		if granted == scope || (readCounterpart != "" && granted == readCounterpart) {
 			return true
 		}

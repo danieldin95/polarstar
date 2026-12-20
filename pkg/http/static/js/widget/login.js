@@ -22,7 +22,7 @@ export class LoginWid extends Widget {
         this.brand = props.brand || "LightStar";
         this.brandLogo = props.brandLogo || "/static/images/lightstar.svg";
         this.brandURL = props.brandURL || "https://github.com/danieldin95/lightstars";
-        this.brandDesc = props.brandDesc || I18N.i("a simple and small platform to manage your cloud");
+        this.brandDesc = props.brandDesc || "";
         this.user = $.cookie(props.userCookie || 'user');
         if (!this.user) {
             this.user = ""
@@ -126,19 +126,13 @@ export class LoginWid extends Widget {
         <form action="" method="post">
         <input type="text" class="d-none" name="next" value="${this.next()}"/>
         <div class="card login">
-            <div class="card-header">
-                <div class="row">
-                    <div class="col-12">
-                        <img src="${brandLogo}" alt="${brand}">
-                        <span style="color: #ffffff;">
-                            <strong><a href="${brandURL}">${brand}</a></strong>
-                        </span>
-                        <br/>
-                        <span style="color: #ced4da">
-                            <small>${brandDesc}</small>
-                        </span>
-                    </div>
-                </div>
+            <div class="card-header d-flex align-items-center px-3">
+                <img class="mr-2" src="${brandLogo}" alt="${brand}">
+                <span>
+                    <strong><a href="${brandURL}">${brand}</a></strong>
+                    <small class="ml-1">${brandDesc}</small>
+                    <span class="d-block mt-1" style="color: #ced4da">{{'brand tagline' | i}}</span>
+                </span>
             </div>
             <div class="card-body">
                 <div class="btn-group btn-group-toggle d-flex mb-3" role="group" aria-label="{{'login' | i}}">

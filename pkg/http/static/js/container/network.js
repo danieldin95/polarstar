@@ -1,3 +1,4 @@
+import {afterModalHidden} from "../lib/modal.js";
 import {Container} from "./container.js"
 import {Api} from "../api/api.js";
 import {NetworkApi} from "../api/networkapi.js";
@@ -70,7 +71,7 @@ export class Network extends Container {
         let editor = new NetworkEditWid({id: this.id('#editNetworkModal')});
         editor.onsubmit((e) => {
             new NetworkApi({uuids: this.uuid}).update(this.uuid, Utils.toJSON(e.form), () => {
-                this.render();
+                afterModalHidden(editor.container(), () => this.render());
             });
         });
         $(this.id('#edit')).on('click', () => editor.open(data));

@@ -323,7 +323,7 @@ class ImageUploadWid extends FormModalWid {
 export class ImagesPage extends AutomationPage {
     constructor(props) {
         super(props);
-        this.columns = 8;
+        this.columns = 9;
         this.api = new ImageCatalogApi();
         this.datastores = [];
         this.items = [];
@@ -352,7 +352,8 @@ export class ImagesPage extends AutomationPage {
                 <th>${I18N.i("file")}</th>
                 <th>${I18N.i("format")}</th>
                 <th>${I18N.i("size")}</th>
-                <th>SHA256</th>`,
+                <th>SHA256</th>
+                <th>${I18N.i("protected")}</th>`,
             table: {columns: this.columns},
         });
     }
@@ -521,6 +522,7 @@ export class ImagesPage extends AutomationPage {
             ["file", `<code>${this.esc(item.file)}</code>`],
             ["format", `<span class="badge badge-info">${this.esc(item.format)}</span>`],
             ["size", AutomationPage.bytes(item.size)],
+            ["protected", I18N.i(item.protected ? "yes" : "no")],
             ["sha256", item.sha256 ? `<code class="text-break">${this.esc(item.sha256)}</code>` : "-"],
             ["operating system", this.esc(item.osFamily || "-")],
             ["initial user", this.esc(item.defaultUser || "-")],
@@ -545,6 +547,7 @@ export class ImagesPage extends AutomationPage {
                 <td><span class="badge badge-info">${this.esc(item.format)}</span></td>
                 <td>${AutomationPage.bytes(item.size)}</td>
                 <td><code title="${this.esc(item.sha256 || "")}">${this.esc((item.sha256 || "").slice(0, 12))}…</code></td>
+                <td>${item.protected ? `<span class="badge badge-warning">${I18N.i("protected")}</span>` : "-"}</td>
             </tr>`;
         }
         this.renderRows(html);

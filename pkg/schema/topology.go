@@ -105,6 +105,7 @@ type EnvironmentAttachment struct {
 
 type NodeEnvironmentCreate struct {
 	Environment
+	ClusterName string                  `json:"clusterName,omitempty"`
 	Attachment  *EnvironmentAttachment  `json:"attachment,omitempty"`
 	Attachments []EnvironmentAttachment `json:"attachments,omitempty"`
 	// CatalogAuth carries the manager's catalog-held agent credentials for this

@@ -129,6 +129,10 @@ func TestEnvironmentAsyncSuccessAndSyncCompatibility(t *testing.T) {
 	oldCreate := createEnvironmentGuest
 	t.Cleanup(func() { createEnvironmentGuest = oldCreate })
 	createEnvironmentGuest = func(conf *schema.Instance) (*compute.Domain, compute.DomainXML, int, error) {
+		if conf.Name == "app-task" && (!strings.Contains(conf.CloudInit.UserData, "/etc/polar") ||
+			conf.Labels["nodes"] != "1" || conf.Labels["zone"] != "west") {
+			return nil, compute.DomainXML{}, 500, fmt.Errorf("guest labels missing")
+		}
 		if conf.Template != "ubuntu" || len(conf.Disks) != 1 || conf.CloudInit.User != "ubuntu" || !strings.Contains(conf.CloudInit.UserData, "git clone") {
 			return nil, compute.DomainXML{}, 500, fmt.Errorf("template/bootstrap was not applied")
 		}
@@ -137,7 +141,7 @@ func TestEnvironmentAsyncSuccessAndSyncCompatibility(t *testing.T) {
 	router := v1Router()
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, basicRequest("POST", "/api/v1/environment?async=true", "bob", "bob-secret",
-		`{"name":"app-task","template":"ubuntu","project":{"url":"git@github.com:acme/app.git","auth":{"type":"ssh_deploy_key","secretRef":"git-key"}}}`))
+		`{"name":"app-task","template":"ubuntu","labels":{"zone":"west","nodes":"9"},"project":{"url":"git@github.com:acme/app.git","auth":{"type":"ssh_deploy_key","secretRef":"git-key"}}}`))
 	if w.Code != 202 {
 		t.Fatalf("async create = %d %s", w.Code, w.Body.String())
 	}
@@ -156,7 +160,8 @@ func TestEnvironmentAsyncSuccessAndSyncCompatibility(t *testing.T) {
 		t.Fatalf("environment = %+v", environment)
 	}
 	meta, exists := service.SERVICE.Meta.Get("app-task")
-	if !exists || meta.Owner != "bob" || meta.Labels[EnvironmentLabel] != "app-task" {
+	if !exists || meta.Owner != "bob" || meta.Labels[EnvironmentLabel] != "app-task" ||
+		meta.Labels["zone"] != "west" || meta.Labels["nodes"] != "1" || environment.Labels["zone"] != "west" {
 		t.Fatalf("metadata = %+v", meta)
 	}
 	status := httptest.NewRecorder()

@@ -199,7 +199,9 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 
 	members := append([]schema.ClusterEnvironmentMember(nil), req.Members...)
 	if len(members) == 0 {
-		members = []schema.ClusterEnvironmentMember{{Name: req.Name}}
+		members = []schema.ClusterEnvironmentMember{{Name: req.Name, Labels: req.Labels}}
+	} else if len(req.Labels) != 0 {
+		return schema.ClusterEnvironmentRecord{}, 422, "invalid_labels", errors.New("use members[].labels when specifying members")
 	}
 	if len(members) == 1 && strings.TrimSpace(members[0].Name) == "" {
 		members[0].Name = req.Name
@@ -222,6 +224,11 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 				fmt.Errorf("duplicate instance %q", member.Name)
 		}
 		seen[member.Name] = true
+		labels, labelErr := environmentLabels(member.Labels, len(members))
+		if labelErr != nil {
+			return schema.ClusterEnvironmentRecord{}, 422, "invalid_labels", fmt.Errorf("instance %q: %w", member.Name, labelErr)
+		}
+		member.Labels = labels
 		if !service.ValidCatalogName(clusterMemberEnvironmentName(req.Name, member.Name)) {
 			return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_member",
 				fmt.Errorf("instance %q produces an invalid environment name", member.Name)
@@ -601,6 +608,8 @@ func runClusterEnvironmentCreate(taskID, name, owner string) {
 			return
 		}
 		body := schema.NodeEnvironmentCreate{Environment: record.Spec, CatalogAuth: catalogAuth}
+		body.ClusterName = name
+		body.Labels = member.Labels
 		body.Name = clusterMemberEnvironmentName(name, member.Name)
 		body.Owner = owner
 		body.Template = member.Template
@@ -648,6 +657,7 @@ func runClusterEnvironmentCreate(taskID, name, owner string) {
 		}
 		if index == 0 {
 			firstCreated = created
+			firstCreated.Labels = nil // Labels belong to each member, not to the shared spec.
 			firstCreated.Name, firstCreated.SegmentID = name, ""
 		}
 		createdMembers = append(createdMembers, member)
@@ -898,6 +908,14 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	members := append([]schema.ClusterEnvironmentMember(nil), current.Members...)
+	for i := range members {
+		labels, err := environmentLabels(members[i].Labels, len(members))
+		if err != nil {
+			ErrorJson(w, 422, "invalid_labels", err.Error())
+			return
+		}
+		members[i].Labels = labels
+	}
 	// A failed private network may still carry the VNI it picked before a
 	// shared VXLAN network appeared (or another record now owns it). Move it
 	// to a free VNI so the node segment can be created on retry.
@@ -1019,16 +1037,6 @@ func (Cluster) CloneClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 }
 
 func clusterTaskVisible(user schema.User, item task.Task) bool {
-	if !CanReadCluster(user) {
-		if item.User != user.Name {
-			return false
-		}
-		if HasAnyScope(user, service.ScopeCatalogRW, service.ScopeImageRW,
-			service.ScopeGuestRW, service.ScopeNetworkRW) {
-			return true
-		}
-		return strings.HasPrefix(item.Op, "cluster.environment.")
-	}
 	return isManagerAdmin(user) || item.User == user.Name
 }
 

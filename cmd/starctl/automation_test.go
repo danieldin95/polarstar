@@ -213,3 +213,32 @@ func TestRunGuestWait(t *testing.T) {
 		t.Fatalf("guest wait exit = %d", code)
 	}
 }
+
+func TestNetworkRemoveForce(t *testing.T) {
+	const id = "11111111-2222-3333-4444-555555555555"
+	for _, tc := range []struct {
+		action, method, suffix string
+		force                  bool
+	}{
+		{"remove", "DELETE", "", false},
+		{"remove", "DELETE", "?force=true", true},
+		{"undefine", "PUT", "/remove", false},
+		{"undefine", "PUT", "/remove?force=true", true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != tc.method || r.URL.RequestURI() != "/api/network/"+id+tc.suffix {
+				t.Errorf("unexpected network request %s %s", r.Method, r.URL)
+			}
+			_, _ = w.Write([]byte(`{"message":"success"}`))
+		}))
+		args := []string{"--url", srv.URL, "--token", "lst_test", "--json", "network", tc.action, id}
+		if tc.force {
+			args = append(args, "--force")
+		}
+		code := run(args)
+		srv.Close()
+		if code != 0 {
+			t.Errorf("%v returned %d", args, code)
+		}
+	}
+}

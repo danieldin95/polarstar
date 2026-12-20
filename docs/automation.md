@@ -169,6 +169,12 @@ starctl --url "$LS" --token "$TOKEN" environment wait app-env --timeout 300
 `postCreate` 的原始输出；常见原因是 Deploy Key 未登记、仓库不可达、`postCreate`
 返回非零。引导日志来自客户机串口，不依赖 guest agent。
 
+`project.postCreate` 可以只填一个项目文件名或路径，例如 `xx.sh` 或 `scripts/setup.py`。
+首次引导和重新引导时，LightStar 都会以初始用户在项目目录中为文件添加执行权限并直接执行该文件。
+如果是脚本，客户机操作系统会调用脚本首行 `#!` 声明的解释器。请确保客户机已安装该解释器。
+如果文件与系统命令同名，
+使用 `./文件名` 明确选择项目文件。带参数的命令和多行命令仍按原样交给 shell。
+
 默认 postCreate 在执行项目的 `.star/auto` 阶段脚本之前，会尽力运行官方安装脚本
 `curl -fsSL https://chatgpt.com/codex/install.sh | sh` 安装 `codex`（Codex CLI，
 写入登录用户的 `~/.local/bin/codex`，不再依赖 Node.js/npm）；任何失败只写告警、

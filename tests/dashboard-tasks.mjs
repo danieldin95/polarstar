@@ -39,7 +39,7 @@ const baseTemplates = [{name: "ubuntu", version: "v1", image: "ubuntu-24.04", ar
 let templates = structuredClone(baseTemplates);
 const baseImages = [
     {name: "ubuntu-24.04", arch: "aarch64", datastore: "datastore@01", file: 'x<img src=x onerror="window.injected=true">.qcow2',
-        format: "qcow2", size: 1073741824, sha256: "a".repeat(64), osFamily: "ubuntu",
+        format: "qcow2", size: 1073741824, sha256: "a".repeat(64), osFamily: "ubuntu", protected: true,
         defaultUser: "ubuntu", createdAt: "2026-12-01T10:00:00Z"},
     {name: "legacy", datastore: "datastore@01", file: "images/legacy.qcow2", format: "raw", size: 2048,
         sha256: "b".repeat(64), createdAt: "2026-12-02T10:00:00Z"},
@@ -124,6 +124,7 @@ const instanceRequests = [];
 const templateRequests = [];
 const networkRequests = [];
 const networkUpdates = [];
+const networkRemovals = [];
 const networkFixture = {
     uuid: 'net-1', name: 'lab', bridge: 'ltbrlab', state: 'active', autostart: true,
     address: '10.77.0.1', prefix: '24', mode: 'nat',
@@ -391,7 +392,7 @@ const server = createServer(async (req, res) => {
     }
     if (pathname === "/api/bridge" && req.method === "GET") {
         res.writeHead(200, {"Content-Type": "application/json"})
-            .end(JSON.stringify([{name: "virbr0", network: "default"}]));
+            .end(JSON.stringify([{name: "virbr0", network: "default"}, {name: "virbr1", network: "lab"}]));
         return;
     }
     if (pathname === "/api/datastore" && req.method === "GET") {
@@ -405,6 +406,11 @@ const server = createServer(async (req, res) => {
             for await (const chunk of req) body += chunk;
             const request = JSON.parse(body);
             templateRequests.push(request);
+            if (templates.some((item) => item.name === request.name)) {
+                res.writeHead(409, {"Content-Type": "application/json"})
+                    .end(JSON.stringify({error: {code: "already_exists", message: "Template already exists"}}));
+                return;
+            }
             const created = {...request, createdAt: "2026-12-08T10:00:00Z"};
             templates.push(created);
             res.writeHead(201, {"Content-Type": "application/json"}).end(JSON.stringify(created));
@@ -603,6 +609,15 @@ const server = createServer(async (req, res) => {
         for await (const chunk of req) body += chunk;
         networkRequests.push(JSON.parse(body));
         res.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify({message: 'lab success'}));
+        return;
+    }
+    if ((pathname === '/api/network/net-1/remove' && req.method === 'PUT') ||
+        (pathname === '/api/network/net-1' && req.method === 'DELETE')) {
+        const force = new URL(req.url, 'http://localhost').searchParams.get('force') === 'true';
+        networkRemovals.push([req.method, force]);
+        res.writeHead(force ? 200 : 409, {'Content-Type': 'application/json'}).end(JSON.stringify(
+            force ? {message: 'success'} : {error: {code: 'network_in_use', forceAllowed: true,
+                message: 'network in use', network: 'lab', templates: ['linux-base']}}));
         return;
     }
     if (pathname === '/api/network/net-1/stats') {
@@ -1044,8 +1059,12 @@ try {
             $('#automation-content #create').length === 1`);
         await evaluate("$('#automation-content [data-select-row]').first().click()");
         await check('instance-write token gets the environment write actions', `
-            $('[data-table-actions] .dropdown-item').length === 5 &&
+            $('[data-table-actions] .dropdown-item').length === 6 &&
+            $('[data-table-actions]').text().includes('采集证据') &&
             $('[data-table-actions]').text().includes('复制环境')`);
+        await evaluate("$('[data-table-action]:contains(采集证据)').click()");
+        await waitFor("$('#envDiagnosticsModal.show [data-pane=bundles]:visible [data-bundle-capture]').length === 1");
+        assert.equal(bundleRequests.length, 0, 'opening evidence never captures automatically');
         await send('Page.navigate', {url: automationTokenURL('instance:r', 'instance-read', 'environments')}, sessionId);
         await waitFor("window.automationPage && $('#automation-content [data-table] tr[data-detail]').length === 1");
         await check('instance-read token sees the Automation Center read-only', `
@@ -1057,12 +1076,28 @@ try {
             $('[data-table-actions] .dropdown-item').length === 3 &&
             !$('[data-table-actions]').text().includes('复制环境') &&
             !$('[data-table-actions]').text().includes('删除')`);
+        await evaluate("$('[data-table-action]:contains(诊断)').click()");
+        await waitFor("$('#envDiagnosticsModal.show [data-pane=bundles]').text().includes('暂无证据包')");
+        await check('instance-read cannot capture from the environment or its diagnostics', `
+            !$('[data-table-actions]').text().includes('采集证据') &&
+            !$('#envDiagnosticsModal [data-bundle-capture]').length`);
+        await send('Page.navigate', {url: automationTokenURL('template:r image:r secret:r', 'catalog-read', 'templates')}, sessionId);
+        await waitFor("window.automationPage && $('#automation-content [data-table] tr[data-detail]').length > 0");
+        await click('[data-select-row]');
+        await click('tr[data-detail] td:nth-child(2)');
+        await waitFor("$('#detailModal').hasClass('show')");
+        await check('catalog readers cannot clone templates from either entry point', `
+            $('[data-detail-title]').text() === '实例模板详情' &&
+            !$('[data-table-actions], [data-detail-actions]').text().includes('克隆模板')`);
         await send('Page.navigate', {url: automationTokenURL('template:rw image:rw secret:rw', 'catalog-write', 'templates', '&view=templates')}, sessionId);
         await waitFor("window.automationPage && $('#automation-content [data-table] tr[data-detail]').length > 0");
         await check('catalog-write token manages the catalog and sees deploy keys', `
             $('.devices-tab').length === 5 &&
             $('.devices-tab[href*="tab=secrets"]').length === 1 &&
             $('#automation-content #create').length === 1`);
+        await click('tr[data-detail] td:nth-child(2)');
+        await check('template writers can clone without instance write permission', `
+            $('[data-detail-action]').length === 1 && $('[data-detail-actions]').text().includes('克隆模板')`);
         await send('Page.navigate', {url: automationTokenURL('template:rw image:rw secret:rw', 'catalog-write', 'images', '&view=images')}, sessionId);
         await waitFor("window.automationPage && $('#automation-content #uploadImage').length === 1");
         await check('catalog-write token may register images', `
@@ -1196,6 +1231,9 @@ try {
         await check('post-create commands are collapsed by default', `
             !$('#envPostCollapse').hasClass('show') &&
             $('[data-target="#envPostCollapse"]').attr('aria-expanded') === 'false'`);
+        await evaluate("$('#envPost').val('xx.sh')");
+        await check('a single project filename reaches bootstrap without an interpreter prefix', `
+            environmentPage.createWid.data().project.postCreate === 'xx.sh'`);
         const postCommands = 'sudo apt install -y make\nmake test';
         await evaluate(`$('#envName').val('app-env'); $('#envProject').val('git@github.com:acme/app.git').trigger('input'); $('#envClone').val('full'); $('#envSshKeys').val(${JSON.stringify(loginPublicKey)}); $('#envPost').val(${JSON.stringify(postCommands)})`);
         await check('New Environment preserves multiline post commands', `
@@ -1301,6 +1339,14 @@ try {
             $('[data-detail-content]').text().includes('受保护') && $('[data-detail-content]').text().includes('ubuntu-24.04')`);
         await click('[data-detail-close]');
         await waitFor("!$('#detailModal').hasClass('show') && !$('#detailModal').data('bs.modal')._isTransitioning && $('.modal-backdrop').length === 0");
+        await evaluate("window.detailPage.tableActions().at(-1).run([window.detailPage.items[0]])");
+        await waitFor("$('#confirmActionModal').hasClass('show') && !$('#confirmActionModal').data('bs.modal')._isTransitioning");
+        await check('protected template requires Force in the node dashboard',
+            "!$('[data-force]').prop('checked') && $('#confirmActionModal [name=finish-btn]').prop('disabled')");
+        await click('[data-force]');
+        await check('checking Force enables confirmation', "!$('#confirmActionModal [name=finish-btn]').prop('disabled')");
+        await click('#confirmActionModal [name=cancel-btn]');
+        await waitFor("!$('#confirmActionModal').hasClass('show') && !$('#confirmActionModal').data('bs.modal')._isTransitioning");
         await click('[data-select-row]');
         await evaluate("new Promise(resolve => setTimeout(resolve, 150))");
         await check('selecting a row does not open the detail dialog', `
@@ -1309,8 +1355,9 @@ try {
         await click('[data-table-action="0"]');
         await waitFor("$('#detailModal').hasClass('show') && !$('#detailModal').data('bs.modal')._isTransitioning");
         await check('Actions → View details opens the selected template', `$('[data-detail-title]').text() === '实例模板详情'`);
-        await check('template detail offers an instantiate button', `
-            $('[data-detail-actions] [data-detail-action]').length === 1 &&
+        await check('template detail offers instantiate and clone buttons', `
+            $('[data-detail-actions] [data-detail-action]').length === 2 &&
+            $('[data-detail-actions]').text().includes('克隆模板') &&
             $('[data-detail-actions]').text().includes('创建实例')`);
         await click('[data-detail-actions] [data-detail-action="0"]');
         await waitFor(`!$('#detailModal').hasClass('show') && !$('#detailModal').data('bs.modal')._isTransitioning &&
@@ -1320,13 +1367,23 @@ try {
             $('.modal-backdrop').length === 1`);
         await click('#instantiateModal [name=cancel-btn]');
         await waitFor("!$('#instantiateModal').hasClass('show') && !$('#instantiateModal').data('bs.modal')._isTransitioning && $('.modal-backdrop').length === 0");
-        // Template sizing is edited in GB (memory in G, minimum disk in G) and
-        // converted to the canonical API units (MiB, "<n>GiB").
-        await send('Page.navigate', {url: detailURL('templates')}, sessionId);
-        await waitFor('window.detailPage?.items.length > 0');
+        const templateOpen = "$('#createDialogModal').hasClass('show') && !$('#createDialogModal').data('bs.modal')._isTransitioning";
+        const templateClosed = "!$('#createDialogModal').hasClass('show') && $('.modal-backdrop').length === 0";
+        await click('tr[data-detail] td:nth-child(2)');
+        await waitFor("$('#detailModal').hasClass('show') && !$('#detailModal').data('bs.modal')._isTransitioning");
+        await click('[data-detail-action="1"]');
+        await waitFor(templateOpen);
+        await check('template detail opens an independent editable copy with a single backdrop', `
+            $('.modal-backdrop').length === 1 && $('#templateName').val() === 'ubuntu-copy' &&
+            $('#templateFamily').val() === 'ubuntu' && $('#templateUser').val() === 'ubuntu' &&
+            !$('#templateProtected').prop('checked')`);
+        await click('#createDialogModal [name=cancel-btn]');
+        await waitFor(templateClosed);
+        // A cancelled clone must not leak its defaults into an ordinary create.
         await click('#create');
-        await waitFor("$('#createDialogModal').hasClass('show') && !$('#createDialogModal').data('bs.modal')._isTransitioning");
+        await waitFor(templateOpen);
         await check('template form sizes memory and minimum disk in GB', `
+            $('#templateName').val() === '' && $('#templateFamily').val() === 'linux' && $('#templateUser').val() === '' &&
             $('#createDialogModal [name=defaultMem]').val() === '2' &&
             $('#createDialogModal [name=minDisk]').val() === '10' &&
             $('#createDialogModal [name=minDiskUnit]').val() === 'GiB' &&
@@ -1346,7 +1403,45 @@ try {
         assert.equal(templateRequests[0].defaultMem, 4096, 'memory must be converted from GB to MiB');
         assert.equal(templateRequests[0].minDisk, '20GiB', 'minimum disk must be submitted as a GiB string');
         console.log('PASS template create converts GB sizing to the API units');
+        await waitFor(templateClosed);
+        const source = {name: 'custom', version: 'v3', image: 'legacy', osFamily: 'rocky', defaultUser: 'cloud',
+            defaultCpu: 3, defaultMem: 1536, minDisk: '1.5T', protected: true, owner: 'admin', public: true,
+            interfaces: [{network: 'lab', source: 'old-br', model: 'e1000'}, {source: 'virbr0', model: 'virtio'}]};
+        templates.push(source);
+        await click('#refresh');
+        await waitFor("window.detailPage.items.length === 3");
+        await click('tr[data-detail="2"] [data-select-row]');
+        await click('tr[data-detail="0"] [data-select-row]');
+        await check('clone requires exactly one template', `
+            $('[data-table-action="2"]').text().includes('克隆模板') && $('[data-table-action="2"]').hasClass('disabled')`);
+        await click('tr[data-detail="0"] [data-select-row]');
+        await click('[data-table-action="2"]');
+        await waitFor(templateOpen);
+        await check('clone preserves custom OS, image, fractional sizes and ordered networks', `
+            $('#createDialogModal .page-head-title').text() === '克隆模板' &&
+            $('#templateName').val() === 'custom-copy' && $('#templateImage').val() === 'legacy' &&
+            $('#templateFamily').val() === 'rocky' && $('#templateCpu').val() === '3' &&
+            $('#templateMem').val() === '1.5' && $('#templateMinDisk').val() === '1.5' &&
+            $('[name=minDiskUnit]').val() === 'TiB' &&
+            $('[data-template-networks] select').map((_, el) => el.value).get().join(',') === 'virbr1,virbr0'`);
+        await evaluate("$('#templateName').val('custom'); $('#templateCpu').val(6)");
+        await click('#createDialogModal [name=finish-btn]');
+        await waitFor("!$('#createDialogModal [name=finish-btn]').prop('disabled')");
+        await check('a name conflict keeps the clone editable', templateOpen + " && $('#templateCpu').val() === '6'");
+        await evaluate("$('#templateName').val('custom-lab')");
+        await click('#createDialogModal [name=finish-btn]');
+        await waitFor("window.detailPage.items.some(item => item.name === 'custom-lab')");
+        assert.equal(templateRequests.length, 3);
+        assert.deepEqual(templateRequests.at(-1), {name: 'custom-lab', version: 'v3', image: 'legacy', osFamily: 'rocky',
+            defaultUser: 'cloud', defaultCpu: 6, defaultMem: 1536, minDisk: '1.5TiB', protected: false,
+            interfaces: [{network: 'lab', source: 'virbr1', model: 'e1000'},
+                {network: 'default', source: 'virbr0', model: 'virtio'}]});
+        await check('cloning creates a separate template and preserves the source', `
+            window.detailPage.items.length === 4 && window.detailPage.items[2].defaultCpu === 3 &&
+            window.detailPage.items[2].protected`);
         await openRowStep('images', 2);
+        await check('image table and details show protection',
+            "$('tr[data-detail]').first().text().includes('受保护') && $('[data-detail-content]').text().includes('受保护')");
         await check('image row click shows format, size, checksum and escapes metadata', `
             $('[data-detail-content]').text().includes('aarch64') &&
             $('[data-detail-title]').text() === '镜像详情' && $('[data-detail-content]').text().includes('1.0 GiB') &&
@@ -1524,6 +1619,25 @@ try {
         await click('[data-detail-close]');
         await waitFor("!$('#detailModal').hasClass('show') && !$('#detailModal').data('bs.modal')._isTransitioning");
 
+        await openRowStep('environments', 2);
+        await evaluate("$('[data-detail-action]:contains(采集证据)').click()");
+        await waitFor("$('#envDiagnosticsModal.show [data-pane=bundles]:visible [data-bundle-capture]').length === 1");
+        await check('environment shortcut opens evidence with a snapshot warning', `
+            $('#envDiagnosticsModal [data-diag-tab=bundles]').hasClass('active') &&
+            $('#envDiagnosticsModal [data-pane=bundles]').text().includes('快照')`);
+        await evaluate("$('#envDiagnosticsModal [data-bundle-reason]').val('  env & log  ')");
+        await click('#envDiagnosticsModal [data-bundle-capture]');
+        await waitFor("$('#envDiagnosticsModal [data-bundle-detail]').text().includes('env & log')");
+        assert.deepEqual(bundleRequests, ['?reason=env%20%26%20log']);
+        assert.equal(bundles[0].environment, 'app-dev');
+        await check('environment capture returns downloadable evidence', `
+            $('#envDiagnosticsModal [data-bundle-detail] a[download]').first().attr('href') ===
+                '/api/v1/bundle/bnd-ui-1/entries/console.log'`);
+        await click('#envDiagnosticsModal [data-diag-close]');
+        await waitFor("!$('#envDiagnosticsModal').hasClass('show') && !$('#envDiagnosticsModal').data('bs.modal')._isTransitioning && $('.modal-backdrop').length === 0");
+        bundles.length = 0;
+        bundleRequests.length = 0;
+
         // Duplicating an existing environment reuses its whole spec in the New
         // Environment dialog so only the new name has to be typed.
         await openRowStep('environments', 2);
@@ -1582,6 +1696,17 @@ try {
         // reaches SSH.
         await send('Page.navigate', {url: url.replace('/?lang=', '/?guest=1&lang=')}, sessionId);
         await waitFor("window.guestPage && $('#tasks #instance #consoleLogModal').length === 1");
+        for (const [index, name] of [[1, 'interfaces'], [2, 'snapshots'], [0, 'disks']]) {
+            await click(`#pills-${index}-tab`);
+            await waitFor(`$('#pills-${index}.show.active').length === 1`);
+            await evaluate("window.previousTabs = document.getElementById('pills-tab')");
+            await click('#instance #header button[id=refresh]');
+            await waitFor(`window.previousTabs !== document.getElementById('pills-tab') &&
+                $('#pills-${index}.show.active').length === 1`);
+            await check(`node guest refresh restores the ${name} tab`, `
+                $('#pills-tab .active[aria-selected=true]').attr('id') === 'pills-${index}-tab' &&
+                $('#pills-tabContent > .active').length === 1`);
+        }
         await waitFor("$('[data-disk-read]').text() !== '--'");
         await check('guest overview shows the sampled disk I/O rates', `
             $('[data-disk-read]').text() === '2.00 MiB/s' &&
@@ -1734,6 +1859,19 @@ try {
         assert.deepEqual(networkRequests[0].range, []);
         await check('NAT create posts DNS and lets the server generate the range', 'true');
 
+        await waitFor("$('.modal-backdrop').length === 0 && $('#on-one').length === 1");
+        await click('#on-one');
+        await click('#delete');
+        await waitFor("$('#confirmActionModal').hasClass('show')");
+        await click('#confirmActionModal [name=finish-btn]');
+        await waitFor("$('#network-force-modal').hasClass('show')");
+        await check('network deletion displays the referencing template', `
+            $('#network-force-modal').text().includes('linux-base') &&
+            $('#network-force-modal [name=finish-btn]').prop('disabled')`);
+        await click('#network-force-modal [name=cancel-btn]');
+        await waitFor("$('#network-force-modal').length === 0");
+        assert.deepEqual(networkRemovals, [['DELETE', false]]);
+
         // Network detail: the DNS facts, the enabled editor, its prefill and
         // the update payload.
         await send('Page.navigate', {url: url.replace('/?lang=', '/?network-detail=1&lang=')}, sessionId);
@@ -1815,6 +1953,15 @@ try {
             dns: ['1.1.1.1'], domain: 'new.lan',
         });
         await check('the editor posts only the configurable fields', 'true');
+        await waitFor("$('.modal-backdrop').length === 0");
+        await evaluate("$('#network #remove').click()");
+        await waitFor("$('#confirmActionModal').hasClass('show')");
+        await click('#confirmActionModal [name=finish-btn]');
+        await waitFor("$('#network-force-modal').hasClass('show')");
+        await click('#network-force-modal input[type=checkbox]');
+        await click('#network-force-modal [name=finish-btn]');
+        await waitFor("$('#network-force-modal').length === 0 && $.active === 0");
+        assert.deepEqual(networkRemovals, [['DELETE', false], ['PUT', false], ['PUT', true]]);
         // Dashboard guest usage: one row per guest with a compact trend; the
         // row click opens the guest chart with coordinates.
         await send('Page.navigate', {url: url.replace('/?lang=', '/?usage=1&lang=')}, sessionId);

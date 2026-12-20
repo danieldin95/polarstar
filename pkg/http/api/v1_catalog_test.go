@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
 )
@@ -173,7 +174,7 @@ func TestCatalogTemplateReferenceProtection(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != http.StatusOK || len(list.Items) != 3 {
 			t.Fatalf("template list = %d %s (%v)", w.Code, w.Body.String(), err)
 		}
-		for _, item := range list.Items {
+		for _, item := range append(list.Items, localCatalogTemplates().Items...) {
 			expected := item.Name == "manual" || (item.Name == "ubuntu" && want)
 			if item.Protected != expected {
 				t.Fatalf("template %s protection = %v, want %v", item.Name, item.Protected, expected)
@@ -477,4 +478,70 @@ func TestApplyTemplateMinDisk(t *testing.T) {
 	if status, code, err := applyTemplate(broken); err == nil || status != http.StatusUnprocessableEntity || code != "invalid_template_disk" {
 		t.Fatalf("invalid stored minimum disk = %d %s %v", status, code, err)
 	}
+}
+
+func TestCatalogImageProtectionSources(t *testing.T) {
+	password := automationFixture(t)
+	router := v1Router()
+	seedImage(t, "base")
+	check := func(want bool) {
+		t.Helper()
+		list := localCatalogImages()
+		if len(list.Items) != 1 || list.Items[0].Protected != want {
+			t.Fatalf("manager catalog protection want %v: %+v", want, list)
+		}
+		for _, path := range []string{"/api/v1/image", "/api/v1/image/base"} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, basicRequest("GET", path, "admin", password, ""))
+			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"protected":true`) != want {
+				t.Fatalf("protection on %s want %v: %d %s", path, want, w.Code, w.Body.String())
+			}
+		}
+		if image, _ := service.SERVICE.Images.Get("base"); image.Protected {
+			t.Fatal("computed image protection persisted")
+		}
+		if want {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, basicRequest("DELETE", "/api/v1/image/base?force=false", "admin", password, ""))
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"in_use"`) {
+				t.Fatalf("in-use image deletion: %d %s", w.Code, w.Body.String())
+			}
+		}
+	}
+	check(false)
+	seedTemplate(t, "tpl", "base", false)
+	check(true)
+	if _, err := service.SERVICE.Templates.Del("tpl"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	conf := schema.Instance{Image: "base"}
+	if _, _, err := applyCatalogSource(&conf); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SERVICE.Meta.Set(service.InstanceMeta{Name: "vm", Labels: conf.Labels}); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	fakeV1Lookup(t, map[string]*compute.Domain{"uuid-vm": {Name: "vm", UUID: "uuid-vm"}})
+	oldDelete := deleteInstance
+	t.Cleanup(func() { deleteInstance = oldDelete })
+	deleteInstance = func(*compute.Domain) (int, error) { return http.StatusConflict, http.ErrNotSupported }
+	if _, err := localInstanceDelete("uuid-vm"); err == nil {
+		t.Fatal("expected guest delete failure")
+	}
+	check(true)
+	deleteInstance = func(*compute.Domain) (int, error) { return 0, nil }
+	if _, err := localInstanceDelete("uuid-vm"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := service.SERVICE.Environments.Add(schema.Environment{Name: "app", Image: "base"}); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if _, err := service.SERVICE.Environments.Del("app"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }

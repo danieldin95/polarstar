@@ -388,6 +388,7 @@ type catalogCopyRun struct {
 	failed     int
 	stage      string
 	datastores []schema.DataStore
+	networks   map[string]templateNetworks
 	labelled   bool
 	actor      schema.User
 }
@@ -736,7 +737,7 @@ func (r *catalogCopyRun) copyTemplates(plan *catalogCopyPlan, base, next int) {
 		if r.checkExistingArch(plan, existing, "template", item.Name, item.Arch) {
 			continue
 		}
-		if err := r.copyTemplate(item); err != nil {
+		if err := r.copyTemplate(plan.node, item); err != nil {
 			r.failed++
 			r.result(plan, "template/%s: failed: %s", item.Name, catalogCopyErrorText(err))
 			continue
@@ -747,7 +748,87 @@ func (r *catalogCopyRun) copyTemplates(plan *catalogCopyPlan, base, next int) {
 	}
 }
 
-func (r *catalogCopyRun) copyTemplate(template schema.Template) error {
+// Fetch once per node and distribution task, bypassing the dashboard cache.
+func (r *catalogCopyRun) templateNetworks(node schema.ClusterNode) (templateNetworks, error) {
+	if nets, ok := r.networks[node.Name]; ok {
+		return nets, nil
+	}
+	var list schema.ListNetwork
+	if err := nodeGetJSON(node, "/api/v1/node/networks", &list); err != nil {
+		return nil, fmt.Errorf("list networks on %s: %w", node.Name, err)
+	}
+	nets := templateNetworks(list.Items)
+	for i := range nets {
+		nets[i].Owner = clusterResourceOwner(clusterResourceNetwork, node.Name, nets[i].Name, "")
+		nets[i].Public = clusterResourcePublic(clusterResourceNetwork, node.Name, nets[i].Name, nets[i].Public)
+	}
+	for _, record := range clusterNetworkStore().List() {
+		if record.State == "ready" && clusterNetworkSegmentIndex(record.Segments, node.Name) >= 0 {
+			nets = append(nets, clusterNetworkView(record).Network)
+		}
+	}
+	if r.networks == nil {
+		r.networks = make(map[string]templateNetworks)
+	}
+	r.networks[node.Name] = nets
+	return nets, nil
+}
+
+func (r *catalogCopyRun) copyTemplateInterface(source schema.ClusterNode, nic *schema.Interface) error {
+	name := strings.TrimSpace(nic.Network)
+	nic.Source = strings.TrimSpace(nic.Source)
+	if name == "" {
+		// Legacy templates only recorded the source node's bridge.
+		nets, err := r.templateNetworks(source)
+		if err != nil {
+			return err
+		}
+		name, err = nets.byBridge(nic.Source)
+		if err != nil {
+			return err
+		}
+		if name == "" && templateVXLANBridge.MatchString(nic.Source) {
+			return fmt.Errorf("no ready network for VXLAN bridge %q on %s", nic.Source, source.Name)
+		}
+	}
+	target, err := r.templateNetworks(r.target)
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		// A raw host bridge is portable only if the target has an unbound
+		// bridge of the same name. Never attach it to an unrelated network.
+		var facts schema.NodeFacts
+		if err := nodeGetJSON(r.target, "/api/v1/node/facts?include=network&fresh=true", &facts); err != nil {
+			return fmt.Errorf("verify bridge %q on %s: %w", nic.Source, r.target.Name, err)
+		}
+		if other, err := target.byBridge(nic.Source); err == nil && other == "" && facts.Network != nil {
+			for _, bridge := range facts.Network.Bridges {
+				if bridge.Name == nic.Source && bridge.Network == "" {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("no network for source bridge %q and no matching standalone bridge on %s", nic.Source, r.target.Name)
+	}
+	net, err := target.byName(name)
+	if err != nil {
+		return fmt.Errorf("target node %s: %w", r.target.Name, err)
+	}
+	if !clusterResourceVisibleWithPublic(r.actor, net.Owner, net.Public) {
+		return fmt.Errorf("network %q is not available on target node %s", name, r.target.Name)
+	}
+	nic.Network, nic.Source = name, net.Bridge
+	return nil
+}
+
+func (r *catalogCopyRun) copyTemplate(source schema.ClusterNode, template schema.Template) error {
+	interfaces := append([]schema.Interface(nil), template.Interfaces...)
+	for i := range interfaces {
+		if err := r.copyTemplateInterface(source, &interfaces[i]); err != nil {
+			return fmt.Errorf("interface %d: %w", i+1, err)
+		}
+	}
 	body := struct {
 		Name        string             `json:"name"`
 		Arch        string             `json:"arch,omitempty"`
@@ -763,7 +844,7 @@ func (r *catalogCopyRun) copyTemplate(template schema.Template) error {
 		Name: template.Name, Version: template.Version, Image: template.Image, Arch: catalogArch(template.Arch),
 		OsFamily: template.OsFamily, DefaultUser: template.DefaultUser,
 		DefaultCpu: template.DefaultCpu, DefaultMem: template.DefaultMem,
-		MinDisk: template.MinDisk, Interfaces: template.Interfaces,
+		MinDisk: template.MinDisk, Interfaces: interfaces,
 	}
 	return nodeRequestJSON(r.target, http.MethodPost, "/api/v1/template", body, nil)
 }

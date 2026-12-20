@@ -360,8 +360,37 @@ the container without it means registering every node again.
 | `POLARSTAR_ROOT` | `/opt/polarstar` | host directory of the config volume |
 | `POLARSTAR_LISTEN` | `0.0.0.0:10011` | manager listen address (`LIGHTSTAR_LISTEN`) |
 | `POLARSTAR_PROBE` | `30s` | interval between node probes |
+| `POLARSTAR_DNS` | Docker default | manager DNS server IP when the DNS overlay is loaded |
 | `POLARSTAR_CLUSTER_CA` | empty | CA file for verifying node certificates; system roots when empty |
 | `POLARSTAR_INSECURE` | `0` | `1` skips node certificate verification (lab only) |
+
+For a dedicated manager resolver, set `POLARSTAR_DNS` in the Compose project's
+`.env` file. Replace the example `POLARSTAR_DNS=192.0.2.53` with a reachable
+DNS server IP. Append the DNS overlay to the existing Compose file list.
+For a standalone manager, run
+
+```bash
+docker compose -f docker/docker-compose.polarstar.yml \
+  -f docker/docker-compose.polarstar-dns.yml up -d --no-deps polarstar
+docker exec polarstar cat /etc/resolv.conf
+```
+
+Keep existing flags such as `-f docker/docker-compose.yml` on a shared node
+host. Include the overlay on each upgrade or recreation. Omit it and rerun
+the command to restore Docker's default resolver. Only the manager's lookups
+for nodes, Git repositories and model providers change. Host, node and virtual
+network DNS settings stay unchanged.
+
+If an upgrade script uses a fixed list of Compose files, put the DNS overlay
+beside the first Compose file and add the following under the existing
+`services.polarstar` in the deployed `docker-compose.polarstar.yml`.
+Keep `POLARSTAR_DNS` in `.env` and omit the extra `-f` flag in this setup.
+
+```yaml
+    extends:
+      file: docker-compose.polarstar-dns.yml
+      service: polarstar
+```
 
 The image `HEALTHCHECK` probes `LIGHTSTAR_LISTEN` through bash `/dev/tcp`, so it
 follows the port above without a curl dependency. The manager needs no
@@ -409,6 +438,14 @@ manager API, so the two dashboards stay independent. `TLS handshake error` in
 the manager log is normally a client rejecting the server certificate: mount a
 real pair in the cert volume, and keep the CA/insecure settings for the node
 federation direction only.
+
+### Optional OpenLAN gateway
+
+[docker-compose.openlan.yml](docker-compose.openlan.yml) runs the Switch on
+its own. To connect PolarStar, add [the bridge overlay](docker-compose.polarstar-openlan.yml)
+for that Switch or [the host overlay](docker-compose.openlan-host.yml) for a host-network Switch.
+See the [deployment guide (Chinese)](../docs/openlan.md) for setup instructions.
+Keep the existing Compose file on LightStar nodes.
 
 ## Shape B: libvirt in a container as well
 

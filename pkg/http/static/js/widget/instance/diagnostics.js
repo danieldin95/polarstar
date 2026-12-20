@@ -67,6 +67,54 @@ export function diagnosticsDialog(body) {
     </div>`;
 }
 
+function escapeHTML(value) {
+    // Escape text and attribute contexts; text().html() handles <, > and &,
+    // the quote replacement keeps values safe inside HTML attributes.
+    return $("<div>").text(value == null ? "" : String(value)).html()
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+export function bundleDetailHTML(bundle, api, allowDelete = false) {
+    const entries = Array.isArray(bundle.entries) ? bundle.entries : [];
+    const rows = entries.map((entry) => `
+        <tr>
+            <td><code>${escapeHTML(entry.name)}</code></td>
+            <td>${escapeHTML(entry.kind || "")}</td>
+            <td class="cell-num">${escapeHTML(prettyBytes(entry.size))}</td>
+            <td><code class="diag-hash" title="${escapeHTML(entry.sha256 || "")}">${escapeHTML(String(entry.sha256 || "").slice(0, 12))}</code></td>
+            <td class="text-right">
+                ${api ? `<a class="btn btn-outline-dark btn-sm" download
+                   href="${escapeHTML(api.entryURL(bundle.id, entry.name))}">
+                    <i class="bi bi-download" aria-hidden="true"></i>${I18N.i("download")}
+                </a>` : ""}
+            </td>
+        </tr>`).join("");
+    const notes = Array.isArray(bundle.notes) ? bundle.notes : [];
+    return `
+        <div class="diag-bundle-detail">
+            <div class="diag-verdict-head">
+                <code>${escapeHTML(bundle.id)}</code>
+                <span class="small text-muted ml-auto">${escapeHTML(timestamp(bundle.createdAt))}</span>
+            </div>
+            <dl class="row detail-fields diag-fields">
+                <dt class="col-sm-4 col-lg-3">${I18N.i("snapshot")}</dt>
+                <dd class="col-sm-8 col-lg-9"><code>${escapeHTML(bundle.snapshotId || "-")}</code></dd>
+                <dt class="col-sm-4 col-lg-3">${I18N.i("reason")}</dt>
+                <dd class="col-sm-8 col-lg-9">${escapeHTML(bundle.reason || "-")}</dd>
+            </dl>
+            ${notes.length ? `<div class="alert alert-warning py-2 px-3 small">${notes.map((note) => escapeHTML(note)).join("<br>")}</div>` : ""}
+            <div class="table-responsive">
+            <table class="table table-sm diag-table">
+                <thead><tr><th>${I18N.i("name")}</th><th>${I18N.i("kind")}</th><th>${I18N.i("size")}</th>
+                    <th>${I18N.i("sha256")}</th><th></th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table></div>
+            ${allowDelete ? `<button type="button" class="btn btn-outline-danger btn-sm" data-bundle-delete="${escapeHTML(bundle.id)}">
+                <i class="bi bi-trash" aria-hidden="true"></i><span>${I18N.i("delete")}</span>
+            </button>` : ""}
+        </div>`;
+}
+
 // DiagnosticsWid is the Dashboard view of the environment facts: verdict, log
 // index and transcripts, persistent/live drift and evidence bundles. It works
 // for one guest and for a project environment (which owns a guest).
@@ -76,6 +124,8 @@ export class DiagnosticsWid extends Widget {
         this.uuid = props.uuid || "";
         this.name = props.name || this.uuid;
         this.environment = props.environment || "";
+        this.canCapture = props.canCapture !== false;
+        this.bundleSession = 0;
         // Optional factories let a host (PolarStar) route the node-local facts
         // and bundles through its node proxy instead of the local /api/v1.
         this.factsFactory = typeof props.factsFactory === "function" ? props.factsFactory : null;
@@ -133,10 +183,7 @@ export class DiagnosticsWid extends Widget {
     }
 
     esc(value) {
-        // Escape text and attribute contexts; text().html() handles <, > and &,
-        // the quote replacement keeps values safe inside HTML attributes.
-        return $("<div>").text(value == null ? "" : String(value)).html()
-            .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+        return escapeHTML(value);
     }
 
     template() {
@@ -232,6 +279,9 @@ export class DiagnosticsWid extends Widget {
     }
 
     reset() {
+        // This dialog can reopen for another environment before a capture returns.
+        this.bundleSession++;
+        this.capturing = false;
         this.destroySSH();
         this.logs = [];
         this.logIndexSignature = "";
@@ -722,16 +772,18 @@ export class DiagnosticsWid extends Widget {
     // ------------------------------------------------------------- bundles ---
 
     loadBundles() {
+        if (this.capturing) return;
+        const session = this.bundleSession;
         const facts = this.facts();
         const done = (resp) => {
-            if (!this.active) {
+            if (!this.active || session !== this.bundleSession) {
                 return;
             }
             this.bundles = Array.isArray(resp && resp.items) ? resp.items : [];
             this.renderBundles(resp || {});
         };
         const fail = (e, reason) => {
-            if (!this.active) {
+            if (!this.active || session !== this.bundleSession) {
                 return;
             }
             this.pane("bundles").html(this.errorBlock(I18N.i("load bundles failed"), reason));
@@ -758,14 +810,17 @@ export class DiagnosticsWid extends Widget {
                     </button>
                 </td>
             </tr>`).join("");
-        this.pane("bundles").html(`
+        const toolbar = this.canCapture ? `
             <div class="diag-toolbar">
                 <input type="text" class="form-control form-control-sm" data-bundle-reason
                        placeholder="${I18N.i("bundle reason")}" maxlength="200">
                 <button type="button" class="btn btn-outline-info btn-sm" data-bundle-capture>
-                    <i class="bi bi-camera" aria-hidden="true"></i>${I18N.i("capture bundle")}
+                    <i class="bi bi-camera" aria-hidden="true"></i>${I18N.i(this.environment ? "capture evidence" : "capture bundle")}
                 </button>
             </div>
+            ${this.environment ? `<p class="small text-muted">${I18N.i("environment snapshot hint")}</p>` : ""}` : "";
+        this.pane("bundles").html(`
+            ${toolbar}
             ${this.bundles.length ? `<div class="table-responsive"><table class="table table-sm table-striped diag-table">
                 <thead><tr><th>${I18N.i("bundle")}</th><th>${I18N.i("created")}</th><th>${I18N.i("reason")}</th>
                     <th>${I18N.i("snapshot")}</th><th>${I18N.i("entries")}</th><th></th></tr></thead>
@@ -778,13 +833,17 @@ export class DiagnosticsWid extends Widget {
 
     capture() {
         const button = this.view.find("[data-bundle-capture]");
+        if (!this.canCapture || this.capturing || button.prop("disabled")) return;
+        const session = this.bundleSession;
+        this.capturing = true;
         const reason = String(this.view.find("[data-bundle-reason]").val() || "").trim();
         button.prop("disabled", true);
         this.status(`${I18N.i("capturing")}…`);
         const done = (bundle) => {
-            if (!this.active) {
+            if (!this.active || session !== this.bundleSession) {
                 return;
             }
+            this.capturing = false;
             button.prop("disabled", false);
             this.view.find("[data-bundle-reason]").val("");
             Toast.show("success", I18N.i("bundle captured"));
@@ -795,9 +854,10 @@ export class DiagnosticsWid extends Widget {
             }
         };
         const fail = (e, reasonText) => {
-            if (!this.active) {
+            if (!this.active || session !== this.bundleSession) {
                 return;
             }
+            this.capturing = false;
             button.prop("disabled", false);
             this.status(`${I18N.i("capture failed")}: ${reasonText || ""}`);
             this.fail(e, reasonText);
@@ -810,18 +870,19 @@ export class DiagnosticsWid extends Widget {
     }
 
     openBundle(id) {
+        const session = this.bundleSession;
         if (!id) {
             return;
         }
         this.pane("bundles").find("[data-bundle-detail]").html(`<div class="diag-loading">${I18N.i("loading")}…</div>`);
         this.bundleApi().get(id, (bundle) => {
-            if (!this.active) {
+            if (!this.active || session !== this.bundleSession) {
                 return;
             }
             this.bundleDetail = bundle;
             this.renderBundleDetail(bundle);
         }, (e, reason) => {
-            if (!this.active) {
+            if (!this.active || session !== this.bundleSession) {
                 return;
             }
             this.pane("bundles").find("[data-bundle-detail]").html(this.errorBlock(I18N.i("load bundle failed"), reason));
@@ -830,44 +891,7 @@ export class DiagnosticsWid extends Widget {
     }
 
     renderBundleDetail(bundle) {
-        const entries = Array.isArray(bundle.entries) ? bundle.entries : [];
-        const rows = entries.map((entry) => `
-            <tr>
-                <td><code>${this.esc(entry.name)}</code></td>
-                <td>${this.esc(entry.kind || "")}</td>
-                <td class="cell-num">${this.esc(prettyBytes(entry.size))}</td>
-                <td><code class="diag-hash" title="${this.esc(entry.sha256 || "")}">${this.esc(String(entry.sha256 || "").slice(0, 12))}</code></td>
-                <td class="text-right">
-                    <a class="btn btn-outline-dark btn-sm" download
-                       href="${this.esc(this.bundleApi().entryURL(bundle.id, entry.name))}">
-                        <i class="bi bi-download" aria-hidden="true"></i>${I18N.i("download")}
-                    </a>
-                </td>
-            </tr>`).join("");
-        const notes = Array.isArray(bundle.notes) ? bundle.notes : [];
-        this.pane("bundles").find("[data-bundle-detail]").html(`
-            <div class="diag-bundle-detail">
-                <div class="diag-verdict-head">
-                    <code>${this.esc(bundle.id)}</code>
-                    <span class="small text-muted ml-auto">${this.esc(timestamp(bundle.createdAt))}</span>
-                </div>
-                <dl class="row detail-fields diag-fields">
-                    <dt class="col-sm-4 col-lg-3">${I18N.i("snapshot")}</dt>
-                    <dd class="col-sm-8 col-lg-9"><code>${this.esc(bundle.snapshotId || "-")}</code></dd>
-                    <dt class="col-sm-4 col-lg-3">${I18N.i("reason")}</dt>
-                    <dd class="col-sm-8 col-lg-9">${this.esc(bundle.reason || "-")}</dd>
-                </dl>
-                ${notes.length ? `<div class="alert alert-warning py-2 px-3 small">${notes.map((note) => this.esc(note)).join("<br>")}</div>` : ""}
-                <div class="table-responsive">
-                <table class="table table-sm diag-table">
-                    <thead><tr><th>${I18N.i("name")}</th><th>${I18N.i("kind")}</th><th>${I18N.i("size")}</th>
-                        <th>${I18N.i("sha256")}</th><th></th></tr></thead>
-                    <tbody>${rows}</tbody>
-                </table></div>
-                <button type="button" class="btn btn-outline-danger btn-sm" data-bundle-delete="${this.esc(bundle.id)}">
-                    <i class="bi bi-trash" aria-hidden="true"></i><span>${I18N.i("delete")}</span>
-                </button>
-            </div>`);
+        this.pane("bundles").find("[data-bundle-detail]").html(bundleDetailHTML(bundle, this.bundleApi(), this.canCapture));
     }
 
     // Deleting evidence is a destructive action; the first click arms the

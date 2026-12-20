@@ -39,7 +39,12 @@ func prepareEnvironmentNetwork(req schema.ClusterEnvironmentCreate, members []sc
 			n.MTU = 1450
 		}
 		if n.Prefix == "" {
-			n.Prefix = fmt.Sprintf("10.%d.0.0/24", 77+i)
+			// Include explicit prefixes in later rows before assigning this one.
+			available := suggestedVXLANSubnets(networks)
+			if len(available) == 0 {
+				return nil, errors.New("no automatic VXLAN subnet available, specify a prefix")
+			}
+			n.Prefix = available[0]
 		}
 		if !service.ValidCatalogName(n.Name) || names[n.Name] || n.Provider != "vxlan-mesh" || n.DHCP {
 			return nil, errors.New("expected uniquely named vxlan-mesh networks with DHCP disabled")

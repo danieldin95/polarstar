@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/schema"
+	"github.com/danieldin95/lightstar/pkg/service"
 )
 
 const (
@@ -23,9 +25,7 @@ const (
 
 var catalogAuthTestClient = &http.Client{Timeout: catalogAuthTestTimeout}
 
-// TestCodex sends a minimal Responses API request to the configured Codex
-// API-key backend. It is not available for the auth.json mode without an API
-// key override.
+// TestCodex checks API-key and auth.json access without changing the saved credential.
 func (t CatalogAuth) TestCodex(w http.ResponseWriter, r *http.Request) {
 	catalogAuthTestBackend(w, r, schema.AuthProviderCodex, t.Manager)
 }
@@ -53,8 +53,8 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 	if !ok {
 		return
 	}
-	req := catalogProviderKeyRequest{}
-	if err := json.NewDecoder(io.LimitReader(r.Body, catalogAuthTestMaxBody)).Decode(&req); err != nil &&
+	req := catalogCodexAuthRequest{}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil &&
 		!errors.Is(err, io.EOF) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
@@ -63,7 +63,19 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 	if store == nil {
 		return
 	}
-	resolved, err := store.ResolveForTestFor(owner, provider, req.APIKey, req.BaseURL, req.Model, req.ReasoningEffort)
+	var resolved service.CatalogAuthTestConfig
+	var err error
+	useJSON := provider == schema.AuthProviderCodex && (req.AuthMode == schema.CodexAuthModeAuthJSON ||
+		req.Content != "" || (req.AuthMode == "" && req.APIKey == "" && store.StatusFor(owner).Codex.AuthMode == schema.CodexAuthModeAuthJSON))
+	if useJSON {
+		if req.APIKey != "" || req.BaseURL != "" || (req.AuthMode != "" && req.AuthMode != schema.CodexAuthModeAuthJSON) {
+			ErrorJson(w, http.StatusUnprocessableEntity, "invalid_backend_test_config", "auth.json cannot be combined with an API key or custom server URL")
+			return
+		}
+		resolved, err = store.ResolveCodexJSONTestFor(owner, req.Content, req.Model, req.ReasoningEffort)
+	} else {
+		resolved, err = store.ResolveForTestFor(owner, provider, req.APIKey, req.BaseURL, req.Model, req.ReasoningEffort)
+	}
 	if err != nil {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_backend_test_config", err.Error())
 		return
@@ -73,19 +85,19 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_backend_test_config", err.Error())
 		return
 	}
-	payload, err := json.Marshal(struct {
-		Model     string `json:"model"`
-		Input     string `json:"input"`
-		Stream    bool   `json:"stream"`
-		Reasoning struct {
-			Effort string `json:"effort"`
-		} `json:"reasoning"`
-	}{
-		Model: resolved.Model, Input: catalogAuthTestPrompt, Stream: true,
-		Reasoning: struct {
-			Effort string `json:"effort"`
-		}{Effort: resolved.ReasoningEffort},
-	})
+	body := map[string]any{
+		"model": resolved.Model, "input": catalogAuthTestPrompt, "stream": true,
+		"reasoning": map[string]string{"effort": resolved.ReasoningEffort},
+	}
+	if resolved.ChatGPT {
+		body["store"] = false
+		body["instructions"] = "You are a helpful assistant."
+		body["input"] = []map[string]any{{
+			"type": "message", "role": "user",
+			"content": []map[string]string{{"type": "input_text", "text": catalogAuthTestPrompt}},
+		}}
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		ErrorJson(w, http.StatusInternalServerError, "backend_test_failed", err.Error())
 		return
@@ -101,12 +113,26 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 
+	client := *catalogAuthTestClient
+	if useJSON {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	if resolved.ChatGPT {
+		httpReq.Header.Set("originator", "codex_cli_rs")
+		if resolved.AccountID != "" {
+			httpReq.Header.Set("ChatGPT-Account-Id", resolved.AccountID)
+		}
+	}
 	started := time.Now()
-	resp, err := catalogAuthTestClient.Do(httpReq)
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			ErrorJson(w, http.StatusGatewayTimeout, "backend_test_timeout",
 				fmt.Sprintf("%s backend request timed out after %s", provider, catalogAuthTestTimeout))
+			return
+		}
+		if useJSON {
+			ErrorJson(w, http.StatusBadGateway, "backend_test_failed", "Codex access request failed")
 			return
 		}
 		ErrorJson(w, http.StatusBadGateway, "backend_test_failed",
@@ -114,11 +140,10 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 		return
 	}
 	defer resp.Body.Close()
-	latency := time.Since(started).Milliseconds()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, catalogAuthTestMaxBody))
 		detail := ""
-		if readErr == nil {
+		if readErr == nil && !useJSON {
 			detail = catalogAuthTestErrorDetail(body)
 		}
 		if detail == "" {
@@ -126,6 +151,10 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 		}
 		ErrorJson(w, http.StatusBadGateway, "backend_test_failed",
 			fmt.Sprintf("%s backend returned HTTP %d: %s", provider, resp.StatusCode, detail))
+		return
+	}
+	if useJSON && !codexAccessGranted(resp.Body) {
+		ErrorJson(w, http.StatusBadGateway, "backend_test_failed", "Codex did not return a completed response")
 		return
 	}
 	ResponseJson(w, struct {
@@ -137,7 +166,7 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 		LatencyMS       int64  `json:"latencyMs"`
 	}{
 		OK: true, Provider: provider, Model: resolved.Model,
-		ReasoningEffort: resolved.ReasoningEffort, BaseURL: resolved.BaseURL, LatencyMS: latency,
+		ReasoningEffort: resolved.ReasoningEffort, BaseURL: resolved.BaseURL, LatencyMS: time.Since(started).Milliseconds(),
 	})
 }
 
@@ -188,4 +217,28 @@ func catalogAuthTestClip(value string) string {
 		return value
 	}
 	return string(runes[:500]) + "…"
+}
+
+// A streaming backend may report an error after the HTTP 200 headers.
+func codexAccessGranted(body io.Reader) bool {
+	scanner := bufio.NewScanner(io.LimitReader(body, catalogAuthTestMaxBody))
+	for scanner.Scan() {
+		data, ok := strings.CutPrefix(scanner.Text(), "data:")
+		if !ok {
+			continue
+		}
+		var event struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(data), &event) != nil {
+			continue
+		}
+		switch event.Type {
+		case "response.completed":
+			return true
+		case "response.failed", "error", "response.incomplete":
+			return false
+		}
+	}
+	return false
 }

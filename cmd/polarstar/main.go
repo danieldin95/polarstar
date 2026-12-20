@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -24,7 +25,7 @@ func env(key, def string) string {
 }
 
 func main() {
-	fmt.Printf("%s %s %s\n", libstar.Version, libstar.Date, libstar.Commit)
+	openlanOp := flag.String("openlan", "", "local OpenLAN operation: status, plan or apply")
 
 	listen := flag.String("listen", env("LIGHTSTAR_LISTEN", "0.0.0.0:10011"), "the address the PolarStar dashboard listens on.")
 	conf := flag.String("conf", env("LIGHTSTAR_CONF", "/etc/polarstar"), "the directory configuration on")
@@ -38,6 +39,28 @@ func main() {
 	flag.Parse()
 
 	libstar.Init("", *level)
+	if *openlanOp != "" {
+		api.SetLocalNodeEnabled(false)
+		api.SetClusterTLS(*clusterCA, *clusterInsecure)
+		if *openlanOp != "status" {
+			if _, err := os.Stat(*conf + "/cluster/nodes.json"); err != nil {
+				fmt.Fprintln(os.Stderr, "missing PolarStar registry")
+				os.Exit(1)
+			}
+		}
+		if err := service.SERVICE.Cluster.Load(*conf + "/cluster"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		state, err := api.RunHostOpenLAN(*openlanOp)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(state)
+		return
+	}
+	fmt.Printf("%s %s %s\n", libstar.Version, libstar.Date, libstar.Commit)
 	if err := service.SERVICE.Load(*conf); err != nil {
 		libstar.Error("load configuration: %v", err)
 		os.Exit(1)

@@ -1,5 +1,6 @@
 import {Container} from "./container.js";
 import {ClusterApi} from "../api/clusterapi.js";
+import {Permission} from "../lib/permission.js";
 import {I18N} from "../lib/i18n.js";
 import {formatClock, formatShortTime} from "../lib/time.js";
 import {formatRate} from "../lib/linechart.js";
@@ -157,11 +158,11 @@ export class Dashboard extends Container {
         $(this.id("#dashboard-updated")).text(I18N.i("loading") + "...");
         Promise.all([
             this.request((done, fail) => this.api.nodes(done, fail)),
-            this.request((done, fail) => this.api.instances(done, fail)),
-            this.request((done, fail) => this.api.networks(done, fail)),
+            Permission.canReadGuests() ? this.request((done, fail) => this.api.instances(done, fail)) : {},
+            Permission.canReadNetworks() ? this.request((done, fail) => this.api.networks(done, fail)) : {},
             this.request((done, fail) => this.api.datastores(done, fail)),
-            this.request((done, fail) => this.api.templates({limit: 1000}, done, fail)),
-            this.request((done, fail) => this.api.images({limit: 1000}, done, fail)),
+            Permission.canReadCatalog() ? this.request((done, fail) => this.api.templates({limit: 1000}, done, fail)) : {},
+            Permission.canReadCatalog() ? this.request((done, fail) => this.api.images({limit: 1000}, done, fail)) : {},
         ]).then(([nodes, instances, networks, datastores, templates, images]) => {
             if (!this.alive || seq !== this.seq) {
                 return;

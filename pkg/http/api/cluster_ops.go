@@ -188,7 +188,7 @@ func localInstanceDelete(id string) (int, error) {
 		return 404, err
 	}
 	defer dom.Free()
-	return deleteInstance(dom)
+	return deleteGuestAndMetadata(dom)
 }
 
 // localNetworkList returns the virtual networks of this node.
@@ -210,13 +210,20 @@ func localNetworkList() (schema.ListNetwork, error) {
 }
 
 // applyNetworkAction is shared by the node and cluster network surfaces.
-func applyNetworkAction(net *network.Network, action string) error {
+func applyNetworkAction(net *network.Network, action string, force bool) error {
 	switch action {
 	case "start":
 		return net.Create()
 	case "stop", "destroy":
 		return net.Destroy()
 	case "remove":
+		templateNetworkChanges.Lock()
+		defer templateNetworkChanges.Unlock()
+		if !force {
+			if err := checkNetworkTemplates(net); err != nil {
+				return err
+			}
+		}
 		if err := net.Destroy(); err != nil {
 			libstar.Warn("Network.execute: destroy %s", err)
 		}
@@ -231,8 +238,8 @@ func applyNetworkAction(net *network.Network, action string) error {
 	return fmt.Errorf("%w %q", errUnsupportedAction, action)
 }
 
-// localNetworkAction runs a network action against this node.
-func localNetworkAction(name, action string) error {
+// localNetworkDelete removes a virtual network from this node.
+func localNetworkDelete(name string, force bool) error {
 	hyper, err := network.GetHyper()
 	if err != nil {
 		return err
@@ -242,12 +249,7 @@ func localNetworkAction(name, action string) error {
 		return err
 	}
 	defer net.Free()
-	return applyNetworkAction(net, action)
-}
-
-// localNetworkDelete removes a virtual network from this node.
-func localNetworkDelete(name string) error {
-	return localNetworkAction(name, "remove")
+	return applyNetworkAction(net, "remove", force)
 }
 
 // localDatastoreDelete removes one datastore from this node. The pool alias or
@@ -292,8 +294,9 @@ func localCatalogTemplates() schema.ListTemplate {
 		return list
 	}
 	list.Items = service.SERVICE.Templates.List()
+	refs := catalogReferences(TemplateLabel)
 	for i := range list.Items {
-		list.Items[i] = templateWithArch(list.Items[i])
+		list.Items[i] = templateForResponse(list.Items[i], refs)
 	}
 	list.Total = len(list.Items)
 	return list
@@ -306,6 +309,10 @@ func localCatalogImages() schema.ListImage {
 		return list
 	}
 	list.Items = service.SERVICE.Images.List()
+	refs := catalogReferences(ImageLabel)
+	for i := range list.Items {
+		list.Items[i].Protected = refs[list.Items[i].Name] != ""
+	}
 	list.Total = len(list.Items)
 	return list
 }

@@ -332,6 +332,13 @@ previous definition is restored when the restart fails. **Edit** is offered for
 NAT and isolated networks only; a Linux-bridge network has no IP settings, and
 its page offers autostart, destroy and remove instead.
 
+The node Dashboard and PolarStar block removal of a network referenced by a template.
+Administrators can review the affected templates in the dialog. To proceed, select
+**Force remove** and confirm separately for each protected network. Templates keep
+their references, so restore the network or change the affected templates before
+using them again. An environment using a managed VXLAN network prevents removal
+even with **Force remove**.
+
 A NAT network's dnsmasq resolves guest names in the configured domain and
 forwards everything else to the configured DNS servers (the host resolver when
 none are given). Both settings are visible on the network page and the change
@@ -388,11 +395,18 @@ place instead of being scattered across the Dashboard:
 
 | Module | What it does |
 | --- | --- |
-| **Guest Templates** | List guest templates, create one from a registered image (name, version, operating system, default CPU, memory in GB, minimum disk with a unit selector defaulting to GiB, initial user, network interfaces, protected flag), instantiate a selected template as a background task, and delete unused templates. The template's minimum disk grows the cloned guest disk; an image that is already larger keeps its own size. Templates referenced by guests or environments automatically show Protected and reject ordinary deletion. Automatic protection clears when all references are removed; manual protection remains. Explicit administrator force deletion is still available. |
-| **Image Library** | Register a qcow2/raw file that already lives in a datastore, or use **Upload Image** to stream a local file into the datastore or download a remote image from a URL. **Upload Image** offers a **Check url** reachability probe before submission, rejects a duplicate image or file with 409, and rejects loopback, link-local and multicast URLs with `422 url_not_allowed` (private addresses are still allowed as an internal image source). The API detects the format, records the size and SHA-256, and refuses to remove an image that a template still uses. A shut-off guest's system disk can also be exported from its detail page with **Export Image**; the resulting standalone qcow2 (linked-clone backing chains flattened) appears here immediately and can be used to build a template. |
+| **Guest Templates** | List guest templates, create one from a registered image (name, version, operating system, default CPU, memory in GB, minimum disk with a unit selector defaulting to GiB, initial user, network interfaces, protected flag), instantiate a selected template as a background task, and delete unused templates. The template's minimum disk grows the cloned guest disk; an image that is already larger keeps its own size. Templates referenced by guests or environments automatically show Protected and reject ordinary deletion. Automatic protection clears when all references are removed; manual protection remains. Select **Force** to remove a protected template. |
+| **Image Library** | Register a qcow2/raw file that already lives in a datastore, or use **Upload Image** to stream a local file into the datastore or download a remote image from a URL. **Upload Image** offers a **Check url** reachability probe before submission, rejects a duplicate image or file with 409, and rejects loopback, link-local and multicast URLs with `422 url_not_allowed` (private addresses are still allowed as an internal image source). The API detects the format, records the size and SHA-256, and protects images referenced by templates, guests or environments. Select **Force** to remove a protected image. A shut-off guest's system disk can also be exported from its detail page with **Export Image**; the resulting standalone qcow2 (linked-clone backing chains flattened) appears here immediately and can be used to build a template. |
 | **Project Environments** | Create a guest from a **Guest Template** plus a git project. The template supplies image, CPU, memory and initial user, so those fields are not duplicated; the dialog asks for the project, the Git ref (branch, tag or Gerrit patch set), deploy key, the user's SSH keys and the clone mode (linked by default, full for a guest that does not depend on the template image). GitHub, Gerrit and other Git URLs are detected automatically: the guest path is derived from the repository name and initial user, an existing deploy key is selected for SSH URLs, and provider-specific guidance is shown. **Test access** runs the same repository preflight with the selected key before creation and reports reachability inline. The server preflights the repository, cloud-init clones the project on first boot, and the SSH panel opens for remote access. **Actions → Clone environment** (also available in the detail dialog) opens the same dialog pre-filled from the selected environment, so a duplicate only needs a new name; the server copies the project, git ref, template, clone mode, deploy key, SSH keys and post-create commands, then clones the repository and bootstraps a fresh guest. The optional **Automation repository** section accepts a separate git repository for the `.star/auto` stage scripts (URL, git ref, guest path, scripts directory and deploy key). It is preflighted and cloned in its own `clone-auto` bootstrap stage; an empty automation deploy key reuses the project deploy key. The stage scripts still run in the project checkout and receive `AUTO` pointing at the automation scripts directory. |
 | **Deploy Keys** | Generate repository deploy keys or import SSH login public keys by pasting a key or choosing a `.pub` file. View, copy and download any public key later; see its type and fingerprint, and delete unused records. |
 | **Task Center** | Inspect background operations such as template instantiation and environment creation, including state, progress, failure reason and the created instances. |
+
+In **Guest Templates**, select one template and choose **Actions → Clone template**,
+or click **Clone template** in its details. This requires `template:rw`.
+The form suggests `<name>-copy` and lets you edit the image, version, OS,
+initial user, resources and network interfaces. The copy uses the selected
+image without duplicating its file. Protection starts unchecked. Saving
+creates a separate template and leaves the original and its guests unchanged.
 
 In LightStar and PolarStar, select the image's **Architecture** when registering
 or uploading it. **Same as host** uses the target node's CPU architecture.
@@ -446,6 +460,12 @@ key with copy/download; tasks show progress, failure reason and created
 instances. Selecting a row
 with its checkbox does not open the dialog, and the dialog closes with
 **Close** or Escape.
+
+To collect evidence on a node, select one environment and choose **Actions →
+Capture evidence**, or use **Capture evidence** in its details. This opens
+the evidence history. Enter an optional reason and confirm to capture the
+environment's instance. The capture may create a snapshot. Read-only accounts
+can inspect existing bundles without starting a capture.
 
 The **Deploy Keys** tab distinguishes generated repository credentials from
 imported login public keys. Click anywhere in a key row or choose
@@ -653,15 +673,15 @@ separate from node accounts — or with a manager access token through the same
 password / access-token switch. A `cluster:r` token opens the read-only shell.
 Administrator sessions and `cluster:rw` tokens can manage the cluster.
 An `env-automation` token opens **Environments** and can also browse **Catalog**.
-In an environment owned by your account, use the log icon to follow an instance's
-bootstrap output. Open the instance to inspect usage, snapshots and the SSH
-command, control power or delete a stopped guest. The cluster guest list and
-WebSSH remain unavailable to this token.
+Its `env:rw` scope includes `guest:rw`, so **Guests** also lists standalone
+guests. You can create and manage guests owned by your account and view public
+guests owned by others. In an environment, use the log icon to follow an
+instance's bootstrap output.
 The manager rejects node-specific tokens.
 
 Pages are hash routes: `#/dashboard` (the default), `#/cluster`, `#/guests`,
-`#/networks`, `#/datastores`, `#/environments`, `#/catalog`, plus the
-administrator-only `#/audit` and `#/users`. Detail views carry the owning node and the resource: `#/guests/<node>/<uuid>`, `#/networks/<node>/<name>`,
+`#/networks`, `#/datastores`, `#/environments`, `#/catalog`, `#/audit` and the
+administrator-only `#/openlan` and `#/users`. Detail views carry the owning node and the resource: `#/guests/<node>/<uuid>`, `#/networks/<node>/<name>`,
 `#/datastores/<node>/<name>` and `#/environments/<name>`. Old `#/automation`
 links redirect to `#/catalog`; the short-lived
 `#/automation?tab=environments` URL redirects to the standalone Environments
@@ -689,8 +709,10 @@ Administrator/Guest role; the full "Signed in as" identity is in the tooltip,
 and the collapsed rail keeps the avatar. The identity is rendered on the server
 (first initial, role label and rail tint) so the first paint already matches
 the hydrated shell instead of showing an empty avatar or the raw `admin`/`guest`
-account type while the scripts and locale catalog load. Below it, the manager
-version sits on the left and the log-out link on the right of one compact row.
+account type while the scripts and locale catalog load. Select the avatar at
+the bottom left to view the manager version or log out. Choose **About PolarStar**
+to see the commit, license, documentation and source links in a dialog.
+Press Esc or click outside the dialog to return to your current view.
 
 The aggregated list pages (Guests, Networks, Datastores, Environments) show an
 **updated** timestamp and warn when data is partial: a yellow banner lists each
@@ -837,7 +859,9 @@ current Private/Public state. Ownership drives what a guest-role account can see
 The guest detail page (`#/guests/<node>/<uuid>`) shows the newest sampled CPU
 and memory usage next to the vCPU and memory configuration, disk and interface
 counts, architecture, UUID, owner, creation time, title and labels, with tabs
-for **Virtual disk**, **Network interface** and **Snapshots**. The **Network
+for **Virtual disk**, **Network interface** and **Snapshots**. Both PolarStar
+and the node dashboard keep the selected tab when you click **Refresh** or
+reload the browser page. A different guest opens on its default tab. The **Network
 interface** tab lists each interface's IP address; for an environment VXLAN
 interface, where libvirt reports only the bridge (for example `vr-10001`), the
 manager fills the missing address from the environment's member IP ledger, so
@@ -867,6 +891,39 @@ posts through the manager node proxy to `POST /api/v1/instance/{uuid}/export`
 registered on that node's image library; an active guest is rejected with
 `409 guest_active`.
 
+### OpenLAN page
+
+On a standalone PolarStar manager, administrators see **Access Network** above
+**Virtual networks** on the **Networks** page. The upper panel shows VPN status,
+the address pool, published routes, the current account and lease expiry.
+Select the network name **polar** to open **OpenLAN** (`#/openlan`). The sidebar keeps **Networks**
+selected. Use **← Networks** to return to the list. Check the VPN listener, address pool, SNAT
+mode and published routes. Select nodes and choose **Preview** to review
+route additions and withdrawals before applying. Clients may need to
+reconnect. Disabling OpenVPN withdraws all routes on the dedicated network.
+New networks use `snat=openvpn` by default. Host mode locks the pool, next hops
+and SNAT selector. Manage firewall rules and SSH grants in OpenLAN. See the
+[deployment guide (Chinese)](openlan.md).
+
+The management page shows the OpenLAN network `polar`. Open
+**Connection settings** to test and save the local HTTPS URL, token and CA.
+Leave the token blank to keep it. A new URL or CA requires a new token.
+If the test confirms that `polar` is missing, create it there and then select
+**Create OpenVPN**. New networks default to a single bridge address,
+`169.254.169.254/32`. Existing networks keep their configured address.
+The TCP listener accepts `IPv4:port` or `:1194` for all
+IPv4 interfaces. Ports range from 1024 to 65535.
+
+When OpenVPN is running, select **Download profile → Sync and download**.
+For your first download, you can also use **Download profile** in **Access Network**.
+The account uses your sign-in name, for example `daniel@polar`. The initial
+lease lasts about 24 hours. The page shows the expiration in your local time.
+Select **Renew** next to **OpenLAN account** in **Access Network** or on the
+**OpenLAN** page. Enter the number of days or choose
+a date and select **Confirm renewal**. The default is seven more days, capped
+at 365 days from today. The existing VPN profile stays valid. Downloading again
+rotates the password and preserves any longer lease. Keep `polar.ovpn` private.
+
 ### Networks page
 
 The Networks page aggregates virtual networks across nodes with **Node**,
@@ -880,11 +937,23 @@ the node (ready nodes), name, bridge, and for NAT the address, prefix (`/8`–`/
 and optional DHCP range start/end. Bridge mode disables the address fields and
 requires an existing bridge; the bridge field suggests bridges already seen on
 the selected node. A NAT network may also leave the bridge empty so the node
-creates one. The **VXLAN** mode creates a manager-owned cross-node network:
+creates one.
+
+For **NAT**, enter optional upstream **DNS servers** as IP addresses separated
+by commas or spaces. Leave this field empty to use the host resolver. The
+optional **DNS domain** sets the local domain for guest names. Choose **Edit DNS**
+from the network row menu or detail page to change or clear these settings.
+Saving changes restarts an active network and may briefly disconnect guests.
+An inactive network stays stopped. Editing a remote network requires the
+updated LightStar node service.
+
+The **VXLAN** mode creates a manager-owned cross-node network:
 VXLAN networks have no DHCP (the dialog shows a disabled no-DHCP declaration and
-submits `dhcp: false`; instances use static IPAM). Select the participating nodes, enter the IPv4 subnet (default
-`10.77.0.0/24`), MTU (default 1450) and optional VNI (0 lets the manager
-allocate one). Selected nodes automatically become each other's remotes: the
+submits `dhcp: false`; instances use static IPAM). Select the participating nodes,
+MTU (default 1450) and optional VNI (0 lets the manager allocate one).
+Shared and private meshes default to the first available `/24` starting at
+`10.77.0.0/24`, then `10.77.1.0/24` and so on. You can edit the subnet and
+prefix length. The manager rechecks automatic assignments on submission. Selected nodes automatically become each other's remotes: the
 manager uses the node `vxlan-under` label when present, otherwise the
 management address (the node URL host) as the underlay IP. Extra remote
 underlay IPs can still be added one by one. The node creates a no-learning
@@ -894,6 +963,13 @@ provides VXLAN split horizon and prevents broadcast loops in a full mesh. VXLAN 
 change the participating nodes (selected nodes stay mutual remotes, added nodes
 get a segment, removed nodes have their segment reclaimed), plus delete (blocked
 while an environment or template uses them); they do not offer start/stop.
+
+When the node reports only an IPv4 prefix, PolarStar calculates the netmask.
+For NAT networks without a configured DHCP range, the overview shows the
+potential pool from the address after the gateway through the last address
+before broadcast. For example, `192.168.11.1/24` gives `255.255.255.0` and
+253 addresses from `192.168.11.2` to `192.168.11.254`. Viewing this estimate
+does not enable DHCP.
 
 The network detail page (`#/networks/<node>/<name>`) shows the node, the
 start/stop and delete actions, and three tabs: **Overview** (bridge, mode,
@@ -943,6 +1019,13 @@ returns its ID, so creation continues in the background; the list shows the
 task ID under the state, and the detail page/dialog shows the task's state,
 stage, progress and error.
 
+Separate optional **instance labels** with commas or newlines, for example
+`worker=true, zone=east`. Use `\,` for a literal comma in a value.
+Bootstrap writes them to `/etc/polar` along with the total instance count
+(`nodes`) and shared name (`lightstar.io/cluster-environment`) before running
+project commands. Keep secrets out of this readable file. Cloning preserves
+custom labels and recalculates the count.
+
 Leave **First instance name** blank to follow the environment name. A different
 name produces the hostname `<environment>-<instance>`, such as `k8s-dev-master`.
 If the two names match, the hostname is the environment name alone. The wizard
@@ -987,21 +1070,27 @@ instance. Deleting an environment releases its instance IPs and private
 environment network but keeps shared VXLAN networks; deleting a shared network
 reclaims the node segments.
 
-**Example — Deploy Kubernetes across two hosts with k8s-env**
+**Deploy Kubernetes across two hosts with polar-env**
+
+This example uses two VMs. For multiple workers, OVN or PostgreSQL, see the
+[project environment guide (Chinese)](project-enviroment.md).
 
 1. In **Environments → Create environment**, enter `k8s-dev`, set **First
    instance name** to `master` and select `node-a`. Use **Add instance** to add
    `worker` on `node-b`. Choose an available Ubuntu 24.04 template on each host.
-   Enter only the role names. The preview should show `k8s-dev-master` and
-   `k8s-dev-worker`.
-2. Use **Add network** to create a private VXLAN with `10.77.0.0/24`, MTU
+   Set `master=true` on the first instance and `worker=true` on the second.
+2. Use **Add network** to create a private VXLAN with subnet `10.77.0.0/24`, MTU
    `1450` and automatic VNI allocation. The hosts must be able to reach each
    other over the VXLAN underlay. In this order, the master gets `10.77.0.2`
    and the worker gets `10.77.0.3`.
-3. Set the project to the `k8s-env` repository. Check repository and deploy
+3. Set the project to [polar-env](https://github.com/danieldin95/polar-env). Check repository and deploy
    key access on both hosts. In **Guest configuration → Post-create commands**,
-   enter `bash k8s/postcreate.sh` and add your SSH public key for login.
-   Both guests run this script. It uses the hostname suffix to select the role.
+   enter `k8s/auto` and add your SSH public key for login.
+   When the field contains just a project file path, LightStar makes the file
+   executable and runs it directly. For scripts, the guest OS invokes the
+   interpreter declared on the first line, for example `#!/bin/bash` or
+   `#!/usr/bin/env python3`.
+   Both guests run this script.
    The master runs `kubeadm init`, installs Flannel and waits for both nodes to
    be ready. The worker retrieves the join information and runs `kubeadm join`.
 4. Check placement and both bootstrap logs in the environment detail view.
@@ -1016,8 +1105,8 @@ To run an extra check only on the master, enter both lines under
 master runs the second command after a successful bootstrap.
 
 ```sh
-bash k8s/postcreate.sh || exit 1
-case "$(hostname)" in *-master) kubectl --request-timeout=10s get nodes -o wide ;; esac
+bash k8s/auto.sh || exit 1
+if grep -qx master=true /etc/polar; then kubectl --request-timeout=10s get nodes -o wide; fi
 ```
 
 Users with environment write access get a selection column, a per-page select-all and a batch bar
@@ -1043,7 +1132,8 @@ The managed environment detail page (and the node-local read-only dialog)
 shows the state and owner, the cluster task, template and clone mode, overview
 facts, the project definition, the environment/shared network summary (name,
 VNI, subnet and MTU) and an **Instances** table with **Name**, Node, Template,
-Clone mode, State, **Networks**, Instance and Error. Instance rows (guest links
+Clone mode, State, **Networks** and Instance. Errors appear below the state in
+the same cell. Instance rows (guest links
 and bootstrap-log buttons) live in that table only. Select **View bootstrap log**
 beside a guest to open its latest output, stage and status in a dialog. The
 dialog refreshes every 10 seconds and has a manual **Refresh** button. Closing
@@ -1062,6 +1152,18 @@ starts a new `ct-` task, and requires the environment write permission for the
 owner (or an administrator). Other states return 409 `environment_not_retryable`;
 a `partial` record with cleanup residue must be deleted or repaired first.
 
+Choose **Capture evidence** in the environment list or details. On a managed
+environment's detail page, it sits beside **Renew** when both actions are available. A node-local
+environment targets its single instance. For managed environments, all deployed
+members are selected by default. Review the selection, optionally enter a reason
+and choose **Capture evidence** in the dialog. Read-only users can browse
+**Evidence bundles** in the details.
+Each node stores a separate bundle for each selected instance and
+may take a snapshot. The dialog reports results per member and leaves only
+failed members selected for retry. Choose a capture and click **Open** to
+inspect its entries and download files where permitted. With `env:rw` you can
+list and capture bundles for your guests. File access is checked separately.
+
 ### Catalog
 
 The Catalog page is the manager-wide view of each node's automation catalog,
@@ -1074,9 +1176,9 @@ search box filters the current resource tab and a refresh button reloads it.
 | Tab | Columns |
 | --- | --- |
 | Guest Templates | node, name, image, architecture, version, vCPU, memory, protected |
-| Image Library | node, name, architecture, datastore, file, format, size |
+| Image Library | node, name, architecture, datastore, file, format, size, protection |
 | Deploy Keys | node, name, type, fingerprint, created |
-| Codex Auth | per-account records for admin and guests; an admin **Codex auth account** selector (admin identity only); three independently configurable providers (Codex API Key/auth.json, DeepSeek, codex-lb), a Default authentication radio, per-provider server URL/model/think mode, write-only controls, a Test backend action and a Download config action |
+| Codex Auth | per-account records for admin and guests; an admin **Codex auth account** selector (admin identity only); three independently configurable providers (Codex API Key/auth.json, DeepSeek, codex-lb), a Default authentication radio, per-provider server URL/model/think mode, write-only controls, a Test Access action and a Download config action |
 | Task Center | node, ID, operation, target, state, progress, created; click the ID for the full task detail (stage, timestamps, error/errorCode, item list, progress bar) |
 
 **Codex Auth** manages per-account encrypted catalog credentials that are
@@ -1091,7 +1193,7 @@ owner selector); the node listener keeps guest password sessions out of Codex
 auth. All three providers can be configured at once per account. The **Default
 authentication** radio chooses the one bootstrap uses for the selected account;
 only configured providers are selectable and clicking one saves the default
-immediately. Each provider has its own Save, Clear, Test backend and
+immediately. Each provider has its own Save, Clear, Test Access and
 Download config actions and confirmation before Clear. **Download config** is
 enabled only when the provider is configured and downloads the selected
 account's currently saved `~/.codex` bundle as `lightstar-codex-auth-<provider>.zip`. The
@@ -1106,7 +1208,7 @@ credentials, Save/Clear/Test/Download are shown to an administrator session, an
 admin-role token with the `admin` scope, or (for their own record) a manager
 guest password session or a token carrying `env:rw` (`env-automation`) or
 `catalog:rw` (`owner-admin`); a read-only identity such as a `cluster:r` or
-`catalog:r` token sees status, effective settings and a disabled Test backend
+`catalog:r` token sees status, effective settings and a disabled Test Access
 button only (no operation permission), and the API rejects
 write/test/export/download with 403. The node listener keeps guest password
 sessions out of Codex auth (administrators and scoped tokens only). Managing another account with `?user=<account>` requires the admin
@@ -1127,11 +1229,12 @@ on the guest. Switching providers removes managed `auth.json` (marked by
 earlier LightStar bootstrap, while user-created files without those markers are
 left alone. Secrets are never returned by the API, so credential inputs are
 write-only; status shows configured/updatedAt, effective server URL, model,
-think mode and `authMode` for Codex. The **Test backend** button sends a minimal
-streaming Responses API request using the current form values (a blank
-credential uses the stored key and a blank URL uses the stored/default address),
-reports provider/model/think mode/URL/latency or the backend HTTP error, and
-does not save or change the catalog; it is hidden for Codex auth.json mode.
+think mode and `authMode` for Codex. **Test Access** sends a minimal streaming
+Responses API request using the form values without saving changes. Leave the
+credential blank to test the selected account’s saved credential. API keys use
+the entered, saved or default URL. In Codex auth.json mode, paste or upload the
+file to test it. The test uses a fixed endpoint based on the credential type
+and never refreshes session tokens.
 The node listener exposes the same API under `secret:r`/`secret:rw` on the node:
 it targets the caller's own node account by default, and an administrator
 identity can still select another account with `?user=` (the owner selector is
@@ -1159,11 +1262,30 @@ task id, so a selection that spans nodes is still one operation to follow. The
 copy keeps running on the manager, which means the dialog — and the page or
 browser — can be closed while it runs; the Task Center shows the task until it
 reaches `done` or `failed`. A guest template also carries the images it
-references. **Delete** asks once for the whole batch and runs the deletes
-sequentially; a resource the node refuses with `in_use` or `protected` is
-retried after one **Force remove** confirmation. The task batch deletes only
-task records, keeps the guests they created, and leaves running tasks
-unselectable.
+references.
+
+Each template interface stores the virtual network name and its local bridge.
+Distribution looks up the bridge by network name on the target. If `private`
+uses `virbr0` on the source and `virbr1` on the target, the copy keeps
+`private` and uses `virbr1`. For older templates, the manager looks up the
+network name from the source bridge. Missing or ambiguous mappings fail the
+template copy. A standalone bridge requires a matching standalone bridge on
+the target. Existing templates with the same name are skipped.
+
+**Clone template** opens an editable copy from the template row menu or its
+details. The suggested name is `<name>-copy`. Edit the version, image, OS,
+login user, CPU, memory, minimum disk or virtual networks before creating the
+copy. After switching nodes, select an image and any networks that could
+not be matched by name on the target.
+Use **Distribute** first if the target lacks the image. The source template
+and existing guests remain unchanged.
+
+**Delete** rechecks image and template references on the node. Protected items
+require an explicit **Force** check. In a mixed batch, Force applies only to
+items marked protected. If a new reference appears after the list loads,
+confirm the conflicting items separately. Forced removal may break dependent
+configurations. Batch task deletion removes completed task records and keeps
+the guests they created.
 
 A read-only session sees the same rows without the selection column, batch bar
 or per-row action menu. Creating, uploading and downloading individual files
@@ -1299,14 +1421,14 @@ detail, a guest password session sees every VM action button; actions for
 guests it owns are enabled when the state allows, while other guests' actions
 stay visible but disabled. The environment create wizard keeps the repository **Test access**
 buttons for administrators and guest password sessions, and read-only Codex
-Auth summaries show a disabled **Test backend** button. Administrator sessions and tokens with cluster-wide
+Auth summaries show a disabled **Test Access** button. Administrator sessions and tokens with cluster-wide
 read access see all environments. **Users** requires an administrator account.
 **Audit** is available to administrators (with cluster-wide read access when
 using a token) and to manager guest password sessions, which see only their own
 records; guest-owned tokens keep the existing denial. An administrator's
 `cluster:r` token can still open both pages, while a token with only
-`env-automation` cannot open either page, the remote console or WebSSH. Guests
-signed in with a password can open the console and WebSSH for guests they own.
+`env-automation` cannot open either page. The remote console and WebSSH
+check guest ownership separately.
 A guest password session or guest-owned token can also open the self-service
 **Access Tokens** page; it manages only tokens owned by itself.
 

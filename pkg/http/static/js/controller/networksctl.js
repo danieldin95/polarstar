@@ -32,7 +32,15 @@ export class NetworksCtl extends Controller {
                 name: uuids.join(", "),
                 message: "remove",
             }).onsubmit(() => {
-                new NetworkApi({uuids: uuids}).delete();
+                const api = new NetworkApi();
+                const next = () => {
+                    if (uuids.length) {
+                        api.remove(uuids.shift(), this.confirm, {next});
+                    } else {
+                        this.refresh();
+                    }
+                };
+                next();
             });
             $(this.confirm).modal("show");
         });

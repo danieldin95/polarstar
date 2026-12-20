@@ -1,7 +1,10 @@
+import {removeClusterNetwork} from "../widget/network/removal.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {I18N} from "../lib/i18n.js";
 import {Alert} from "../lib/alert.js";
 import {Permission} from "../lib/permission.js";
+import {dnsFields, readDNS, openNetworkDNS} from "../widget/network/polarstardns.js";
+import {showOpenLANLease} from "../widget/network/openlanconnection.js";
 import {OwnerDialog} from "../widget/common/ownerdialog.js";
 
 // Virtual networks aggregated across nodes. Start/stop and remove are routed by
@@ -44,10 +47,35 @@ export class Networks extends PolarStarPage {
             return "";
         }
         return `<div id="create-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
+        <div id="dns-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         <div id="edit-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>`;
     }
 
     loading() {
+        if (Permission.isAdmin() && Permission.has("admin")) {
+            this.access = $(this.compile(`
+              <section id="access-network" class="card shadow mb-3" aria-labelledby="access-title">
+                <div class="card-header">
+                  <div class="page-head">
+                    <span class="page-mark tone-sky"><i class="bi bi-shield-lock" aria-hidden="true"></i></span>
+                    <span class="page-head-text">
+                      <span id="access-title" class="page-head-title">{{'access network' | i}}</span>
+                      <span class="page-head-desc">{{'access network description' | i}}</span>
+                    </span>
+                  </div>
+                </div>
+                <div class="card-body py-2">
+                  <div id="access-status" class="d-flex flex-wrap align-items-center justify-content-between rounded px-3 py-2"
+                       style="background:rgba(56,189,248,.065);border:1px solid rgba(56,189,248,.17)" role="status">
+                    <div class="mr-4 py-1">
+                      <strong><a id="access-vpn" href="#/openlan" title="OpenLAN">polar</a></strong> ·
+                      <span id="access-state"></span>
+                      <div id="access-pool" class="small text-muted"></div>
+                    </div>
+                  </div>
+                </div>
+              </section>`)).insertBefore(this.id("#page-card"));
+        }
         super.loading();
         if (!this.writer) {
             return;
@@ -131,6 +159,7 @@ export class Networks extends PolarStarPage {
                                        placeholder="192.168.100.200">
                             </div>
                         </div>
+                        <div data-net-address-fields>${dnsFields("create-net")}</div>
                         <div class="d-none" data-vxlan-fields>
                             <div class="form-group">
                                 <label>{{'vxlan nodes' | i}}</label>
@@ -206,6 +235,9 @@ export class Networks extends PolarStarPage {
             form[0].reset();
         }
         modal.find("[name=finish-btn]").prop("disabled", true);
+        const subnet = modal.find("#create-net-subnet");
+        subnet.val(this.suggestedSubnet || "10.77.0.0/24").data("automatic", this.suggestedSubnet);
+        subnet.off("input.subnet").on("input.subnet", () => subnet.removeData("automatic"));
         modal.find("#create-net-remotes").empty();
         this.addRemote();
         this.applyCreateMode();
@@ -251,7 +283,7 @@ export class Networks extends PolarStarPage {
         const mode = String(modal.find("[name=mode]").val() || "nat");
         const bridgeMode = mode === "bridge";
         const vxlan = mode === "vxlan";
-        modal.find("[name=address], [name=prefix], [name=rangeStart], [name=rangeEnd]")
+        modal.find("[data-net-address-fields] :input")
             .prop("disabled", bridgeMode || vxlan);
         modal.find("[name=address]").attr("required", (!bridgeMode && !vxlan) ? "required" : null);
         modal.find("[name=bridge]")
@@ -317,7 +349,8 @@ export class Networks extends PolarStarPage {
             this.setFormBusy("#create-modal", true);
             this.api.createNetwork({
                 name: name, mode: "vxlan", provider: "vxlan-mesh", dhcp: false, nodes: nodes,
-                subnet: subnet, mtu: Number.isFinite(mtu) ? mtu : 1450, vni: vni, remotes: remotes,
+                subnet: subnet === modal.find("#create-net-subnet").data("automatic") ? undefined : subnet,
+                mtu: Number.isFinite(mtu) ? mtu : 1450, vni: vni, remotes: remotes,
             }, () => {
                 if (!this.alive) {
                     return;
@@ -340,7 +373,14 @@ export class Networks extends PolarStarPage {
             return;
         }
         const body = {node: node, name: name, mode: mode, bridge: bridge};
-        if (mode !== "bridge") {
+        if (mode === "nat") {
+            const {dns, domain} = readDNS(modal);
+            if (dns.length) {
+                body.dns = dns;
+            }
+            if (domain) {
+                body.domain = domain;
+            }
             const address = String(modal.find("[name=address]").val() || "").trim();
             const rangeStart = String(modal.find("[name=rangeStart]").val() || "").trim();
             const rangeEnd = String(modal.find("[name=rangeEnd]").val() || "").trim();
@@ -507,9 +547,45 @@ export class Networks extends PolarStarPage {
 
     fetch(done, fail) {
         this.api.networks(done, fail);
+        if (!this.access) return;
+        const seq = this.seq;
+        const status = this.access.find("#access-status");
+        const label = status.find("#access-state").attr("class", "text-muted").text(I18N.i("loading"));
+        const pool = status.find("#access-pool").empty();
+        status.find("#access-routes, #access-lease").remove();
+        this.api.openLAN(state => {
+            if (!this.alive || seq !== this.seq) return;
+            const vpn = state.openvpn;
+            const routes = state.routes || [];
+            const names = new Map(Object.entries(state.hostPolicy?.nodes || {}).map(([name, n]) => [n.prefix, name]));
+            status.find("#access-vpn").text(state.network || "polar");
+            if (vpn?.state === "running") label.attr("class", "text-success");
+            label.text(!vpn ? I18N.i("disabled") : vpn.state === "stopped" ? I18N.i("ol stopped") : stateLabel(vpn.state));
+            pool.text("OpenVPN " + (vpn?.subnet || "—"));
+            status.append(this.compile(`
+              <div id="access-routes" class="mr-3 py-1" style="min-width:0">
+                <div class="small text-muted">{{'ol routes' | i}} · {{count}}</div>
+                <div class="d-flex flex-wrap small" style="gap:.25rem .75rem;overflow-wrap:anywhere">
+                  {{each routes route}}
+                    <span>{{if route.name}}{{route.name}} · {{/if}}<span class="text-nowrap">{{route.prefix}}</span></span>
+                  {{/each}}
+                  {{if count > routes.length}}<span class="text-muted">+{{count - routes.length}}</span>{{/if}}
+                </div>
+              </div>`, {
+                count: routes.length,
+                routes: routes.slice(0, 3).map(r => ({prefix: r.prefix, name: names.get(r.prefix)})),
+            }));
+            const lease = $('<div id="access-lease" class="d-flex flex-wrap align-items-center py-1"></div>');
+            showOpenLANLease(this, lease.appendTo(status), {summary: true, canDownload: vpn?.state === "running"});
+        }, e => {
+            if (!this.alive || seq !== this.seq) return;
+            const missing = e.responseJSON?.error?.code === "openlan_network_missing";
+            label.text(I18N.i(missing ? "ol missing" : e.status === 404 ? "ol inactive" : "ol unavailable"));
+        });
     }
 
     normalize(resp) {
+        this.suggestedSubnet = resp?.suggestedSubnets?.[0] || "";
         const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
         return items.map((item) => {
             item = item || {};
@@ -549,6 +625,7 @@ export class Networks extends PolarStarPage {
                 nodes: segmentNodes,
                 managed,
                 canEdit: managed,
+                canEditDNS: !managed && mode === "nat",
                 provider: item.provider ? String(item.provider) : "",
                 vni: item.vni || 0,
                 active,
@@ -593,6 +670,11 @@ export class Networks extends PolarStarPage {
                             <i class="bi bi-three-dots" aria-hidden="true"></i>
                         </button>
                         <div class="table-row-menu" hidden>
+                            {{if v.canEditDNS}}
+                            <button type="button" class="dropdown-item" data-action="dns">
+                                <i class="bi bi-pencil" aria-hidden="true"></i>{{'edit network dns' | i}}
+                            </button>
+                            {{/if}}
                             {{if v.canEdit}}
                             <button type="button" class="dropdown-item" data-action="edit">
                                 <i class="bi bi-pencil" aria-hidden="true"></i>{{'edit' | i}}
@@ -640,7 +722,7 @@ export class Networks extends PolarStarPage {
                     prompt: "are you sure you want to remove",
                     hint: "delete network warning",
                 },
-                run: (item, done, fail) => this.api.deleteNetwork(item.name, item.node, done, fail),
+                run: (item, done, fail) => removeClusterNetwork(this, item.name, item.node, done, fail),
             },
         ];
     }
@@ -670,6 +752,14 @@ export class Networks extends PolarStarPage {
                 onError: (err) => Alert.danger(this.api.tasks, this.reason(err)),
             });
             break;
+        case "dns":
+            // The list may be cached. Load the current settings before editing.
+            this.api.network(node, name, (network) => {
+                if (this.alive) {
+                    openNetworkDNS(this, network);
+                }
+            }, (err) => this.alertFailure(err));
+            break;
         case "edit":
             this.openEdit(item);
             break;
@@ -685,7 +775,7 @@ export class Networks extends PolarStarPage {
                 name: item.name,
                 hint: "delete network warning",
             }, () => this.perform((done, fail) =>
-                this.api.deleteNetwork(item.name, item.node, done, fail)));
+                removeClusterNetwork(this, item.name, item.node, done, fail)));
             break;
         }
     }

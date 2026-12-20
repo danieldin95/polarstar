@@ -163,6 +163,9 @@ func TestGuestSelfServiceTokensOnManager(t *testing.T) {
 	mustCode(tokenSelfReq(router, "POST", "/api/v1/token", bobEnv.Token,
 		`{"name":"bob-env-fine","scopes":["catalog:r"],"expires":"1h"}`), http.StatusCreated,
 		"env token spawns catalog:r subset")
+	// Inherited VM access does not change the literal scope subset check.
+	mustForbidden(tokenSelfReq(router, "POST", "/api/v1/token", bobEnv.Token,
+		`{"name":"bob-env-guest","scopes":["guest:rw"]}`), "env token delegates inherited guest:rw")
 	mustForbidden(tokenSelfReq(router, "POST", "/api/v1/token", bobEnv.Token,
 		`{"name":"bob-env-cluster","scopes":["cluster-read"]}`), "env token spawns cluster-read")
 	mustForbidden(tokenSelfReq(router, "POST", "/api/v1/token", bobEnv.Token,

@@ -724,11 +724,12 @@ func applyGuestImage(conf *schema.Instance, image schema.Image, template schema.
 	if conf.CloudInit != nil && conf.CloudInit.User == "" {
 		conf.CloudInit.User = template.DefaultUser
 	}
+	// System labels are added after validating user-supplied labels.
+	if conf.Labels == nil {
+		conf.Labels = make(map[string]string, 2)
+	}
+	conf.Labels[ImageLabel] = image.Name
 	if template.Name != "" {
-		if conf.Labels == nil {
-			conf.Labels = make(map[string]string, 2)
-		}
-		// The system label is added after user label validation on purpose.
 		conf.Labels[TemplateLabel] = template.Name
 	}
 	disk := schema.Disk{
@@ -755,6 +756,15 @@ func applyGuestImage(conf *schema.Instance, image schema.Image, template schema.
 	if len(conf.Interfaces) == 0 {
 		if len(template.Interfaces) > 0 {
 			conf.Interfaces = append([]schema.Interface{}, template.Interfaces...)
+			// A named network may have moved to a new bridge since creation.
+			for _, nic := range conf.Interfaces {
+				if nic.Network != "" {
+					if err := bindLocalTemplateNetworks(conf.Interfaces); err != nil {
+						return http.StatusUnprocessableEntity, "invalid_network", err
+					}
+					break
+				}
+			}
 		} else {
 			// Backward compatibility for templates created before templates
 			// carried interfaces: use the standard libvirt default bridge.

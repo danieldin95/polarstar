@@ -1,0 +1,449 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/danieldin95/lightstar/pkg/schema"
+	"github.com/danieldin95/lightstar/pkg/service"
+)
+
+const openLANURL = "http://polar/api/v1/cluster/openlan"
+
+func openLANFixture(t *testing.T, h http.HandlerFunc) (string, string) {
+	t.Helper()
+	password := v1Fixture(t)
+	old := localNodeEnabled
+	SetLocalNodeEnabled(false)
+	t.Cleanup(func() { SetLocalNodeEnabled(old) })
+	cluster := clusterApiFixture(t)
+	for name, addr := range map[string]string{"a": "10.88.0.1", "b": "10.88.0.65", "same": "10.88.0.1", "bad": "192.0.2.1"} {
+		node, _ := fakeFederationNode(t, map[string]http.HandlerFunc{
+			"GET /api/v1/node/networks/private": func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer lst_remote_service_token" {
+					t.Error("wrong node credentials")
+				}
+				writeTestJSON(t, w, schema.Network{Name: "private", Address: addr, Netmask: "255.255.255.192", Mode: "nat", State: "active"})
+			},
+		})
+		injectNode(t, cluster, schema.ClusterNode{Name: name, URL: node.URL})
+	}
+	sw := httptest.NewTLSServer(h)
+	t.Cleanup(sw.Close)
+	dir := t.TempDir()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sw.Certificate().Raw})
+	for file, data := range map[string][]byte{"ca.crt": ca, "token": []byte("test.credential\n")} {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("POLARSTAR_OPENLAN_DIR", dir)
+	t.Setenv("POLARSTAR_OPENLAN_URL", sw.URL)
+	t.Setenv("POLARSTAR_OPENLAN_TRANSIT", "172.31.255.0/29")
+	t.Setenv("POLARSTAR_OPENLAN_GATEWAY", "172.31.255.1")
+	return password, dir
+}
+
+func TestOpenLANPrivateRoutesSNATAndVPN(t *testing.T) {
+	// Match the OpenLAN /api/network/{id} envelope and the different
+	// response types returned by its route, SNAT, OpenVPN and save APIs.
+	const base = "/api/network/polar"
+	const a = `{"prefix":"10.88.0.0/26","nexthop":"172.31.255.1","metric":600}`
+	const b = `{"prefix":"10.88.0.64/26","nexthop":"172.31.255.1","metric":600}`
+	const vpn = `{"listen":"0.0.0.0:1194","protocol":"tcp","subnet":"10.93.0.0/24"}`
+	var routes []string
+	var listener json.RawMessage
+	scope := "disable"
+	var operations []string
+	password, _ := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test.credential" || r.URL.RawQuery != "" || !strings.HasPrefix(r.URL.Path, base) {
+			t.Error("wrong switch authorization or path")
+		}
+		body, _ := io.ReadAll(r.Body)
+		body = bytes.TrimSpace(body)
+		op := r.Method + " " + strings.TrimPrefix(r.URL.Path, base)
+		if r.Method != "GET" {
+			operations = append(operations, strings.TrimSpace(op))
+		}
+		switch op {
+		case "GET ":
+			config := map[string]any{"snat": scope, "routes": json.RawMessage("[" + strings.Join(routes, ",") + "]"), "openvpn": listener, "crypt": map[string]string{"secret": "private-data"}}
+			writeTestJSON(t, w, map[string]any{"name": "polar", "config": config})
+		case "POST /snat":
+			var req struct {
+				Scope string `json:"scope"`
+			}
+			if json.Unmarshal(body, &req) != nil || (req.Scope != "openvpn" && req.Scope != "disable") {
+				t.Error("invalid SNAT payload")
+			}
+			scope = req.Scope
+			writeTestJSON(t, w, "success")
+		case "POST /route":
+			if string(body) != a && string(body) != b {
+				t.Errorf("unexpected route %s", body)
+			}
+			routes = append(routes, string(body))
+			writeTestJSON(t, w, true)
+		case "DELETE /route":
+			routes = slices.DeleteFunc(routes, func(s string) bool { return s == string(body) })
+			writeTestJSON(t, w, true)
+		case "POST /openvpn", "PUT /openvpn":
+			if string(body) != vpn {
+				t.Errorf("unexpected OpenVPN settings %s", body)
+			}
+			listener = body
+			writeTestJSON(t, w, true)
+		case "DELETE /openvpn":
+			listener = nil
+			writeTestJSON(t, w, true)
+		case "PUT ":
+			writeTestJSON(t, w, "success")
+		default:
+			t.Errorf("unexpected operation %s", op)
+			w.WriteHeader(404)
+		}
+	})
+	router := federationRouter()
+	call := func(body, ops string) {
+		t.Helper()
+		operations = nil
+		method := "PUT"
+		if body == "" {
+			method = "GET"
+		}
+		w := serveAPI(router, basicRequest(method, openLANURL, "admin", password, body))
+		if w.Code != 200 || strings.Contains(w.Body.String(), "private-data") || strings.Contains(w.Body.String(), "credential") || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("response %d %s", w.Code, w.Body.String())
+		}
+		if strings.Join(operations, ",") != ops {
+			t.Fatalf("operations %v, expected %s", operations, ops)
+		}
+	}
+	const desired = `{"nodes":["a","b"],"openvpnSubnet":"10.93.0.0/24"}`
+	w := serveAPI(router, basicRequest("POST", openLANURL+"/plan", "admin", password, desired))
+	var preview struct {
+		Revision string `json:"revision"`
+		Desired  struct {
+			SNAT   string            `json:"snat"`
+			Routes []json.RawMessage `json:"routes"`
+		} `json:"desired"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Revision == "" ||
+		preview.Desired.SNAT != "openvpn" || len(preview.Desired.Routes) != 2 || len(operations) != 0 || strings.Contains(w.Body.String(), "private-data") {
+		t.Fatalf("unsafe preview: %s %v", w.Body.String(), operations)
+	}
+	confirmed := strings.TrimSuffix(desired, "}") + `,"revision":"` + preview.Revision + `"}`
+	call(confirmed, "POST /snat,POST /route,POST /route,POST /openvpn,PUT")
+	operations = nil
+	w = serveAPI(router, basicRequest("PUT", openLANURL, "admin", password, confirmed))
+	if w.Code != 409 || len(operations) != 0 {
+		t.Fatalf("stale plan: %d %v", w.Code, operations)
+	}
+	call("", "")
+	call(desired, "PUT")
+	call(`{"nodes":["a"],"snat":"disable","openvpnSubnet":"10.93.0.0/24"}`, "POST /snat,DELETE /route,PUT /openvpn,PUT")
+	call(`{"nodes":[],"snat":"disable","openvpnSubnet":""}`, "DELETE /openvpn,DELETE /route,PUT")
+}
+
+func TestOpenLANRejectBeforeSwitch(t *testing.T) {
+	password, _ := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected call to switch"); w.WriteHeader(403) })
+	router := federationRouter()
+	for _, bad := range []string{
+		`{"nodes":["a","same"],"snat":"disable","openvpnSubnet":"10.93.0.0/24"}`,
+		`{"nodes":["b"],"snat":"disable","openvpnSubnet":"10.88.0.0/24"}`,
+		`{"nodes":["a"],"snat":"enable","openvpnSubnet":"10.93.0.0/24"}`,
+		`{"nodes":["a"],"snat":"disable","openvpnSubnet":"172.31.255.0/24"}`,
+		`{"nodes":["bad"],"snat":"disable","openvpnSubnet":"10.93.0.0/24"}`,
+		`{"nodes":["a"],"snat":"disable","openvpnSubnet":"169.254.169.254/32"}`,
+		`{"nodes":[],"snat":"disable","openvpnSubnet":"0.0.0.0/0"}`,
+		`{"nodes":[],"snat":"disable","openvpnSubnet":"","url":"https://example.org"}`,
+		`{"nodes":[],"snat":"disable"}`,
+	} {
+		w := serveAPI(router, basicRequest("PUT", openLANURL, "admin", password, bad))
+		if w.Code != 422 && w.Code != 400 {
+			t.Errorf("accepted invalid request %s: %d", bad, w.Code)
+		}
+	}
+	token := createToken(t, tokenRoleRouter(true), password, `{"name":"limited","scopes":["cluster:rw"],"expires":"1h"}`)
+	for _, method := range []string{"GET", "PUT", "POST"} {
+		url := openLANURL
+		if method == "POST" {
+			url += "/plan"
+		}
+		req := httptest.NewRequest(method, url, nil)
+		req.Header.Set("Authorization", "Bearer "+token.Token)
+		if w := serveAPI(router, req); w.Code != 403 {
+			t.Errorf("limited token = %d", w.Code)
+		}
+		if w := serveAPI(router, basicRequest(method, url, "bob", "bob-secret", "")); w.Code != 403 {
+			t.Errorf("guest = %d", w.Code)
+		}
+	}
+	SetLocalNodeEnabled(true)
+	if w := serveAPI(federationRouter(), basicRequest("GET", openLANURL, "admin", password, "")); w.Code != 404 {
+		t.Errorf("embedded manager = %d", w.Code)
+	}
+}
+
+func TestOpenLANAuthRotationAndFailedReadback(t *testing.T) {
+	password, dir := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer rotated" {
+			http.Error(w, "private-data", 401)
+			return
+		}
+		if r.Method == "GET" {
+			io.WriteString(w, `{"name":"polar","config":{"snat":"disable"}}`)
+		} else if r.URL.Path == "/api/network/polar" {
+			writeTestJSON(t, w, "success")
+		} else {
+			writeTestJSON(t, w, true)
+		}
+	})
+	router := federationRouter()
+	call := func(method, body string) *httptest.ResponseRecorder {
+		return serveAPI(router, basicRequest(method, openLANURL, "admin", password, body))
+	}
+	w := call("GET", "")
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "401") || strings.Contains(w.Body.String(), "private-data") {
+		t.Fatal(w.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("rotated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w = call("GET", ""); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	w = call("PUT", `{"nodes":["a"],"snat":"disable","openvpnSubnet":"10.93.0.0/24"}`)
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "readback") {
+		t.Fatal(w.Body.String())
+	}
+}
+
+func TestOpenLANConnectionSettings(t *testing.T) {
+	missing := true
+	creates := 0
+	password, _ := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		token := r.Header.Get("Authorization")
+		if token != "Bearer test.credential" && token != "Bearer fresh-secret" && token != "Bearer create-secret" {
+			http.Error(w, "invalid-secret", 401)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/network/polar":
+			if missing {
+				http.Error(w, "polar", 404)
+				return
+			}
+			writeTestJSON(t, w, map[string]any{"name": "polar", "config": map[string]string{"snat": "openvpn"}})
+		case "POST /api/network":
+			b, _ := io.ReadAll(r.Body)
+			if token != "Bearer create-secret" || !strings.Contains(string(b), `"snat":"openvpn"`) ||
+				!strings.Contains(string(b), "169.254.169.254/32") || !strings.Contains(string(b), `"name":"polar"`) {
+				t.Error("unexpected network creation")
+			}
+			creates++
+			missing = false
+			writeTestJSON(t, w, "success")
+		case "PUT /api/network/polar":
+			writeTestJSON(t, w, "success")
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(400)
+		}
+	})
+	router := federationRouter()
+	call := func(method, suffix, body string, code int) string {
+		t.Helper()
+		w := serveAPI(router, basicRequest(method, openLANURL+"/connection"+suffix, "admin", password, body))
+		data := w.Body.String()
+		if w.Code != code || strings.Contains(data, "secret") || strings.Contains(data, "credential") {
+			t.Fatalf("%d %s", w.Code, data)
+		}
+		return data
+	}
+	url := os.Getenv("POLARSTAR_OPENLAN_URL")
+	if !strings.Contains(call("GET", "", "", 200), url) {
+		t.Error("missing URL")
+	}
+	desired := `{"url":"` + url + `","token":"fresh-secret"}`
+	call("POST", "/test", desired, 422)
+	call("PUT", "", desired, 422)
+	if creates != 0 {
+		t.Fatal("implicit create")
+	}
+	call("POST", "/create", strings.TrimSuffix(desired, "}")+`,"createToken":"create-secret"}`, 200)
+	call("POST", "/create", desired, 409)
+	if creates != 1 {
+		t.Fatal(creates)
+	}
+	call("POST", "/test", desired, 200)
+	call("PUT", "", desired, 200)
+	registry := service.SERVICE.Cluster
+	stored, err := os.ReadFile(filepath.Join(registry.Dir, "openlan.enc"))
+	if err != nil || bytes.Contains(stored, []byte("secret")) {
+		t.Fatal("unencrypted credentials", err)
+	}
+	call("GET", "", "", 200)
+	call("PUT", "", `{"url":"`+url+`","token":"invalid-secret"}`, 502)
+	call("PUT", "", `{"url":"https://example.org","token":"fresh-secret"}`, 422)
+	call("PUT", "", `{"url":"https://127.0.0.1:9999"}`, 422)
+	call("PUT", "", `{"url":"`+url+`","ca":"other"}`, 422)
+	call("PUT", "", `{"url":"`+url+`","token":""}`, 200)
+	got, err := registry.OpenLANConnection()
+	if err != nil || got.Token != "fresh-secret" {
+		t.Fatal("lost saved credentials")
+	}
+	call("PUT", "", `{"reset":true}`, 200)
+	got, err = registry.OpenLANConnection()
+	if err != nil || got.Token != "" {
+		t.Fatal("reset failed")
+	}
+	for _, tc := range []struct{ method, path string }{{"GET", ""}, {"PUT", ""}, {"POST", "/test"}, {"POST", "/create"}} {
+		w := serveAPI(router, basicRequest(tc.method, openLANURL+"/connection"+tc.path, "bob", "bob-secret", desired))
+		if w.Code != 403 {
+			t.Errorf("guest %s %s: %d", tc.method, tc.path, w.Code)
+		}
+	}
+}
+
+func TestOpenLANProfile(t *testing.T) {
+	var identity map[string]string
+	var checked bool
+	password, _ := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/network/polar":
+			io.WriteString(w, `{"name":"polar","config":{"snat":"disable","openvpn":{"listen":"0.0.0.0:1194","protocol":"tcp","state":"running","subnet":"10.93.0.0/24"}}}`)
+		case "GET /api/network/polar/ovpn":
+			io.WriteString(w, "remote 127.0.0.1 1194\n<ca>CA</ca>\n<tls-auth>KEY</tls-auth>\nauth-user-pass\nup /unsafe")
+		case "GET /api/user/admin@polar":
+			if identity == nil {
+				http.Error(w, "admin@polar", 404)
+				return
+			}
+			writeTestJSON(t, w, identity)
+		case "POST /api/user":
+			if json.NewDecoder(r.Body).Decode(&identity) != nil || identity["network"] != "polar" || identity["role"] != "access-user" || identity["leaseTime"] == "" {
+				t.Error("unexpected account")
+			}
+			io.WriteString(w, `{"code":0}`)
+		case "POST /api/user/admin@polar":
+			var req map[string]string
+			if json.NewDecoder(r.Body).Decode(&req) != nil || len(req) != 3 || req["network"] != "polar" || req["name"] != "admin" || req["leaseTime"] == "" {
+				t.Error("renew must only send identity and lease")
+			}
+			identity["leaseTime"] = req["leaseTime"]
+			io.WriteString(w, `{"code":0}`)
+		case "POST /api/user/admin@polar/check":
+			var req map[string]string
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req["name"] != "admin@polar" || req["password"] == "" || req["password"] != identity["password"] {
+				t.Error("wrong auth")
+			}
+			checked = true
+			io.WriteString(w, `{"code":0}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	})
+	t.Setenv("POLARSTAR_OPENLAN_PUBLIC", "100.100.5.254:1194")
+	router := federationRouter()
+	call := func(name, pass string, confirm bool) *httptest.ResponseRecorder {
+		req := basicRequest("POST", openLANURL+"/profile", name, pass, "")
+		if confirm {
+			req.Header.Set("X-PolarStar-Profile", "rotate")
+		}
+		return serveAPI(router, req)
+	}
+	if call("bob", "bob-secret", true).Code != 403 || call("admin", password, false).Code != 400 || identity != nil {
+		t.Fatal("unconfirmed credential write")
+	}
+	lease := func(name, pass, body string, code int) string {
+		t.Helper()
+		method, path := "GET", openLANURL+"/lease"
+		if body != "" {
+			method, path = "POST", path+"/renew"
+		}
+		resp := serveAPI(router, basicRequest(method, path, name, pass, body))
+		if resp.Code != code || resp.Header().Get("Cache-Control") != "no-store" || strings.Contains(resp.Body.String(), "password") || strings.Contains(resp.Body.String(), "alias") {
+			t.Fatalf("lease response %d, want %d", resp.Code, code)
+		}
+		if code != 200 {
+			return ""
+		}
+		var current struct {
+			Account   string `json:"account"`
+			Exists    bool   `json:"exists"`
+			LeaseTime string `json:"leaseTime"`
+			Expired   bool   `json:"expired"`
+		}
+		if json.Unmarshal(resp.Body.Bytes(), &current) != nil || current.Account != "admin@polar" || current.Exists != (identity != nil) {
+			t.Fatal("wrong current account")
+		}
+		if current.Exists {
+			expiry, err := time.Parse(time.RFC3339, current.LeaseTime)
+			if err != nil || current.Expired != expiry.Before(time.Now()) {
+				t.Fatal("wrong lease timestamp")
+			}
+		}
+		return current.LeaseTime
+	}
+	lease("bob", "bob-secret", "", 403)
+	lease("bob", "bob-secret", `{"leaseTime":"old"}`, 403)
+	lease("admin", password, "", 200)
+	lease("admin", password, `{"leaseTime":"old"}`, 400)
+	lease("admin", password, `{"leaseTime":"old","renewDate":"2027-01-01"}`, 409)
+	lease("admin", password, `{"account":"bob@polar","leaseTime":"old","renewDate":"2027-01-01"}`, 400)
+	if identity != nil {
+		t.Fatal("unexpected account creation")
+	}
+	w := call("admin", password, true)
+	data := w.Body.String()
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Disposition"), "polar.ovpn") ||
+		!strings.Contains(data, "remote 100.100.5.254 1194") || !strings.Contains(data, "<auth-user-pass>\nadmin@polar\n"+identity["password"]+"\n") ||
+		!checked || strings.Contains(data, "test.credential") || strings.Contains(data, "/unsafe") {
+		t.Fatal("incorrect or unsafe profile", w.Code)
+	}
+	oldPassword := identity["password"]
+	old := lease("admin", password, "", 200)
+	renew := func(current, date string) string {
+		return `{"leaseTime":"` + current + `","renewDate":"` + date + `"}`
+	}
+	before, _ := time.Parse(time.RFC3339, old)
+	before = before.In(time.Local)
+	for _, date := range []string{"2026-02-30", before.Format(time.DateOnly), time.Now().AddDate(0, 0, 366).Format(time.DateOnly)} {
+		lease("admin", password, renew(old, date), 422)
+	}
+	if lease("admin", password, "", 200) != old {
+		t.Fatal("invalid renewal changed expiry")
+	}
+	want := before.AddDate(0, 0, 7)
+	body := renew(old, want.Format(time.DateOnly))
+	renewed := lease("admin", password, body, 200)
+	if renewed != want.Format(time.RFC3339) || identity["password"] != oldPassword {
+		t.Fatal("wrong date or changed credentials")
+	}
+	lease("admin", password, body, 409)
+	if call("admin", password, true).Code != 200 || identity["password"] == oldPassword || lease("admin", password, "", 200) != renewed {
+		t.Fatal("rotation must keep the renewed expiry")
+	}
+	identity["leaseTime"] = "2020-01-02T03"
+	expired := lease("admin", password, "", 200)
+	limit := time.Now().AddDate(0, 0, 365).Format(time.DateOnly)
+	last := lease("admin", password, renew(expired, limit), 200)
+	if !strings.HasPrefix(last, limit+"T") {
+		t.Fatal("expired lease did not accept the maximum date")
+	}
+	lease("admin", password, renew(last, time.Now().AddDate(0, 0, 366).Format(time.DateOnly)), 422)
+	identity["alias"] = "another-user"
+	lease("admin", password, "", 502)
+	lease("admin", password, body, 502)
+}

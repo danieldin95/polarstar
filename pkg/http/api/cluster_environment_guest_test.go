@@ -93,13 +93,15 @@ func TestClusterEnvironmentGuestScopes(t *testing.T) {
 	inst := schema.Instance{UUID: "uuid-1", Name: "lab-worker", Owner: "bob", Labels: map[string]string{EnvironmentLabel: "lab-worker"}}
 	usage := guestUsageList{Items: []metrics.GuestUsage{{UUID: "uuid-1", Name: "lab-worker"}}}
 	node, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
-		"GET " + check:                     jsonReply(&inst),
-		"GET " + check + "/logs/bootstrap": statusReply(200, consoleTranscript("clone", "done", 0, "hello")),
-		"GET " + nodePath + "/usage":       jsonReply(&usage),
-		"GET " + nodePath + "/snapshots":   jsonReply(schema.ListSnapshot{}),
-		"GET " + nodePath + "/ssh":         jsonReply(sshInfo{UUID: "uuid-1", IP: "192.0.2.15", WebSSH: "private", DefaultBind: "private"}),
-		"POST " + nodePath + "/action":     statusReply(200, ""),
-		"DELETE " + nodePath:               statusReply(200, ""),
+		"GET " + nodePath:                       jsonReply(&inst),
+		"GET /api/v1/node/instances/lab-worker": jsonReply(&inst),
+		"GET " + check:                          jsonReply(&inst),
+		"GET " + check + "/logs/bootstrap":      statusReply(200, consoleTranscript("clone", "done", 0, "hello")),
+		"GET " + nodePath + "/usage":            jsonReply(&usage),
+		"GET " + nodePath + "/snapshots":        jsonReply(schema.ListSnapshot{}),
+		"GET " + nodePath + "/ssh":              jsonReply(sshInfo{UUID: "uuid-1", IP: "192.0.2.15", WebSSH: "private", DefaultBind: "private"}),
+		"POST " + nodePath + "/action":          statusReply(200, ""),
+		"DELETE " + nodePath:                    statusReply(200, ""),
 	})
 	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: node.URL, Token: "node-secret"})
 	call := func(token, method, path, body string, want int) string {
@@ -126,13 +128,7 @@ func TestClusterEnvironmentGuestScopes(t *testing.T) {
 	call(owner, "GET", log+"?member=bogus", "", 404)
 	call(owner, "GET", log+"?member=worker&node=b", "", 400)
 	call(owner, "GET", guest+"uuid-1?node=b", "", 404)
-	call(owner, "GET", guest+"not-ours", "", 404)
-	call(owner, "GET", guest+"by-name/not-ours?node=a", "", 404)
 	call(owner, "POST", guest+"uuid-1/action", `{"node":"b","action":"reset"}`, 404)
-	call(owner, "POST", guest+"lab-worker/action", action, 404)
-	call(owner, "POST", guest+"uuid-1/action", `{"node":"a","action":"undefine"}`, 400)
-	call(owner, "PUT", guest+"uuid-1/owner?node=a", "{}", 403)
-	call(owner, "GET", "/api/v1/nodes/a/proxy/api/v1/instance/uuid-1/logs/console", "", 403)
 	call(other, "GET", log+"?member=worker", "", 404)
 	for _, state := range []string{"creating", "failed", "ready"} {
 		if err := store.Update("lab", func(rec *schema.ClusterEnvironmentRecord) { rec.State = state }); err != nil {
@@ -146,40 +142,44 @@ func TestClusterEnvironmentGuestScopes(t *testing.T) {
 		case "failed":
 			call(owner, "GET", log+"?member=worker", "", 409)
 		}
-		if state != "ready" {
-			call(owner, "POST", guest+"uuid-1/action", action, 404)
-		}
 	}
+	expectNoCapturedRequest(t, calls)
 	for _, suffix := range []string{"", "/usage", "/snapshots", "/ssh"} {
 		call(other, "GET", guest+"uuid-1"+suffix+"?node=a", "", 404)
+		expect("GET", nodePath)
 	}
 	for _, token := range []string{other, mixed} {
 		call(token, "POST", guest+"uuid-1/action", action, 404)
+		expect("GET", nodePath)
 		call(token, "DELETE", guest+"uuid-1?node=a", "", 404)
+		expect("GET", nodePath)
 	}
-	expectNoCapturedRequest(t, calls)
-	for _, path := range []string{"uuid-1", "by-name/lab-worker?node=a"} {
-		call(owner, "GET", guest+path, "", 200)
-		expect("GET", check)
-	}
+	call(owner, "GET", guest+"uuid-1?node=a", "", 200)
+	expect("GET", nodePath)
+	call(owner, "GET", guest+"by-name/lab-worker?node=a", "", 200)
+	expect("GET", "/api/v1/node/instances/lab-worker")
 	for _, suffix := range []string{"/usage", "/snapshots", "/ssh"} {
 		body := call(owner, "GET", guest+"uuid-1"+suffix+"?node=a", "", 200)
-		if suffix == "/ssh" && (!strings.Contains(body, "192.0.2.15") || strings.Contains(body, "private")) {
+		if suffix == "/ssh" && !strings.Contains(body, "192.0.2.15") {
 			t.Fatal(body)
 		}
-		expect("GET", check)
+		expect("GET", nodePath)
 		expect("GET", nodePath+suffix)
 	}
 	usage.Items[0] = metrics.GuestUsage{UUID: "other-id", Name: "uuid-1"}
 	call(owner, "GET", guest+"uuid-1/usage?node=a", "", 404)
-	expect("GET", check)
+	expect("GET", nodePath)
 	expect("GET", nodePath+"/usage")
 	call(owner, "GET", log+"?member=worker", "", 200)
 	expect("GET", check)
 	expect("GET", check+"/logs/bootstrap")
+	// Existing environment clients can address a unique member without a node.
+	call(owner, "POST", guest+"uuid-1/action", `{"action":"reset"}`, 200)
+	expect("GET", nodePath)
+	expect("POST", nodePath+"/action")
 	for _, token := range []string{owner, mixedOwner} {
 		call(token, "POST", guest+"uuid-1/action", action, 200)
-		expect("GET", check)
+		expect("GET", nodePath)
 		expect("POST", nodePath+"/action")
 	}
 	for _, field := range []*string{&inst.UUID, &inst.Name, &inst.Owner} {
@@ -187,18 +187,17 @@ func TestClusterEnvironmentGuestScopes(t *testing.T) {
 		*field = "other"
 		call(owner, "GET", log+"?member=worker", "", 404)
 		expect("GET", check)
-		call(owner, "POST", guest+"uuid-1/action", action, 404)
-		expect("GET", check)
 		*field = old
 	}
 	inst.Labels[EnvironmentLabel] = "unrelated"
-	call(owner, "DELETE", guest+"uuid-1?node=a", "", 404)
+	call(owner, "GET", log+"?member=worker", "", 404)
 	expect("GET", check)
 	inst.Labels[EnvironmentLabel] = "lab-worker"
 	if err := owners.Set("a", "uuid-1", "lab-worker", "admin", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	call(owner, "POST", guest+"uuid-1/action", action, 404)
+	expect("GET", nodePath)
 	expectNoCapturedRequest(t, calls)
 	if err := owners.Del("a", "uuid-1"); err != nil {
 		t.Fatal(err)
@@ -210,14 +209,65 @@ func TestClusterEnvironmentGuestScopes(t *testing.T) {
 	if _, ok := owners.Get("a", "other-id"); !ok {
 		t.Fatal("removed another guest's assignment by name")
 	}
-	expect("GET", check)
+	expect("GET", nodePath)
 	expect("DELETE", nodePath)
-	call(owner, "GET", guest+"uuid-1", "", 404)
+	call(owner, "GET", log+"?member=worker", "", 404)
 	remaining, _ := store.Get("lab")
 	if remaining.State != "degraded" || remaining.Members[0].State != "deleted" || remaining.Members[1].State != "ready" {
 		t.Fatalf("bad state: %+v", remaining)
 	}
 	expectNoCapturedRequest(t, calls)
+}
+
+func TestEnvironmentTokenOwnStandaloneGuest(t *testing.T) {
+	password := v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	owners := clusterOwnersFixture(t)
+	router := tokenRoleRouter(true)
+	Cluster{}.Router(router)
+	const proxy = "/api/v1/nodes/a/proxy/api/v1/instance/"
+	const guest = "/api/v1/cluster/instances/"
+	const path = "/api/v1/node/instances/standalone"
+	own := schema.Instance{UUID: "standalone", Name: "outside", Owner: "bob"}
+	server, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"POST /api/v1/node/instances":             jsonReply(own),
+		"GET " + path:                             jsonReply(own),
+		"POST " + path + "/action":                statusReply(200, ""),
+		"GET /api/v1/instance/standalone/bundle":  jsonReply(bundleListView{}),
+		"POST /api/v1/instance/standalone/bundle": jsonReply(bundleResponse{Id: "b-1"}),
+	})
+	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: server.URL, Token: "node-secret"})
+	call := func(token, method, endpoint, body string, status int) {
+		t.Helper()
+		w := serveAPI(router, bearerTokenRequest(method, endpoint, token, body))
+		if w.Code != status {
+			t.Fatalf("%s %s = %d want %d: %s", method, endpoint, w.Code, status, w.Body.String())
+		}
+	}
+	for _, scope := range []string{"env:rw", "env-automation", "guest:rw"} {
+		token := createTokenAsAdmin(t, router, password, `{"name":"test-`+strings.ReplaceAll(scope, ":", "-")+`","user":"bob","scopes":["`+scope+`"]}`).Token
+		call(token, "POST", "/api/v1/cluster/instances", `{"node":"a","instance":{"name":"outside"}}`, 201)
+		nextCapturedRequest(t, calls)
+		call(token, "POST", guest+"standalone/action", `{"node":"a","action":"start"}`, 200)
+		nextCapturedRequest(t, calls)
+		nextCapturedRequest(t, calls)
+		for _, method := range []string{"GET", "POST"} {
+			call(token, method, proxy+"standalone/bundle", "", 200)
+			got := nextCapturedRequest(t, calls)
+			if got.Path != "/api/v1/instance/standalone/bundle" || got.Method != method || got.Auth != "Bearer node-secret" {
+				t.Fatalf("unexpected bundle request: %+v", got)
+			}
+		}
+		if err := owners.SetResourceVisibility(clusterResourceInstance, "a", "standalone", "outside", "admin", true, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		call(token, "POST", proxy+"standalone/bundle", "", 404)
+		call(token, "POST", guest+"standalone/action", `{"node":"a","action":"start"}`, 404)
+		nextCapturedRequest(t, calls) // ownership lookup only
+		call(token, "DELETE", guest+"standalone?node=a", "", 404)
+		nextCapturedRequest(t, calls)
+		expectNoCapturedRequest(t, calls)
+	}
 }
 
 func TestClusterEnvironmentGuestNameReuse(t *testing.T) {

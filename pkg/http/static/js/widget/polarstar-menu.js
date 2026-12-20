@@ -138,35 +138,39 @@ function refreshClusterStats(api, seq) {
         }
     });
 
-    api.instances((resp) => {
-        if (seq !== statsSeq) {
-            return;
-        }
-        const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
-        const running = items.filter((item) => item && String(item.state) === "running").length;
-        const total = items.length || totalOf(resp);
-        setStat("guests", ratio(running, total),
-            `${running} ${I18N.i("running")} · ${total} ${I18N.i("guests")}`);
-    }, () => {
-        if (seq === statsSeq) {
-            unavailable("guests");
-        }
-    });
+    if (Permission.canReadGuests()) {
+        api.instances((resp) => {
+            if (seq !== statsSeq) {
+                return;
+            }
+            const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
+            const running = items.filter((item) => item && String(item.state) === "running").length;
+            const total = items.length || totalOf(resp);
+            setStat("guests", ratio(running, total),
+                `${running} ${I18N.i("running")} · ${total} ${I18N.i("guests")}`);
+        }, () => {
+            if (seq === statsSeq) {
+                unavailable("guests");
+            }
+        });
+    }
 
-    api.networks((resp) => {
-        if (seq !== statsSeq) {
-            return;
-        }
-        const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
-        const active = items.filter((item) => item && String(item.state) === "active").length;
-        const total = items.length || totalOf(resp);
-        setStat("networks", ratio(active, total),
-            `${active} ${I18N.i("active")} · ${total} ${I18N.i("networks")}`);
-    }, () => {
-        if (seq === statsSeq) {
-            unavailable("networks");
-        }
-    });
+    if (Permission.canReadNetworks()) {
+        api.networks((resp) => {
+            if (seq !== statsSeq) {
+                return;
+            }
+            const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
+            const active = items.filter((item) => item && String(item.state) === "active").length;
+            const total = items.length || totalOf(resp);
+            setStat("networks", ratio(active, total),
+                `${active} ${I18N.i("active")} · ${total} ${I18N.i("networks")}`);
+        }, () => {
+            if (seq === statsSeq) {
+                unavailable("networks");
+            }
+        });
+    }
 
     api.datastores((resp) => {
         if (seq !== statsSeq) {

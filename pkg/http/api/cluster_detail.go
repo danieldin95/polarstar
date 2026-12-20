@@ -22,14 +22,6 @@ func writeDetailError(w http.ResponseWriter, err error) {
 	writeClusterOpError(w, err)
 }
 
-func writeGuestDetailError(w http.ResponseWriter, target *environmentGuest, err error) {
-	if target != nil {
-		writeEnvironmentGuestError(w, err)
-		return
-	}
-	writeDetailError(w, err)
-}
-
 // Network returns one network plus its node.
 func (Cluster) Network(w http.ResponseWriter, r *http.Request) {
 	if _, ok := authorizeCluster(w, r, service.ScopeNetworkRW); !ok {
@@ -68,7 +60,7 @@ func (Cluster) Network(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item.Owner = clusterResourceOwner(clusterResourceNetwork, node.Name, name, fallback)
-	ResponseJson(w, schema.ClusterNetwork{Node: node.Name, Owner: item.Owner, Network: item})
+	ResponseJson(w, networkDetailView(node.Name, item))
 }
 
 // Datastore returns one datastore plus its node.
@@ -101,12 +93,12 @@ func (Cluster) Datastore(w http.ResponseWriter, r *http.Request) {
 
 // InstanceSnapshots returns one guest's snapshots.
 func (Cluster) InstanceSnapshots(w http.ResponseWriter, r *http.Request) {
-	user, ok := authorizeCluster(w, r, service.ScopeEnvRW, service.ScopeGuestRW)
+	user, ok := authorizeCluster(w, r, service.ScopeGuestRW)
 	if !ok {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	node, target, ok := scopedGuestTarget(w, r, user, "", id)
+	node, id, ok := scopedGuestTarget(w, r, user, "", id)
 	if !ok {
 		return
 	}
@@ -118,7 +110,7 @@ func (Cluster) InstanceSnapshots(w http.ResponseWriter, r *http.Request) {
 		err = nodeGetJSON(node, "/api/v1/node/instances/"+url.PathEscape(id)+"/snapshots", &list)
 	}
 	if err != nil {
-		writeGuestDetailError(w, target, err)
+		writeDetailError(w, err)
 		return
 	}
 	ResponseJson(w, list)
@@ -126,12 +118,12 @@ func (Cluster) InstanceSnapshots(w http.ResponseWriter, r *http.Request) {
 
 // InstanceUsage returns the newest usage sample of one guest.
 func (Cluster) InstanceUsage(w http.ResponseWriter, r *http.Request) {
-	user, ok := authorizeCluster(w, r, service.ScopeEnvRW, service.ScopeGuestRW)
+	user, ok := authorizeCluster(w, r, service.ScopeGuestRW)
 	if !ok {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	node, target, ok := scopedGuestTarget(w, r, user, "", id)
+	node, id, ok := scopedGuestTarget(w, r, user, "", id)
 	if !ok {
 		return
 	}
@@ -143,17 +135,14 @@ func (Cluster) InstanceUsage(w http.ResponseWriter, r *http.Request) {
 		err = nodeGetJSON(node, "/api/v1/node/instances/"+url.PathEscape(id)+"/usage", &list)
 	}
 	if err != nil {
-		writeGuestDetailError(w, target, err)
+		writeDetailError(w, err)
 		return
 	}
-	// The node accepts both UUIDs and names. A stale sample or a guest
-	// whose name matches this UUID must never broaden an environment read.
-	if target != nil {
-		for _, item := range list.Items {
-			if item.UUID != target.guest.UUID {
-				guestNotFound(w)
-				return
-			}
+	// A stale usage sample must not disclose another guest's data.
+	for _, item := range list.Items {
+		if !isManagerAdmin(user) && item.UUID != "" && item.UUID != id {
+			guestNotFound(w)
+			return
 		}
 	}
 	ResponseJson(w, list)
@@ -162,12 +151,12 @@ func (Cluster) InstanceUsage(w http.ResponseWriter, r *http.Request) {
 // InstanceSSH returns the SSH access bundle of one guest, including the
 // node-local target that the manager's WebSSH proxy tunnels to.
 func (Cluster) InstanceSSH(w http.ResponseWriter, r *http.Request) {
-	user, ok := authorizeCluster(w, r, service.ScopeEnvRW, service.ScopeGuestRW)
+	user, ok := authorizeCluster(w, r, service.ScopeGuestRW)
 	if !ok {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	node, target, ok := scopedGuestTarget(w, r, user, "", id)
+	node, id, ok := scopedGuestTarget(w, r, user, "", id)
 	if !ok {
 		return
 	}
@@ -179,15 +168,12 @@ func (Cluster) InstanceSSH(w http.ResponseWriter, r *http.Request) {
 		err = nodeGetJSON(node, "/api/v1/node/instances/"+url.PathEscape(id)+"/ssh", &info)
 	}
 	if err != nil {
-		writeGuestDetailError(w, target, err)
+		writeDetailError(w, err)
 		return
 	}
-	if target != nil {
-		if info.UUID != target.guest.UUID {
-			guestNotFound(w)
-			return
-		}
-		info.BindAddresses, info.DefaultBind, info.WebSSH = nil, "", ""
+	if !isManagerAdmin(user) && info.UUID != "" && info.UUID != id {
+		guestNotFound(w)
+		return
 	}
 	ResponseJson(w, info)
 }

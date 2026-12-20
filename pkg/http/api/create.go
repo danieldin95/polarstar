@@ -41,6 +41,10 @@ func guestDiskArch(conf *schema.Instance) error {
 					return err
 				}
 				conf.Arch = arch
+				if conf.Labels == nil {
+					conf.Labels = make(map[string]string)
+				}
+				conf.Labels[ImageLabel] = image.Name
 			}
 		}
 		break

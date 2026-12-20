@@ -15,6 +15,7 @@ type Image struct {
 	Sha256      string `json:"sha256"`
 	OsFamily    string `json:"osFamily,omitempty"`
 	DefaultUser string `json:"defaultUser,omitempty"`
+	Protected   bool   `json:"protected"` // computed from current catalog and guest references
 	CreatedAt   string `json:"createdAt"`
 }
 

@@ -71,7 +71,7 @@ POST /api/v1/cluster/networks
 | `mode` / `provider` | `vxlan` / `vxlan-mesh` 触发管理面 VXLAN 网络创建 |
 | `dhcp` | 必须显式声明为 `false`：VXLAN 网络不提供 DHCP，使用静态 IPAM；缺失或 `true` 返回 422 `invalid_topology` |
 | `nodes` | 参与节点，至少一个；节点需 ready、未 drain/quarantine/maintenance |
-| `subnet` | IPv4 网段，默认 `10.77.0.0/24`，要求至少 8 个地址 |
+| `subnet` | IPv4 网段，可指定前缀长度，至少 8 个地址。留空时从 `10.77.0.0/24`、`10.77.1.0/24` 依次选择首个与共享和环境私有网段均不重叠的 `/24` |
 | `mtu` | 环境 overlay MTU，默认 `1450` |
 | `vni` | `0` 自动分配；范围 `10000–16383` |
 | `remotes` | 额外远端 underlay IPv4；选中节点的 underlay 会自动加入 |
@@ -109,7 +109,7 @@ POST /api/v1/cluster/networks
 - 静态 IP 分配键：`<environment>/<member>`；
 - 网段第一个可用地址 `.1` 保留，广播地址不分配；
 - 环境删除或创建失败回收时释放该环境的 IP；
-- 网络被环境或模板引用时拒绝删除：`409 network_in_use`；
+- 网络被环境或模板引用时默认返回 `409 network_in_use`。只有模板引用时可用 `?force=true` 强制删除，模板保持不变。
 - 删除网络时才逐节点回收 segment。
 
 ### 3.4 编辑 VXLAN 网络成员
@@ -450,7 +450,7 @@ ethernets:
 - 环境成员创建失败：删除已建成员、释放静态 IP；共享网络 segment 不删除；
 - 回收失败：环境标记 `partial` / `cleanup_failed`，可重试删除；
 - manager 重启时 `creating/deleting` 网络或环境转 `partial`，成员 `creating` 转 `unknown`；
-- 网络删除在环境或模板仍引用时返回 `409 network_in_use`。
+- 网络删除在环境或模板仍引用时默认返回 `409 network_in_use`。强制删除仅跳过模板检查。
 
 ## 8. 运行前置条件
 

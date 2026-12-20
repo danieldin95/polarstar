@@ -14,6 +14,7 @@ import {TitleSetWid} from "../widget/instance/titleset.js";
 import {SshInfoWid} from "../widget/instance/sshinfo.js";
 import {ConsoleLogWid} from "../widget/instance/consolelog.js";
 import {DiagnosticsWid} from "../widget/instance/diagnostics.js";
+import {bindGuestTabs} from "../widget/instance/guesttabs.js";
 import {ImageExportWid} from "../widget/instance/imageexport.js";
 import {SnapshotCreateWid} from "../widget/snapshot/snapshotcreate.js";
 import {DiskRemoveWid} from "../widget/disk/diskremove.js";
@@ -53,6 +54,7 @@ export class Guest extends Container {
                 this.render();
             });
             $(this.parent).html(this.view);
+            bindGuestTabs(this.view.find("#pills-tab"), this.uuid);
             this.loading(e.resp);
         });
     }

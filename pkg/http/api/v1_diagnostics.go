@@ -227,6 +227,7 @@ func environmentBootstrapConfig(environment schema.Environment,
 		repoPath = schema.UserHome(user) + "/repo"
 	}
 	cfg := bootstrap.Config{
+		Labels:     environment.Labels,
 		User:       user,
 		RepoURL:    repoURL,
 		Ref:        strings.TrimSpace(environment.Project.Ref),

@@ -5,6 +5,7 @@ package schema
 // <environment>-<member> (or just <environment> for the legacy single member).
 type ClusterEnvironmentMember struct {
 	Name         string               `json:"name"`
+	Labels       map[string]string    `json:"labels,omitempty"`
 	IP           string               `json:"ip,omitempty"`
 	IPs          []string             `json:"ips,omitempty"` // Same order as Networks. IP stays the primary address.
 	Networks     []string             `json:"networks,omitempty"`
@@ -45,6 +46,7 @@ type ClusterEnvironmentRecord struct {
 // accepted for compatibility with the single-VM environment API; Members joins
 // several single-VM environments into one cluster environment.
 type ClusterEnvironmentCreate struct {
+	Labels    map[string]string          `json:"labels,omitempty"` // Flat single-instance form.
 	Links     []interface{}              `json:"links,omitempty"`
 	Name      string                     `json:"name"`
 	Node      string                     `json:"node,omitempty"`

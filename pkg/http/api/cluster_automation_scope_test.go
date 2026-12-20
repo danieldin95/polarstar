@@ -21,6 +21,7 @@ func TestManagerAutomationToken(t *testing.T) {
 		Name: "node-a", URL: server.URL, Status: schema.NodeStatus{State: schema.NodeStateReady},
 	})
 	catalogNode, _ := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET /api/v1/token/self":     jsonReply(schema.ListToken{}),
 		"GET /api/v1/node/templates": jsonReply(schema.ListTemplate{Items: []schema.Template{{Name: "ci-template"}}}),
 		"GET /api/v1/node/images":    jsonReply(schema.ListImage{Items: []schema.Image{{Name: "ci-image"}}}),
 		"GET /api/v1/secret":         jsonReply(schema.ListSecret{Items: []schema.Secret{{Name: "ci-key"}}}),
@@ -61,34 +62,37 @@ func TestManagerAutomationToken(t *testing.T) {
 	call(catalog.Token, "GET", envs, "", http.StatusForbidden)
 	call(catalog.Token, "POST", envs, "{}", http.StatusForbidden)
 	call(catalog.Token, "GET", tasks, "", http.StatusForbidden)
-	for _, path := range []string{"nodes", "nodes/node-a/token", "nodes/node-a/proxy/api/v1/secret",
-		"cluster/instances", "cluster/networks", "cluster/datastores", "cluster/health", "cluster/node-tasks", "token"} {
+	for _, path := range []string{"nodes", "nodes/catalog-node/token", "cluster/instances",
+		"cluster/datastores", "cluster/health", "cluster/node-tasks"} {
+		call(runner.Token, "GET", path, "", http.StatusOK)
+		call(env.Token, "GET", path, "", http.StatusOK)
+	}
+	for _, path := range []string{"nodes/node-a/proxy/api/v1/secret", "cluster/networks", "token"} {
 		call(runner.Token, "GET", path, "", http.StatusForbidden)
 	}
-	for _, path := range []string{"nodes", "nodes/node-a/proxy/api/v1/environment", "cluster/instances",
+	for _, path := range []string{"nodes", "nodes/node-a/proxy/api/v1/environment", "cluster/networks",
 		"cluster/catalog/copy", "token"} {
 		call(runner.Token, "POST", path, "{}", http.StatusForbidden)
 	}
 
-	// Even an admin-owned runner can only poll its own environment operations.
+	// Inherited guest permissions include the owner's manager task history.
 	other := task.CreatePrefix("ct-", "cluster.environment.create", "bob")
 	copyTask := task.CreatePrefix("ct-", "cluster.catalog.copy", "admin")
 	body := `{"name":"ci-env","ttl":"30m","node":"node-a","template":"ubuntu","project":{"url":"https://example.org/app.git"}}`
-	call(runner.Token, "POST", envs, body, http.StatusAccepted)
+	call(env.Token, "POST", envs, body, http.StatusAccepted)
 	record := waitClusterEnvironmentReady(t, store, "ci-env")
 	call(runner.Token, "GET", envs+"/ci-env", "", http.StatusOK)
 	call(env.Token, "GET", tasks+"/"+record.TaskID, "", http.StatusOK)
-	call(runner.Token, "DELETE", tasks+"/"+record.TaskID, "", http.StatusForbidden)
+	call(runner.Token, "DELETE", tasks+"/"+other.Id, "", http.StatusForbidden)
 	list := call(runner.Token, "GET", tasks, "", http.StatusOK)
 	if !strings.Contains(list, record.TaskID) {
 		t.Fatalf("missing environment task: %s", list)
 	}
-	for _, id := range []string{other.Id, copyTask.Id} {
-		if strings.Contains(list, id) {
-			t.Fatalf("unexpected task %s in %s", id, list)
-		}
-		call(runner.Token, "GET", tasks+"/"+id, "", http.StatusForbidden)
+	if strings.Contains(list, other.Id) || !strings.Contains(list, copyTask.Id) {
+		t.Fatalf("unexpected task visibility: %s", list)
 	}
+	call(runner.Token, "GET", tasks+"/"+other.Id, "", http.StatusForbidden)
+	call(runner.Token, "GET", tasks+"/"+copyTask.Id, "", http.StatusOK)
 
 	bob := createTokenAsAdmin(t, router, password, `{"name":"other-runner","user":"bob","scopes":["env-automation"]}`)
 	call(bob.Token, "POST", envs, `{"name":"bob-env","node":"node-a","template":"ubuntu","project":{"url":"https://example.org/app.git"},"members":[{"name":"worker","owner":"admin"}]}`, http.StatusAccepted)

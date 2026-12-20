@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -131,8 +132,7 @@ func TestCatalogAuthBackendTestEndpoint(t *testing.T) {
 		t.Fatalf("backend test mutated the catalog: before=%+v after=%+v", before, after)
 	}
 
-	// Codex API-key mode can be probed too; auth.json mode requires an API-key
-	// override.
+	// A malformed auth.json is rejected, but an explicit API-key probe still works.
 	if err := service.SERVICE.CatalogAuths.SetCodexAPIKey("sk-codex-api", service.CatalogAuthOptions{
 		BaseURL: backend.URL + "/codex", Model: "gpt-6.2-sol", ReasoningEffort: "max",
 	}); err != nil {
@@ -151,7 +151,7 @@ func TestCatalogAuthBackendTestEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	if w = call(writer.Token, "POST", "/api/v1/catalog/auth/codex/test", ""); w.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(w.Body.String(), "codex api key auth is required") {
+		!strings.Contains(w.Body.String(), "tokens.access_token") {
 		t.Fatalf("codex auth.json probe without an override: %d %s", w.Code, w.Body.String())
 	}
 	w = call(writer.Token, "POST", "/api/v1/catalog/auth/codex/test",
@@ -179,5 +179,62 @@ func TestCatalogAuthBackendTestEndpoint(t *testing.T) {
 	}
 	if w = call(reader.Token, "POST", "/api/v1/catalog/auth/codex-lb/test", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("read-only backend test: %d %s", w.Code, w.Body.String())
+	}
+}
+
+type codexProbeTransport func(*http.Request) (*http.Response, error)
+
+func (fn codexProbeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestCatalogCodexJSONAccess(t *testing.T) {
+	password := v1Fixture(t)
+	catalogAuthAPIFixture(t)
+	router := v1Router()
+	const raw = `{"auth_mode":"chatgpt","tokens":{"access_token":"test-access","refresh_token":"never-send","account_id":"acct-test"}}`
+	if err := service.SERVICE.CatalogAuths.SetCodexAuthJSON(raw, service.CatalogAuthOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	old := catalogAuthTestClient
+	t.Cleanup(func() { catalogAuthTestClient = old })
+	calls := 0
+	event := "response.completed"
+	catalogAuthTestClient = &http.Client{Transport: codexProbeTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "never-send") || strings.Contains(string(body), "test-access") {
+			t.Fatal("credential in model input")
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer test-access":
+			if r.URL.String() != "https://chatgpt.com/backend-api/codex/responses" || r.Header.Get("ChatGPT-Account-Id") != "acct-test" || !strings.Contains(string(body), `"store":false`) {
+				t.Fatal("wrong ChatGPT request")
+			}
+		case "Bearer test-override":
+			if r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("ChatGPT-Account-Id") != "" {
+				t.Fatal("wrong API key request")
+			}
+		default:
+			t.Fatal("unexpected credential")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"" + event + "\"}\n\n"))}, nil
+	})}
+	call := func(body string, status int) {
+		t.Helper()
+		w := serveAPI(router, basicRequest("POST", "http://lightstar/api/v1/catalog/auth/codex/test", "admin", password, body))
+		if w.Code != status || strings.Contains(w.Body.String(), "test-access") || strings.Contains(w.Body.String(), "test-override") {
+			t.Fatalf("response = %d %s", w.Code, w.Body.String())
+		}
+	}
+	call(`{"authMode":"authjson","baseUrl":"https://other.invalid"}`, 422)
+	call(`{"authMode":"authjson","content":"invalid"}`, 422)
+	if calls != 0 {
+		t.Fatal("invalid probes reached upstream")
+	}
+	call(`{"authMode":"authjson","content":"{\"OPENAI_API_KEY\":\"test-override\"}"}`, 200)
+	call(`{"authMode":"authjson"}`, 200)
+	event = "response.failed"
+	call(`{}`, 502)
+	if calls != 3 {
+		t.Fatal(calls)
 	}
 }

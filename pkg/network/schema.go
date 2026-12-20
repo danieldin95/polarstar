@@ -37,7 +37,7 @@ func applyNetworkXML(obj *schema.Network, xml *NetworkXML) {
 	if xml.DNS != nil {
 		obj.DNS = make([]string, 0, len(xml.DNS.Forwarders))
 		for _, forwarder := range xml.DNS.Forwarders {
-			if forwarder.Addr != "" {
+			if forwarder.Domain == "" && forwarder.Addr != "" {
 				obj.DNS = append(obj.DNS, forwarder.Addr)
 			}
 		}

@@ -50,6 +50,7 @@ func (Node) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/node/instances/{id}/ssh", Node{}.InstanceSSH).Methods("GET")
 	router.HandleFunc("/api/v1/node/networks/{name}/action", Node{}.NetworkAction).Methods("POST")
 	router.HandleFunc("/api/v1/node/networks/{name}", Node{}.Network).Methods("GET")
+	router.HandleFunc("/api/v1/node/networks/{name}/dns", Node{}.UpdateNetworkDNS).Methods("PUT")
 	router.HandleFunc("/api/v1/node/networks/{name}/ports", Node{}.NetworkPorts).Methods("GET")
 	router.HandleFunc("/api/v1/node/networks/{name}/leases", Node{}.NetworkLeases).Methods("GET")
 	router.HandleFunc("/api/v1/node/networks/{name}/stats", Node{}.NetworkStats).Methods("GET")
@@ -383,7 +384,10 @@ func (Node) NetworkAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer net.Free()
-	if err := applyNetworkAction(net, body.Action); err != nil {
+	if err := applyNetworkAction(net, body.Action, queryBool(r, "force")); err != nil {
+		if writeNetworkConflict(w, r, err) {
+			return
+		}
 		status := http.StatusInternalServerError
 		code := "network_action_failed"
 		if errors.Is(err, errUnsupportedAction) {
@@ -402,7 +406,10 @@ func (Node) NetworkDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := GetArg(r, "name")
-	if err := localNetworkDelete(name); err != nil {
+	if err := localNetworkDelete(name, queryBool(r, "force")); err != nil {
+		if writeNetworkConflict(w, r, err) {
+			return
+		}
 		ErrorJson(w, http.StatusInternalServerError, "network_delete_failed", err.Error())
 		return
 	}

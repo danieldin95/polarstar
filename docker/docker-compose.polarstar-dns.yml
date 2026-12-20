@@ -1,0 +1,6 @@
+# Optional overlay for docker-compose.polarstar.yml. Keep the base file free
+# of empty DNS entries, which Docker rejects even with host networking.
+services:
+  polarstar:
+    dns:
+      - "${POLARSTAR_DNS:?Set POLARSTAR_DNS to the manager DNS server IP}"

@@ -9,60 +9,13 @@ import (
 	"github.com/danieldin95/lightstar/pkg/service"
 )
 
-// Called after authorizeCluster(..., ScopeEnvRW). A token that also carries
-// cluster:r still needs a membership check for every write.
-func needsEnvironmentGuest(user schema.User, method string) bool {
-	if user.Token == "" || !HasScope(user, service.ScopeEnvRW) ||
-		HasScope(user, service.ScopeGuestRW) {
-		return false
-	}
-	return !HasScope(user, service.ScopeClusterRW) &&
-		(method != http.MethodGet || !CanReadCluster(user))
-}
-
 type environmentGuest struct {
-	environment string
-	node        schema.ClusterNode
-	guest       schema.Instance
+	node  schema.ClusterNode
+	guest schema.Instance
 }
 
 func guestNotFound(w http.ResponseWriter) {
 	ErrorJson(w, http.StatusNotFound, "instance_not_found", "environment guest not found")
-}
-
-// Resolve the caller's placement before looking up a node. A guessed UUID or
-// node must not trigger a cluster search or reveal whether that node exists.
-func requestedEnvironmentGuest(w http.ResponseWriter, r *http.Request, user schema.User, nodeName, id string, byName bool) (*environmentGuest, bool) {
-	if user.Name == "" || id == "" || !HasScope(user, service.ScopeEnvRW) {
-		guestNotFound(w)
-		return nil, false
-	}
-	nodeName = strings.TrimSpace(nodeName)
-	if nodeName == "" {
-		nodeName = strings.TrimSpace(r.URL.Query().Get("node"))
-	}
-	var match schema.ClusterEnvironmentMember
-	var environment string
-	for _, record := range clusterEnvironmentStore().List(user.Name) {
-		if record.State != "ready" && record.State != "degraded" {
-			continue
-		}
-		for _, member := range record.Members {
-			key := member.Instance
-			if byName {
-				key = member.InstanceName
-			}
-			if key != id || member.State != "ready" || (nodeName != "" && nodeName != member.Node) {
-				continue
-			}
-			if environment != "" {
-				ErrorJson(w, http.StatusConflict, "ambiguous_uuid", "select one node with ?node=")
-				return nil, false
-			}
-			match, environment = member, record.Name
-		}
-	}
-	return verifyEnvironmentGuest(w, r, user.Name, environment, match)
 }
 
 // Check both the manager's placement and the node's live automation identity.
@@ -103,7 +56,7 @@ func verifyEnvironmentGuest(w http.ResponseWriter, r *http.Request, owner, envir
 	}
 	guest.CloudInit = nil
 	guest.Graphics = nil
-	return &environmentGuest{environment: environment, node: node, guest: guest}, true
+	return &environmentGuest{node: node, guest: guest}, true
 }
 
 // Do not relay node error bodies, which can include local paths or credentials.
@@ -121,67 +74,31 @@ func writeEnvironmentGuestError(w http.ResponseWriter, err error) {
 	}
 }
 
-// scopedGuestTarget preserves the cluster role checks for normal callers and
-// restricts env:rw to an exact UUID in that account's managed environments.
-func scopedGuestTarget(w http.ResponseWriter, r *http.Request, user schema.User, nodeName, id string) (schema.ClusterNode, *environmentGuest, bool) {
-	if needsEnvironmentGuest(user, r.Method) {
-		target, ok := requestedEnvironmentGuest(w, r, user, nodeName, id, false)
-		if !ok {
-			return schema.ClusterNode{}, nil, false
+// Deleting a guest through the ordinary guest API also retires the exact
+// environment member. Never match a replacement guest by its reused name.
+func markEnvironmentGuestDeleted(node, uuid string) error {
+	store := clusterEnvironmentStore()
+	for _, record := range store.List("") {
+		if record.State != "ready" && record.State != "degraded" {
+			continue
 		}
-		return target.node, target, true
-	}
-	node, ok := clusterTargetNode(w, r, nodeName)
-	if !ok {
-		return schema.ClusterNode{}, nil, false
-	}
-	// Public visibility only grants a read. Mutations stay with the owner or
-	// an administrator, matching the proxy and typed resource guards.
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		if !clusterGuestReadable(w, r, node, id) {
-			return schema.ClusterNode{}, nil, false
-		}
-	} else if !clusterGuestWritable(w, r, node, id) {
-		return schema.ClusterNode{}, nil, false
-	}
-	return node, nil, true
-}
-
-// clusterGuestWritable is the write counterpart of clusterGuestReadable: it
-// requires owner visibility rather than public visibility, so another owner's
-// public guest cannot be acted on or deleted. Hidden guests keep the same 404
-// as private ones.
-func clusterGuestWritable(w http.ResponseWriter, r *http.Request, node schema.ClusterNode, id string) bool {
-	user, ok := GetUser(r)
-	if !ok {
-		ErrorJson(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return false
-	}
-	if isManagerAdmin(user) || (user.Token != "" && len(user.Scopes) == 0) {
-		return true
-	}
-	instance, err := readNodeInstance(r.Context(), node, id, clusterReadTimeout)
-	if err != nil {
-		writeInstanceLookupError(w, err)
-		return false
-	}
-	if !clusterResourceVisible(user, instance.Owner) {
-		ErrorJson(w, http.StatusNotFound, "instance_not_found", "instance not found")
-		return false
-	}
-	return true
-}
-
-// A deleted guest no longer grants access. Keep the original UUID so that
-// later environment cleanup can distinguish a reused node-local name.
-func (target *environmentGuest) markDeleted() error {
-	return clusterEnvironmentStore().Update(target.environment, func(record *schema.ClusterEnvironmentRecord) {
-		for i, member := range record.Members {
-			if member.Node == target.node.Name && member.Instance == target.guest.UUID {
-				record.Members[i].State = "deleted"
-				record.State = "degraded"
-				return
+		for _, member := range record.Members {
+			if member.Node != node || member.Instance != uuid || member.State != "ready" {
+				continue
 			}
+			return store.Update(record.Name, func(current *schema.ClusterEnvironmentRecord) {
+				if current.State != "ready" && current.State != "degraded" {
+					return
+				}
+				for i, m := range current.Members {
+					if m.Node == node && m.Instance == uuid && m.State == "ready" {
+						current.Members[i].State = "deleted"
+						current.State = "degraded"
+						return
+					}
+				}
+			})
 		}
-	})
+	}
+	return nil
 }

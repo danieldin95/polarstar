@@ -271,9 +271,10 @@ type ClusterNetwork struct {
 
 // ListClusterNetwork is the aggregated network list response.
 type ListClusterNetwork struct {
-	Items    []ClusterNetwork `json:"items"`
-	Metadata ClusterMeta      `json:"metadata"`
-	Errors   []ClusterError   `json:"errors,omitempty"`
+	SuggestedSubnets []string         `json:"suggestedSubnets"`
+	Items            []ClusterNetwork `json:"items"`
+	Metadata         ClusterMeta      `json:"metadata"`
+	Errors           []ClusterError   `json:"errors,omitempty"`
 }
 
 // ClusterDataStore is one datastore in the aggregated cluster view.
@@ -336,9 +337,10 @@ type ClusterEnvironment struct {
 
 // ListClusterEnvironment is the aggregated environment list response.
 type ListClusterEnvironment struct {
-	Items    []ClusterEnvironment `json:"items"`
-	Metadata ClusterMeta          `json:"metadata"`
-	Errors   []ClusterError       `json:"errors,omitempty"`
+	SuggestedSubnets []string             `json:"suggestedSubnets"`
+	Items            []ClusterEnvironment `json:"items"`
+	Metadata         ClusterMeta          `json:"metadata"`
+	Errors           []ClusterError       `json:"errors,omitempty"`
 }
 
 // ClusterTemplate is one template in the aggregated catalog view.

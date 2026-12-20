@@ -16,6 +16,43 @@ import (
 // netmask, which is what the Dashboard form submits for a fresh network.
 const defaultNetworkPrefix = 24
 
+// Keep the calculated range separate from the configured range. A network
+// created outside LightStar may serve DNS without serving DHCP.
+type clusterNetworkDetail struct {
+	schema.ClusterNetwork
+	SuggestedRange *schema.Range `json:"suggestedRange,omitempty"`
+	SuggestedPool  uint32        `json:"suggestedPool,omitempty"`
+}
+
+func networkDetailView(node string, item schema.Network) clusterNetworkDetail {
+	view := clusterNetworkDetail{ClusterNetwork: schema.ClusterNetwork{Node: node, Owner: item.Owner, Network: item}}
+	if item.Prefix == "" && item.Netmask == "" {
+		return view
+	}
+	gateway, err := parseIPv4(item.Address)
+	if err != nil {
+		return view
+	}
+	prefix, err := parseNetworkPrefix(item.Prefix, item.Netmask)
+	if err != nil {
+		return view
+	}
+	if item.Netmask == "" {
+		view.Netmask = formatIPv4(networkMask(prefix))
+	}
+	if item.Prefix == "" {
+		view.Prefix = strconv.Itoa(prefix)
+	}
+	if item.Mode == "nat" && len(item.Range) == 0 {
+		if start, end, err := autoDHCPRange(gateway, prefix); err == nil {
+			view.SuggestedRange = &schema.Range{Start: start, End: end}
+			last, _ := parseIPv4(end)
+			view.SuggestedPool = last - gateway
+		}
+	}
+	return view
+}
+
 var networkDomainRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 
 // normalizeNetworkConfig validates and completes the configurable part of a
@@ -206,19 +243,23 @@ func applyNetworkIP(root *etree.Element, conf schema.Network) {
 
 func applyNetworkDNS(root *etree.Element, conf schema.Network) {
 	dnsEle := root.FindElement("./dns")
-	if len(conf.DNS) == 0 {
-		if dnsEle != nil {
-			removeChildElements(dnsEle, "forwarder")
-			if len(dnsEle.ChildElements()) == 0 {
-				root.RemoveChild(dnsEle)
+	// The editor only manages default resolvers. Keep split DNS rules intact.
+	if dnsEle != nil {
+		for _, forwarder := range dnsEle.SelectElements("forwarder") {
+			if forwarder.SelectAttr("domain") == nil {
+				dnsEle.RemoveChild(forwarder)
 			}
+		}
+	}
+	if len(conf.DNS) == 0 {
+		if dnsEle != nil && len(dnsEle.ChildElements()) == 0 && len(dnsEle.Attr) == 0 {
+			root.RemoveChild(dnsEle)
 		}
 		return
 	}
 	if dnsEle == nil {
 		dnsEle = root.CreateElement("dns")
 	}
-	removeChildElements(dnsEle, "forwarder")
 	for _, addr := range conf.DNS {
 		forwarderEle := dnsEle.CreateElement("forwarder")
 		forwarderEle.CreateAttr("addr", addr)

@@ -96,13 +96,6 @@ export class CodexAuthPanel {
         return checked.length ? String(checked.val() || "apikey") : "apikey";
     }
 
-    isTestable(item) {
-        if (item.kind === "codex") {
-            return this.codexMode() === "apikey";
-        }
-        return true;
-    }
-
     // The owner selector is only rendered for an administrator identity that
     // may manage another account's auth.
     ownerHTML() {
@@ -215,7 +208,7 @@ export class CodexAuthPanel {
                 <label class="form-check-label" for="codex-auth-active-${item.id}">
                     ${I18N.i(item.label)}
                     <span class="badge badge-secondary ml-1"
-                          data-auth-method-badge="${item.statusKey}">—</span>
+                          data-auth-badge="${item.statusKey}">—</span>
                 </label>
             </div>`;
     }
@@ -231,11 +224,8 @@ export class CodexAuthPanel {
                                 <span class="badge badge-secondary ml-1 d-none"
                                       data-auth-in-use="${item.id}">${I18N.i("codex auth in use")}</span>
                             </h6>
-                            <span class="small text-muted text-nowrap">
-                                <span class="badge badge-secondary"
-                                      data-auth-badge="${item.statusKey}">—</span>
-                                <span class="ml-2" data-auth-updated="${item.statusKey}">—</span>
-                            </span>
+                            <span class="small text-muted text-nowrap ml-2"
+                                  data-auth-updated="${item.statusKey}">—</span>
                         </div>
                         <p class="text-muted small mb-2">${I18N.i(item.hint)}</p>
                         ${this.writer ? this.fieldsHTML(item) : this.readOnlySummaryHTML(item)}
@@ -262,7 +252,7 @@ export class CodexAuthPanel {
                 <button type="button" class="btn btn-outline-info btn-sm mr-2"
                         data-auth-test="${item.id}" disabled
                         title="${I18N.i("codex auth read only")}">
-                    <i class="bi bi-speedometer2" aria-hidden="true"></i>${I18N.i("test backend")}
+                    <i class="bi bi-speedometer2" aria-hidden="true"></i>${I18N.i("codex test access")}
                 </button>
             </div>`;
     }
@@ -364,9 +354,9 @@ export class CodexAuthPanel {
                         data-auth-clear="${item.id}" disabled>
                     <i class="bi bi-trash" aria-hidden="true"></i>${I18N.i("clear")}
                 </button>
-                <button type="button" class="btn btn-outline-info btn-sm mr-2 d-none"
+                <button type="button" class="btn btn-outline-info btn-sm mr-2"
                         data-auth-test="${item.id}">
-                    <i class="bi bi-speedometer2" aria-hidden="true"></i>${I18N.i("test backend")}
+                    <i class="bi bi-speedometer2" aria-hidden="true"></i>${I18N.i("codex test access")}
                 </button>
                 <a class="btn btn-outline-secondary btn-sm mr-2 disabled"
                    data-auth-download="${item.id}" data-auth-download-owner="${escapeAttr(this.owner)}"
@@ -470,16 +460,10 @@ export class CodexAuthPanel {
             const old = previous[item.statusKey] || {};
             const configured = !!entry.configured;
             const text = I18N.i(configured ? "configured" : "not configured");
-            this.q(`[data-auth-badge="${item.statusKey}"]`)
-                .text(text)
-                .removeClass("badge-success")
-                .addClass("badge-secondary");
-            this.q(`[data-auth-method-badge="${item.statusKey}"]`)
-                .text(text)
-                .removeClass("badge-success")
-                .addClass("badge-secondary");
+            this.q(`[data-auth-badge="${item.statusKey}"]`).text(text);
             this.q(`[data-auth-updated="${item.statusKey}"]`)
                 .text(entry.updatedAt ? formatTime(entry.updatedAt) : "—");
+            this.q(`[data-auth-card="${item.id}"]`).toggleClass("is-active", active === item.id);
             this.q(`[data-auth-in-use="${item.id}"]`).toggleClass("d-none", active !== item.id);
 
             const changed = first || old.updatedAt !== entry.updatedAt ||
@@ -575,11 +559,9 @@ export class CodexAuthPanel {
     // Blank the previous account's badges while the replacement status loads;
     // renderStatus fills the cards once the ?user= response arrives.
     resetStatusDisplay() {
+        this.q("[data-auth-card]").removeClass("is-active");
         for (const item of PROVIDERS) {
-            this.q(`[data-auth-badge="${item.statusKey}"]`)
-                .text("—").removeClass("badge-success").addClass("badge-secondary");
-            this.q(`[data-auth-method-badge="${item.statusKey}"]`)
-                .text("—").removeClass("badge-success").addClass("badge-secondary");
+            this.q(`[data-auth-badge="${item.statusKey}"]`).text("—");
             this.q(`[data-auth-updated="${item.statusKey}"]`).text("—");
             this.q(`[data-auth-in-use="${item.id}"]`).addClass("d-none");
             this.q(`[data-auth-summary="${item.id}"]`).text("");
@@ -604,10 +586,8 @@ export class CodexAuthPanel {
             const configured = this.isConfigured(item.id);
             this.q(`[data-auth-save="${item.id}"]`).prop("disabled", busy);
             this.q(`[data-auth-clear="${item.id}"]`).prop("disabled", busy || !configured);
-            const testable = this.isTestable(item);
             this.q(`[data-auth-test="${item.id}"]`)
-                .toggleClass("d-none", !testable)
-                .prop("disabled", busy || !testable || !this.writer);
+                .prop("disabled", busy || !this.writer);
             // Downloading is only meaningful for a stored provider and follows
             // the same per-provider busy flag as save/clear/test/active.
             const downloadDisabled = busy || !configured;
@@ -619,11 +599,8 @@ export class CodexAuthPanel {
         this.syncActiveRadios(String(this.status.active || ""));
     }
 
-    save(id) {
-        const item = this.provider(id);
-        if (!item || this.busy[id] || this.activeBusy) {
-            return;
-        }
+    providerPayload(item) {
+        const id = item.id;
         const mode = item.kind === "codex" ? this.codexMode() : "";
         const configured = this.isConfigured(id);
         let secret;
@@ -656,6 +633,16 @@ export class CodexAuthPanel {
         } else {
             payload = {apiKey: secret, baseUrl: baseURL, model, reasoningEffort};
         }
+        return payload;
+    }
+
+    save(id) {
+        const item = this.provider(id);
+        if (!item || this.busy[id] || this.activeBusy) {
+            return;
+        }
+        const payload = this.providerPayload(item);
+        if (!payload) return;
         const owner = this.owner;
         this.clearTestResult(id);
         this.busy[id] = true;
@@ -678,32 +665,11 @@ export class CodexAuthPanel {
 
     test(id) {
         const item = this.provider(id);
-        if (!this.writer || !item || this.busy[id] || this.activeBusy || !this.isTestable(item)) {
+        if (!this.writer || !item || this.busy[id] || this.activeBusy) {
             return;
         }
-        const mode = item.kind === "codex" ? this.codexMode() : "";
-        const configured = this.isConfigured(id);
-        let key;
-        let baseURL;
-        if (item.kind === "codex") {
-            key = String(this.q('[data-auth-key="codex"]').val() || "").trim();
-            baseURL = String(this.q('[data-auth-base-url="codex"]').val() || "").trim();
-            const storedMode = (this.status[item.statusKey] || {}).authMode || "";
-            if (!key && !(configured && storedMode === "apikey")) {
-                Toast.show("danger", I18N.i("codex auth required"));
-                return;
-            }
-        } else {
-            key = String(this.q(`[data-auth-key="${id}"]`).val() || "").trim();
-            baseURL = String(this.q(`[data-auth-base-url="${id}"]`).val() || "").trim();
-            if (!key && !configured) {
-                Toast.show("danger", I18N.i("codex auth required"));
-                return;
-            }
-        }
-        const model = String(this.q(`[data-auth-model="${id}"]`).val() || "").trim();
-        const reasoningEffort = String(this.q(`[data-auth-reasoning="${id}"]`).val() || "").trim();
-        const payload = {apiKey: key, baseUrl: baseURL, model, reasoningEffort};
+        const payload = this.providerPayload(item);
+        if (!payload) return;
         const owner = this.owner;
         const seq = (this.testSeq[id] || 0) + 1;
         this.testSeq[id] = seq;

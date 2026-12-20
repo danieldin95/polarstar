@@ -21,6 +21,9 @@ import (
 // TemplateLabel records which template created a guest.
 const TemplateLabel = "lightstar.io/template"
 
+// ImageLabel retains the original image even if a template is force-deleted.
+const ImageLabel = "lightstar.io/image"
+
 // Catalog manages registered images and templates.
 type Catalog struct{}
 
@@ -85,11 +88,11 @@ func templateWithArch(template schema.Template) schema.Template {
 
 // templateForResponse includes legacy defaults and protection from current
 // references without persisting automatic protection as a manual setting.
-func templateForResponse(template schema.Template) schema.Template {
+func templateForResponse(template schema.Template, refs map[string]string) schema.Template {
 	if len(template.Interfaces) == 0 {
 		template.Interfaces = []schema.Interface{{Source: "virbr0", Model: "virtio"}}
 	}
-	if _, used := templateInUse(template.Name); used {
+	if refs[template.Name] != "" {
 		template.Protected = true
 	}
 	return templateWithArch(template)
@@ -100,34 +103,34 @@ func storePath(datastore, file string) (string, error) {
 	return imageDatastoreFile(datastore, file)
 }
 
-func templateInUse(name string) (string, bool) {
+// Build one snapshot per list, and a fresh one for each delete. Keep the
+// referring object on the server so list responses only disclose protection.
+func catalogReferences(label string) map[string]string {
+	refs := make(map[string]string)
+	if service.SERVICE.Environments != nil {
+		for _, env := range service.SERVICE.Environments.List("") {
+			name := env.Template
+			if label == ImageLabel {
+				name = env.Image
+			}
+			if name != "" {
+				refs[name] = "environment " + env.Name
+			}
+		}
+	}
 	if service.SERVICE.Meta != nil {
 		for _, meta := range service.SERVICE.Meta.List() {
-			if meta.Labels[TemplateLabel] == name {
-				return "guest " + meta.Name, true
+			if name := meta.Labels[label]; name != "" {
+				refs[name] = "guest " + meta.Name
 			}
 		}
 	}
-	if service.SERVICE.Environments != nil {
-		for _, environment := range service.SERVICE.Environments.List("") {
-			if environment.Template == name {
-				return "environment " + environment.Name, true
-			}
+	if label == ImageLabel && service.SERVICE.Templates != nil {
+		for _, template := range service.SERVICE.Templates.List() {
+			refs[template.Image] = "template " + template.Name
 		}
 	}
-	return "", false
-}
-
-func imageInUse(name string) (string, bool) {
-	if service.SERVICE.Templates == nil {
-		return "", false
-	}
-	for _, template := range service.SERVICE.Templates.List() {
-		if template.Image == name {
-			return template.Name, true
-		}
-	}
-	return "", false
+	return refs
 }
 
 type imageRequest struct {
@@ -240,7 +243,7 @@ func (Catalog) Images(w http.ResponseWriter, r *http.Request) {
 		ResponseJson(w, schema.ListImage{})
 		return
 	}
-	items := service.SERVICE.Images.List()
+	items := localCatalogImages().Items
 	filtered := items[:0]
 	for _, item := range items {
 		if catalogOwnerVisible(user, item.Owner, item.Public) {
@@ -271,6 +274,7 @@ func (Catalog) ImageGet(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "image not found")
 		return
 	}
+	image.Protected = catalogReferences(ImageLabel)[name] != ""
 	ResponseJson(w, image)
 }
 
@@ -289,12 +293,12 @@ func (Catalog) ImageDelete(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "image not found")
 		return
 	}
-	if !catalogOwnerVisible(user, image.Owner, image.Public) {
+	if !catalogOwnerWritable(user, image.Owner) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "image not found")
 		return
 	}
-	if template, used := imageInUse(name); used && !queryBool(r, "force") {
-		ErrorJson(w, http.StatusConflict, "in_use", "image is used by template "+template)
+	if ref := catalogReferences(ImageLabel)[name]; ref != "" && !queryBool(r, "force") {
+		ErrorJson(w, http.StatusConflict, "in_use", "image is used by "+ref)
 		return
 	}
 	if _, err := service.SERVICE.Images.Del(name); err != nil {
@@ -374,19 +378,20 @@ func (Catalog) TemplateCreate(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_network", "at most 8 network interfaces are supported")
 		return
 	}
-	for i := range req.Interfaces {
-		req.Interfaces[i].Source = strings.TrimSpace(req.Interfaces[i].Source)
-		if req.Interfaces[i].Source == "" {
-			ErrorJson(w, http.StatusUnprocessableEntity, "invalid_network", "network source is required")
-			return
-		}
-		if req.Interfaces[i].Model == "" {
-			req.Interfaces[i].Model = "virtio"
-		}
-	}
 	if len(req.Interfaces) == 0 {
 		// Templates created by older clients still get a usable NIC.
 		req.Interfaces = []schema.Interface{{Source: "virbr0", Model: "virtio"}}
+	}
+	templateNetworkChanges.Lock()
+	defer templateNetworkChanges.Unlock()
+	if err := bindLocalTemplateNetworks(req.Interfaces); err != nil {
+		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_network", err.Error())
+		return
+	}
+	for i := range req.Interfaces {
+		if req.Interfaces[i].Model == "" {
+			req.Interfaces[i].Model = "virtio"
+		}
 	}
 	if _, exists := service.SERVICE.Templates.Get(req.Name); exists {
 		ErrorJson(w, http.StatusConflict, "already_exists", "template "+req.Name+" already exists")
@@ -442,7 +447,7 @@ func (Catalog) Templates(w http.ResponseWriter, r *http.Request) {
 		ResponseJson(w, schema.ListTemplate{})
 		return
 	}
-	items := service.SERVICE.Templates.List()
+	items := localCatalogTemplates().Items
 	filtered := items[:0]
 	for _, item := range items {
 		if catalogOwnerVisible(user, item.Owner, item.Public) {
@@ -450,9 +455,6 @@ func (Catalog) Templates(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items = filtered
-	for i := range items {
-		items[i] = templateForResponse(items[i])
-	}
 	ResponseJson(w, schema.ListTemplate{Items: items, Total: len(items)})
 }
 
@@ -476,7 +478,7 @@ func (Catalog) TemplateGet(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "template not found")
 		return
 	}
-	ResponseJson(w, templateForResponse(template))
+	ResponseJson(w, templateForResponse(template, catalogReferences(TemplateLabel)))
 }
 
 func (Catalog) TemplateDelete(w http.ResponseWriter, r *http.Request) {
@@ -494,7 +496,7 @@ func (Catalog) TemplateDelete(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "template not found")
 		return
 	}
-	if !catalogOwnerVisible(user, template.Owner, template.Public) {
+	if !catalogOwnerWritable(user, template.Owner) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "template not found")
 		return
 	}
@@ -503,7 +505,7 @@ func (Catalog) TemplateDelete(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusConflict, "protected", "template is protected; pass force=true")
 		return
 	}
-	if reference, used := templateInUse(name); used && !force {
+	if reference := catalogReferences(TemplateLabel)[name]; reference != "" && !force {
 		ErrorJson(w, http.StatusConflict, "in_use", "template is used by "+reference)
 		return
 	}

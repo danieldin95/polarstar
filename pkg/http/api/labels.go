@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +16,28 @@ const (
 )
 
 var labelKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,62}$`)
+
+const clusterEnvironmentLabel = ReservedLabelPrefix + "cluster-environment"
+
+// Environment labels also become one key=value line per guest label. Rebuild
+// nodes from the current definition, including after a clone or a retry.
+func environmentLabels(input map[string]string, count int) (map[string]string, error) {
+	labels := make(map[string]string, len(input)+1)
+	for key, value := range input {
+		if key == "nodes" {
+			continue
+		}
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return nil, fmt.Errorf("label %q must be a single line without NUL", key)
+		}
+		labels[key] = value
+	}
+	if err := ValidateLabels(labels); err != nil {
+		return nil, err
+	}
+	labels["nodes"] = strconv.Itoa(count)
+	return labels, nil
+}
 
 // ValidateLabels checks user supplied instance labels.
 func ValidateLabels(labels map[string]string) error {

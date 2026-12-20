@@ -327,8 +327,33 @@ docker compose -f docker/docker-compose.yml \
 | `POLARSTAR_ROOT` | `/opt/polarstar` | 配置卷的宿主机目录 |
 | `POLARSTAR_LISTEN` | `0.0.0.0:10011` | 管理面监听地址（`LIGHTSTAR_LISTEN`） |
 | `POLARSTAR_PROBE` | `30s` | 探测间隔 |
+| `POLARSTAR_DNS` | Docker 默认 | 仅在加载 DNS 覆盖文件时指定管理容器的 DNS 服务器 IP |
 | `POLARSTAR_CLUSTER_CA` | 空 | 校验节点证书的 CA；为空用系统根证书 |
 | `POLARSTAR_INSECURE` | `0` | `1` 跳过节点证书校验（仅实验室） |
+
+管理面需要独立的 DNS 时，在 Compose 项目的 `.env` 中设置 `POLARSTAR_DNS`，
+例如 `POLARSTAR_DNS=192.0.2.53`（请换成管理机可达的 DNS 服务器地址）。
+在原部署命令中追加 DNS 覆盖文件。单独部署管理面的示例如下。
+
+```bash
+docker compose -f docker/docker-compose.polarstar.yml \
+  -f docker/docker-compose.polarstar-dns.yml up -d --no-deps polarstar
+docker exec polarstar cat /etc/resolv.conf
+```
+
+与节点同机部署时，保留原有的 `-f docker/docker-compose.yml` 等参数。
+重建或升级时也要保留 DNS 覆盖文件。去掉该文件再运行部署命令即可恢复默认解析。
+此配置影响管理面访问节点、Git 仓库和模型服务，不改变宿主机、节点或虚拟网络的 DNS。
+
+如果现有升级脚本使用固定的 `-f` 参数，也可以把 DNS 覆盖文件放在第一个
+Compose 文件旁，在部署用的 `docker-compose.polarstar.yml` 中给现有的
+`services.polarstar` 增加以下配置。此时仍需设置 `POLARSTAR_DNS`，无需另加 `-f`。
+
+```yaml
+    extends:
+      file: docker-compose.polarstar-dns.yml
+      service: polarstar
+```
 
 镜像 `HEALTHCHECK` 通过 bash `/dev/tcp` 探测 `LIGHTSTAR_LISTEN`，会自动跟随上面的
 端口，不需要镜像里有 curl。管理面不需要 `--cap-add`、特权或 libvirt 套接字。
@@ -370,6 +395,14 @@ docker exec polarstar starctl --url https://127.0.0.1:10011 \
 10011 不提供节点 API（`/api/v1/node/*`），10010 也不提供管理面 API，两个 Dashboard
 互相独立。管理面日志里的 `TLS handshake error` 通常是客户端拒绝了服务端证书：在
 证书卷放一张正式证书，上面的 CA/insecure 设置只用于节点联邦方向。
+
+### 可选的 OpenLAN 接入
+
+[docker-compose.openlan.yml](docker-compose.openlan.yml) 可单独启动 OpenLAN Switch。
+PolarStar 可通过[网桥模式配置](docker-compose.polarstar-openlan.yml)连接该容器，
+或通过[宿主模式配置](docker-compose.openlan-host.yml)连接使用宿主网络的 Switch。配置步骤见
+[PolarStar 部署 OpenLAN](../docs/openlan.md)。
+普通 LightStar 节点继续使用原有 Compose 文件。
 
 ## 形态 B：把 libvirt 也放进容器
 

@@ -785,7 +785,7 @@ export class EnvironmentsPage extends AutomationPage {
 
     // The bootstrap transcript is a per-row follow-up action in the detail
     // dialog: clone and post-create output lives inside the guest.
-    detailActions() {
+    detailActions(item) {
         const actions = [{
             label: "view bootstrap log",
             icon: "bi-terminal",
@@ -811,6 +811,13 @@ export class EnvironmentsPage extends AutomationPage {
             close: false,
             run: (item) => this.refreshDetail(item),
         });
+        if (this.can("instance:rw") && item.instanceName) {
+            actions.push({
+                label: "capture evidence",
+                icon: "bi-camera",
+                run: (env) => this.openDiagnostics(env, "bundles"),
+            });
+        }
         return actions;
     }
 
@@ -851,7 +858,7 @@ export class EnvironmentsPage extends AutomationPage {
         this.q("#createDialogModal").modal("show");
     }
 
-    openDiagnostics(item) {
+    openDiagnostics(item, tab = "verdict") {
         if (!item) {
             return;
         }
@@ -861,6 +868,7 @@ export class EnvironmentsPage extends AutomationPage {
             environment: item.name,
         });
         this.q("#envDiagnosticsModal").modal("show");
+        this.diagnosticsWid.showTab(tab);
     }
 
     openLog(item) {
@@ -966,6 +974,11 @@ export class EnvironmentsPage extends AutomationPage {
                 icon: "bi-files",
                 enabled: (items) => items.length === 1,
                 run: ([item]) => this.cloneEnvironment(item),
+            }, {
+                label: "capture evidence",
+                icon: "bi-camera",
+                enabled: (items) => items.length === 1 && Boolean(items[0].instanceName),
+                run: ([item]) => this.openDiagnostics(item, "bundles"),
             }, this.removalAction({success: "environment deleted", divider: true}));
         }
         return actions;
@@ -974,6 +987,7 @@ export class EnvironmentsPage extends AutomationPage {
     loading() {
         this.diagnosticsWid = new DiagnosticsWid({
             id: this.parent + " #envDiagnosticsModal",
+            canCapture: this.can("instance:rw"),
             onError: (e, reason) => this.fail(e, reason),
             sshFactory: (selector, target) => new SshInfoWid({
                 id: selector, uuid: target.uuid, embedded: true,

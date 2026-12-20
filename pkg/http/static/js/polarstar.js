@@ -3,7 +3,7 @@
 // pages. It shares the static assets with the node dashboard but not its
 // navigation or page graph. The section lives in the hash (#/dashboard,
 // #/cluster, #/guests, #/networks, #/datastores, #/environments, #/catalog,
-// #/audit, #/users) so a reload keeps it and a link can point at a page.
+// #/audit, #/users, #/tokens) so a reload keeps it and a link can point at a page.
 // Guests also have a detail view at #/guests/<node>/<uuid>; the sidebar is
 // rendered by polarstar.html, this module only marks the active entry and
 // translates its label.
@@ -19,6 +19,7 @@ import {GuestDetail} from "./container/polarstar-guest-detail.js";
 import {NetworkDetail} from "./container/polarstar-network-detail.js";
 import {DataStoreDetail} from "./container/polarstar-datastore-detail.js";
 import {Networks} from "./container/polarstar-networks.js";
+import {OpenLAN} from "./container/polarstar-openlan.js";
 import {DataStores} from "./container/polarstar-datastores.js";
 import {Environments, EnvironmentDetail} from "./container/polarstar-environments.js";
 import {Catalog} from "./container/polarstar-catalog.js";
@@ -33,6 +34,7 @@ const PAGES = {
     cluster: Cluster,
     guests: Guests,
     networks: Networks,
+    openlan: OpenLAN,
     datastores: DataStores,
     environments: Environments,
     catalog: Catalog,
@@ -59,22 +61,29 @@ function canOpenPage(page) {
     if (page === "networks") {
         return Permission.canReadNetworks();
     }
+    if (page === "openlan") {
+        return Permission.isAdmin() && Permission.has("admin");
+    }
     if (page === "datastores") {
         return Permission.canReadDatastores();
     }
     if (page === "audit") {
         return Permission.canReadAudit();
     }
-    const adminOnly = page === "users";
-    return (Permission.canReadCluster() || Permission.canReadResources()) &&
-        (!adminOnly || Role.isAdmin());
+    if (page === "users") {
+        return Role.isAdmin() && Permission.canReadCluster();
+    }
+    return Permission.canReadCluster() || Permission.canReadResources();
 }
 
 function defaultPage() {
+    if (!Permission.canReadCluster() && Permission.canReadEnvironments()) {
+        return "environments";
+    }
     if (Permission.canReadCluster() || Permission.canReadResources()) {
         return "dashboard";
     }
-    return Permission.canReadEnvironments() ? "environments" : "catalog";
+    return "catalog";
 }
 
 // Navigation labels reuse the page names where the catalog already has them
@@ -107,10 +116,6 @@ function parseRoute() {
 // networks/<node>/<name>, datastores/<node>/<name> and
 // environments/<name> (the manager records an environment by name).
 function resolveRoute(route) {
-    if (route?.page === "guests" && route.parts?.length === 2 && route.parts.every(Boolean) &&
-        !Permission.canReadCluster() && Permission.has("env:rw")) {
-        return {page: "environments", view: "guest-detail", parts: route.parts};
-    }
     const page = route && PAGES[route.page] && canOpenPage(route.page) ? route.page : "";
     if (!page) {
         return null;
@@ -170,8 +175,8 @@ function applyReadOnlyShell() {
     if (!readOnly) {
         return;
     }
-    const foot = $(".polarstar-side-foot");
-    if (foot.length === 0 || $("#polarstar-readonly").length > 0) {
+    const identity = $("#polarstar-user .polarstar-user-text");
+    if (identity.length === 0 || $("#polarstar-readonly").length > 0) {
         return;
     }
     const chip = $("<span>", {id: "polarstar-readonly", "class": "polarstar-readonly-chip"})
@@ -179,7 +184,7 @@ function applyReadOnlyShell() {
         .attr("aria-label", I18N.i("read only hint"))
         .append($("<i>", {"class": "bi bi-lock-fill", "aria-hidden": "true"}))
         .append($("<span>").text(I18N.i("read only")));
-    foot.prepend(chip);
+    identity.after(chip);
 }
 
 export class PolarStarRouter {
@@ -190,7 +195,7 @@ export class PolarStarRouter {
         this.parent = props.parent;
         this.page = null;
         this.shown = "";
-        window.addEventListener("hashchange", () => this.activate(parseRoute()));
+        window.addEventListener("hashchange", () => this.navigate());
     }
 
     // activate normalizes the hash, rebuilds the page container and marks the
@@ -269,9 +274,10 @@ export class PolarStarRouter {
         } else {
             this.page = new PAGES[resolved.page]({parent: this.parent});
         }
+        const activeTab = resolved.page === "openlan" ? "networks" : resolved.page;
         $("#polarstar-tabs .polarstar-tab").each(function () {
             const tab = $(this);
-            const active = tab.attr("data-tab") === resolved.page;
+            const active = tab.attr("data-tab") === activeTab;
             tab.toggleClass("active", active);
             if (active) {
                 tab.attr("aria-current", "page");
@@ -282,8 +288,20 @@ export class PolarStarRouter {
         window.scrollTo(0, 0);
     }
 
-    start() {
-        this.activate(parseRoute());
+    navigate() {
+        const route = parseRoute();
+        // Preserve bookmarks from when About was a standalone page.
+        if (route.page === "about" && !route.parts.length) {
+            window.history.replaceState(null, "", this.lastHash || `#/${defaultPage()}`);
+            if (!this.page) {
+                this.activate(parseRoute());
+            }
+            $("#polarstar-about").modal("show");
+        } else {
+            $("#polarstar-about.show").modal("hide");
+            this.activate(route);
+        }
+        this.lastHash = window.location.hash;
     }
 }
 
@@ -308,9 +326,12 @@ $(function () {
 
         restorePolarStarMenu();
         initPolarStarMenu();
+        $("[data-i18n]").i18n();
+        $("#polarstar-show-about").on("click", () => $("#polarstar-about").modal("show"));
+        $("#polarstar-about").on("hidden.bs.modal", () => $("#polarstar-user").trigger("focus"));
         renderSidebarUser();
         applyReadOnlyShell();
         bindRowActionMenus();
-        new PolarStarRouter({parent: "#container"}).start();
+        new PolarStarRouter({parent: "#container"}).navigate();
     });
 });

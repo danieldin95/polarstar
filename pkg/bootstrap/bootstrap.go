@@ -21,6 +21,7 @@ import (
 
 // Config describes one project bootstrap run.
 type Config struct {
+	Labels     map[string]string // Non-secret guest metadata, written before project setup.
 	User       string
 	RepoURL    string
 	Ref        string
@@ -114,6 +115,38 @@ var runGit = func(dir string, env []string, args ...string) ([]byte, error) {
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// Only a single literal path is eligible. Arguments, expansions and shell
+// operators retain their normal shell semantics.
+var postCreatePath = regexp.MustCompile(`^[\pL\pN_./+@-]+$`)
+
+func postCreateCommand(input string) string {
+	if !postCreatePath.MatchString(input) {
+		return input
+	}
+	// The checkout exists only in the guest. Preserve bare commands such as
+	// make even if the repository contains a file with the same name.
+	file := input
+	if !path.IsAbs(file) && !strings.HasPrefix(file, "./") {
+		file = "./" + file
+	}
+	quoted := shellQuote(file)
+	check := "[ -f " + quoted + " ]"
+	if !strings.Contains(input, "/") {
+		check += " && ! command -v " + shellQuote(input) + " >/dev/null 2>&1"
+	}
+	// Do not chmod a target outside the project via a symlink or ../.
+	// Direct execution lets the kernel select the interpreter from the shebang.
+	return fmt.Sprintf(`if %[1]s; then
+  case "$(realpath %[2]s)" in
+    "$(pwd -P)"/*)
+      if [ ! -x %[2]s ]; then chmod +x %[2]s; fi
+      exec %[2]s
+      ;;
+  esac
+fi
+%[3]s`, check, quoted, input)
 }
 
 // JoinKnownHosts combines captured known_hosts entries, dropping blank lines
@@ -746,6 +779,24 @@ else console=; fi`,
 	if cfg.Rerun {
 		script = append(script, `echo "bootstrap: re-running the project setup"`)
 	}
+	if len(cfg.Labels) > 0 {
+		lines := make([]string, 0, len(cfg.Labels))
+		for key, value := range cfg.Labels {
+			if key == "" || strings.ContainsAny(key, "=\r\n\x00") || strings.ContainsAny(value, "\r\n\x00") {
+				return "", nil, fmt.Errorf("invalid guest label")
+			}
+			lines = append(lines, key+"="+value)
+		}
+		sort.Strings(lines)
+		// Write literal data, never shell assignments. Replace a stale file on
+		// images or reruns without following a symlink at the destination.
+		script = append(script,
+			`test ! -d /etc/polar`,
+			`polar_tmp=$(mktemp /etc/.polar.XXXXXX)`,
+			`printf '%s\n' `+shellQuote(strings.Join(lines, "\n"))+` > "$polar_tmp"`,
+			`chmod 0644 "$polar_tmp"`,
+			`mv -f "$polar_tmp" /etc/polar`)
+	}
 	script = append(script,
 		fmt.Sprintf("install -d -m 0700 -o %s -g %s %s", user, user, shellQuote(sshDir)),
 		fmt.Sprintf("install -d -o %s -g %s %s", user, user, shellQuote(path.Dir(repoPath))),
@@ -967,6 +1018,8 @@ else console=; fi`,
 			deferRunner = true
 			script = append(script, "if [ -d "+shellQuote(path.Join(repoPath, ".star/auto"))+" ]; then")
 		}
+	} else {
+		postCreate = postCreateCommand(postCreate)
 	}
 	commands := "set -e\ncd " + shellQuote(repoPath) + "\n"
 	if auto != nil {

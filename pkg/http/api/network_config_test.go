@@ -302,3 +302,31 @@ func TestUpdateNetworkXMLRemovesTheIP(t *testing.T) {
 		t.Fatalf("bridge lost:\n%s", next)
 	}
 }
+
+func TestNetworkDetailView(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		in               schema.Network
+		mask, start, end string
+		size             uint32
+	}{
+		{"prefix only", schema.Network{Mode: "nat", Address: "192.168.11.1", Prefix: "24"}, "255.255.255.0", "192.168.11.2", "192.168.11.254", 253},
+		{"netmask only", schema.Network{Mode: "nat", Address: "10.0.0.130", Netmask: "255.255.255.192"}, "255.255.255.192", "10.0.0.131", "10.0.0.190", 60},
+		{"configured", schema.Network{Mode: "nat", Address: "192.168.236.1", Prefix: "24", Range: []schema.Range{{Start: "192.168.236.100", End: "192.168.236.200"}}}, "255.255.255.0", "", "", 0},
+		{"no addresses", schema.Network{Mode: "nat", Address: "10.0.0.2", Prefix: "30"}, "255.255.255.252", "", "", 0},
+		{"point to point", schema.Network{Mode: "nat", Address: "10.0.0.1", Prefix: "31"}, "255.255.255.254", "", "", 0},
+		{"invalid", schema.Network{Mode: "nat", Address: "10.0.0.1", Prefix: "99"}, "", "", "", 0},
+		{"missing", schema.Network{Mode: "nat", Address: "10.0.0.1"}, "", "", "", 0},
+		{"bridge", schema.Network{Mode: "bridge", Address: "10.0.0.1", Prefix: "24"}, "255.255.255.0", "", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := networkDetailView("node-a", tc.in)
+			if v.Netmask != tc.mask || v.SuggestedPool != tc.size || len(v.Range) != len(tc.in.Range) || (v.SuggestedRange != nil) != (tc.size > 0) {
+				t.Fatalf("unexpected network details: %+v", v)
+			}
+			if v.SuggestedRange != nil && (v.SuggestedRange.Start != tc.start || v.SuggestedRange.End != tc.end) {
+				t.Fatalf("unexpected range: %+v", v.SuggestedRange)
+			}
+		})
+	}
+}

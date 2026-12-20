@@ -52,6 +52,7 @@ type DNSXML struct {
 type DNSForwarderXML struct {
 	XMLName xml.Name `xml:"forwarder" json:"-"`
 	Addr    string   `xml:"addr,attr" json:"addr"`
+	Domain  string   `xml:"domain,attr,omitempty" json:"domain,omitempty"`
 }
 
 type IPv4XML struct {

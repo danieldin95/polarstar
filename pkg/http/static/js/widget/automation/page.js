@@ -173,7 +173,10 @@ export class AutomationPage extends Widget {
         const options = {success, canForce, key};
         return {
             label, icon, divider,
-            run: (items) => this.confirmRemoval(items, "remove", () => this.removeSelected(items, options)),
+            run: (items) => {
+                const force = canForce && items.some((item) => item.protected);
+                this.confirmRemoval(items, force ? "destroy" : "remove", () => this.removeSelected(items, options));
+            },
         };
     }
 
@@ -330,13 +333,25 @@ export class AutomationPage extends Widget {
             this.confirmation = new ConfirmActionWid({id: this.confirmModal});
         }
         this.confirmation.setAction(action, items.map((item) => item.name).join(", "));
+        const force = action === "destroy";
+        const button = modal.find("[name=finish-btn]").prop("disabled", force);
+        modal.find("[data-force-group]").remove();
+        if (force) {
+            const label = $("<label class='d-flex align-items-center text-danger mb-0' data-force-group>");
+            $("<input type='checkbox' class='mr-2' data-force>").on("change", (e) => {
+                button.prop("disabled", !e.target.checked);
+            }).appendTo(label);
+            label.append(document.createTextNode(I18N.i("catalog force checkbox")));
+            modal.find(".modal-body").append(label);
+        }
         this.confirmation.onsubmit(() => {
+            if (force && !modal.find("[data-force]").prop("checked")) return false;
             modal.off("hidden.bs.modal.automation").one("hidden.bs.modal.automation", onConfirm);
         });
         modal.modal("show");
     }
 
-    async removeSelected(items, options, force = false) {
+    async removeSelected(items, options) {
         const {success, canForce, key} = options;
         const conflicts = [];
         let removed = 0;
@@ -344,6 +359,7 @@ export class AutomationPage extends Widget {
         this.updateTableActions();
         try {
             for (const item of items) {
+                const force = !!item.protected;
                 const args = canForce ? [item[key], force] : [item[key]];
                 const result = await new Promise((resolve) => {
                     this.api.remove(...args, () => resolve(null), (error, reason) => resolve({error, reason}));
@@ -354,7 +370,7 @@ export class AutomationPage extends Widget {
                 }
                 const code = result.error.responseJSON?.error?.code;
                 if (canForce && !force && (code === "in_use" || code === "protected")) {
-                    conflicts.push(item);
+                    conflicts.push({...item, protected: true});
                 } else {
                     this.fail(result.error, `${item.name}: ${result.reason}`);
                 }
@@ -370,7 +386,7 @@ export class AutomationPage extends Widget {
             }
         }
         if (conflicts.length && this.view[0].isConnected) {
-            this.confirmRemoval(conflicts, "destroy", () => this.removeSelected(conflicts, options, true));
+            this.confirmRemoval(conflicts, "destroy", () => this.removeSelected(conflicts, options));
         }
     }
 }

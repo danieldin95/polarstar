@@ -433,7 +433,7 @@ func TestClusterCreateNetworkForwarding(t *testing.T) {
 	}
 
 	body := `{"node":"node-a","name":"net-a","bridge":"br0","mode":"nat",` +
-		`"address":"10.10.0.1","netmask":"255.255.255.0"}`
+		`"address":"10.10.0.1","netmask":"255.255.255.0","dns":["192.0.2.53"],"domain":"lab.lan"}`
 	w := call(body)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("cluster create network = %d %s", w.Code, w.Body.String())
@@ -462,7 +462,8 @@ func TestClusterCreateNetworkForwarding(t *testing.T) {
 		t.Fatalf("decode forwarded network: %v", err)
 	}
 	if forwardedNetwork.Name != "net-a" || forwardedNetwork.Bridge != "br0" ||
-		forwardedNetwork.Mode != "nat" || forwardedNetwork.Address != "10.10.0.1" {
+		forwardedNetwork.Mode != "nat" || forwardedNetwork.Address != "10.10.0.1" ||
+		len(forwardedNetwork.DNS) != 1 || forwardedNetwork.DNS[0] != "192.0.2.53" || forwardedNetwork.Domain != "lab.lan" {
 		t.Fatalf("forwarded embedded network = %+v", forwardedNetwork)
 	}
 

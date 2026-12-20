@@ -37,6 +37,7 @@ func TestEnvironmentBootstrapConfig(t *testing.T) {
 	}
 	environment := schema.Environment{
 		Name: "app", Template: "lab", Image: "ubuntu-24.04", LoginUser: "dev",
+		Labels: map[string]string{"worker": "true", "nodes": "3"},
 		Project: schema.EnvironmentProject{
 			Url: "git@github.com:acme/app.git", Ref: "main", PostCreate: "make setup",
 			Auth: schema.EnvironmentAuth{Type: "ssh_deploy_key", SecretRef: "deploy"},
@@ -50,7 +51,8 @@ func TestEnvironmentBootstrapConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Rerun || cfg.User != "dev" || cfg.RepoPath != "/home/dev/repo" ||
+	if !cfg.Rerun || cfg.Labels["worker"] != "true" || cfg.Labels["nodes"] != "3" ||
+		cfg.User != "dev" || cfg.RepoPath != "/home/dev/repo" ||
 		cfg.RepoURL != "git@github.com:acme/app.git" || cfg.Ref != "main" ||
 		cfg.PostCreate != "make setup" || cfg.DeployKey == "" {
 		t.Fatalf("config = %+v", cfg)

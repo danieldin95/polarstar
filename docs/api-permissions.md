@@ -134,7 +134,7 @@ PolarStar 和 LightStar 不是同一套 API 的两个视图，而是两个独立
 | 节点目录联邦 | `node:catalog:r` | 节点模板/镜像/环境名称读取 |
 | 集群 | `cluster:r` / `cluster:rw` | manager 读/写 |
 | 集群目录 | `catalog:r` / `catalog:rw` | 读取聚合模板、镜像和密钥公开信息；`catalog:rw` 可管理 owner 为自己的模板、密钥和本人账号的 Codex/DeepSeek/codex-lb 认证（按账号隔离，见 §3.3.2） |
-| 集群环境 | `env:rw` | 管理本账号的托管环境和成员客户机，读取环境任务与引导日志 |
+| 集群环境 | `env:rw` | 管理本账号的托管环境，读取引导日志，继承 `guest:rw` |
 | 管理面客户机 | `guest:rw` | 管理 owner 为自己的客户机（公开客户机只读） |
 | 管理面网络 | `network:rw` | 管理 owner 为自己的网络（公开网络只读） |
 | 全权 | `admin` | 所有 v1 端点 |
@@ -185,9 +185,9 @@ manager 的 `/api/v1/catalog/auth*` 按账号保存 Codex/DeepSeek/codex-lb 认�
 
 - **目标账号**：所有 endpoint 默认操作调用者自己的记录；`?user=<账号>` 选择其他账号，只有管理员身份（管理员会话，或 admin 角色 + `admin` scope 的 token）可用，且目标账号必须存在（否则 422 `unknown_user`）。guest 不能读取、写入、清除、导出或下载其他账号（含 admin）的认证。
 - **读取状态**（`GET /api/v1/catalog/auth`）：自己的记录允许 `catalog:r/rw`、`cluster:r/rw`、`secret:r/rw`、`env:rw` 或 admin scope；管理员会话通过；manager 上的 guest 密码会话也可读取自己的记录（不能选择其他账号）。节点 listener 的密码 guest 会话仍返回 403。读取其他账号需要管理员身份。
-- **写入/清除/默认切换/后端测试/`/export`/`/download`**：manager 上的 guest 密码会话可操作自己的记录；guest token 操作自己的记录需要 `env:rw`（环境自动化）、`catalog:rw`（所属资源 · 读写）、节点上的 `secret:rw`，或 admin scope/管理员会话（节点上的密码 guest 仍不允许）；操作其他账号需要管理员身份。admin-owned 但缺写 scope 的 `cluster:r` token 只能读自己的状态；admin-owned `catalog:rw`/`env:rw` token 可以管理自己的记录但不能选择其他账号。
+- **写入/清除/默认切换/测试访问/`/export`/`/download`**：manager 上的 guest 密码会话可操作自己的记录；guest token 操作自己的记录需要 `env:rw`（环境自动化）、`catalog:rw`（所属资源 · 读写）、节点上的 `secret:rw`，或 admin scope/管理员会话（节点上的密码 guest 仍不允许）；操作其他账号需要管理员身份。admin-owned 但缺写 scope 的 `cluster:r` token 只能读自己的状态；admin-owned `catalog:rw`/`env:rw` token 可以管理自己的记录但不能选择其他账号。
 - **环境注入**：PolarStar 创建集群环境与代理 rerun 时传递 owner 的快照（即使为空也显式传递，节点不回到自己的 catalog 或 admin 的记录）；owner 快照读取失败时创建/代理 rerun 直接失败（`catalog_auth`），不会继续转发或回退。节点本地环境创建与 rerun 读取节点 catalog 中 `environment.Owner` 的记录。owner 未配置时不会注入 Codex 认证（并清理本功能写入的托管文件）。删除账号会同时删除其认证记录。
-- **Dashboard**：管理员可在 Codex 认证页通过所属账号选择器查看/保存/清除/测试/下载任意账号的认证；manager 上的 guest 密码会话和拥有 `env:rw` 或 `catalog:rw` 的 guest token 管理自己的认证但没有该选择器；`cluster:r`/`catalog:r` 等只读 token 只显示自己的状态摘要与禁用的 **测试后端** 按钮。节点 listener 默认操作调用者自己的账号，管理员身份同样可以用 `?user=` 指定其他账号（节点 UI 没有账号选择器），但密码 guest 会话在节点上仍无权管理 Codex 认证。
+- **Dashboard**：管理员可在 Codex 认证页通过所属账号选择器查看/保存/清除/测试/下载任意账号的认证；manager 上的 guest 密码会话和拥有 `env:rw` 或 `catalog:rw` 的 guest token 管理自己的认证但没有该选择器；`cluster:r`/`catalog:r` 等只读 token 只显示自己的状态摘要与禁用的 **测试访问** 按钮。节点 listener 默认操作调用者自己的账号，管理员身份同样可以用 `?user=` 指定其他账号（节点 UI 没有账号选择器），但密码 guest 会话在节点上仍无权管理 Codex 认证。
 - **升级与回滚**：旧单账号 `catalog.json` 加载为 admin 的记录。升级前依赖全局认证的 guest 属主环境，在 guest 配置自己的认证前不会获得 Codex 认证（可让 guest 配置认证或把环境改为 admin 属主）。v2 格式旧版二进制不可读，回滚旧镜像前必须同时恢复升级备份中的 `catalog.json`（会丢失升级后新增的按账号认证），否则旧版会在下次写入时覆盖按账号记录。
 - **后端探测**：`*/test` 允许请求任意绝对 http(s) 地址（含内网/回环），manager 上的 guest 密码会话和具备自身写权限的 guest token 也能探测自己的后端；该操作不保存配置，错误详情最多 500 字符。
 
@@ -306,6 +306,7 @@ TTL 与回收（LS-1a/1b）：创建/批量/集群创建接受 `ttl`（如 `30m`
 /api/v1/node/networks
 /api/v1/node/networks/{name}
 /api/v1/node/networks/{name}/action
+/api/v1/node/networks/{name}/dns
 /api/v1/node/images/{name}/data
 /api/v1/node/datastores
 /api/v1/node/datastores/{name}
@@ -386,7 +387,7 @@ guest 会话 + 写                         -> 403（administrator or cluster:rw 
 token 且有 admin / cluster:rw          -> 允许（读写）
 token 且有 cluster:r，且 GET/HEAD      -> 允许（只读）
 token 且有 catalog:r                   -> GET templates、images、secrets
-token 且有 env:rw                      -> 本账号托管环境及成员客户机读写、任务及引导日志查询
+token 且有 env:rw                      -> 本账号托管环境读写、引导日志查询，继承 guest:rw
 其他                                    -> 403
 ```
 
@@ -425,7 +426,7 @@ token 且有 env:rw                      -> 本账号托管环境及成员客户
 | 组 | 端点 |
 |---|---|
 | 实例 | `GET /api/v1/cluster/instances`、`GET .../instances/{id}`、`GET .../instances/by-name/{name}`、`POST .../instances`、`POST .../instances/{id}/action`、`PUT .../instances/{id}/owner`、`DELETE .../instances/{id}` |
-| 网络 | `GET /api/v1/cluster/networks`、`.../networks/{name}`、`POST .../networks`、`.../networks/{name}/action`、`DELETE .../networks/{name}` |
+| 网络 | `GET /api/v1/cluster/networks`、`.../networks/{name}`、`POST .../networks`、`.../networks/{name}/action`、`PUT .../networks/{name}/dns?node={node}`、`DELETE .../networks/{name}` |
 | 存储 | `GET /api/v1/cluster/datastores`、`.../datastores/{name}`、`.../volumes`、`.../stats`、`DELETE` 存储池/卷 |
 | 目录 | `GET /api/v1/cluster/templates`、`GET /api/v1/cluster/images`、`GET /api/v1/cluster/secrets` |
 | 集群环境 | `GET/POST /api/v1/cluster/environments`、`GET/DELETE .../environments/{name}`、`POST .../clone`、`POST .../{name}/retry`（重试失败创建）、`POST .../{name}/renew`（续期） |
@@ -433,24 +434,58 @@ token 且有 env:rw                      -> 本账号托管环境及成员客户
 | Catalog 分发 | `POST /api/v1/cluster/catalog/copy`（202 + `ct-` 任务，op `cluster.catalog.copy`） |
 | 健康 | `GET /api/v1/cluster/health` |
 
+启用 [OpenLAN 组件](openlan.md)的独立 PolarStar 提供 `GET/PUT /api/v1/cluster/openlan`。
+`POST /api/v1/cluster/openlan/plan` 只预览，不修改 Switch。Dashboard 将预览返回的
+`revision` 随 PUT 提交，当前配置或目标网段发生变化时返回 `409 openlan_changed`。
+读取和写入均要求管理员身份。使用 API Token 时还须有 `admin` scope。节点服务 Token
+需有 `node:networks:r`。只在管理端读取 OpenLAN 的专用 `network-admin` Token，范围限 `polar`。
+
+预览和应用均提交完整的 `nodes`（最多 64 个注册节点）及 `openvpnSubnet`。
+启用 VPN 时省略 `snat` 默认使用 `openvpn`。可选的 `listen` 支持 `IPv4:端口` 或 `:1194`，
+省略时保留已有监听。停用需显式提交 `{"nodes":[],"snat":"disable","openvpnSubnet":""}`。
+防火墙与实例 SSH 授权由 OpenLAN 管理。以下接口使用相同权限，前缀为 `/api/v1/cluster/openlan`。
+
+| 接口 | 操作 |
+| --- | --- |
+| `GET /connection` | 查看本机 URL、网络名称、网桥地址及凭据来源。不会返回密钥或证书内容 |
+| `POST /connection/test` | 验证候选连接，不写入配置 |
+| `PUT /connection` | 验证后保存 `url`、`token` 和可选的 `ca`。传 `{"reset":true}` 恢复部署配置 |
+| `POST /connection/create` | 确认缺失后创建专用网络，默认网桥 `169.254.169.254/32`，开启 `snat=openvpn`。可选的 `createToken` 仅本次使用 |
+| `GET /lease` | 只查询当前登录名对应的 `用户名@polar`，返回 `account`、`exists`、`expired` 和可选的 RFC 3339 时间 `leaseTime`。可续期时 `renewal` 提供 `baseDate`、`defaultDate`、`maxDate` |
+| `POST /lease/renew` | 提交查询到的 `leaseTime` 和 `renewDate`（`YYYY-MM-DD`）。日期必须晚于基准日，最远为今天后 365 天，越界返回 `422`。默认日期顺延 7 天并受上限约束。账户缺失或租期已变化返回 `409 openlan_lease_changed` |
+| `POST /profile` | 需请求头 `X-PolarStar-Profile: rotate`。轮换当前管理员的 VPN 口令，返回禁止缓存的 `polar.ovpn` 附件 |
+
+删除虚拟网络时，节点和管理端会检查模板引用。优先按网络名匹配，只有网桥的旧网卡
+按网桥匹配。若存在引用，返回 `409 network_in_use` 和 `error.forceAllowed=true`。
+管理员可在 `error.templates` 中查看模板名称。确认影响后，可在删除请求中添加
+`force=true` 查询参数，例如 `DELETE /api/v1/cluster/networks/lab?node=node-a&force=true`。
+该参数也适用于节点 DELETE、`remove` 操作和旧版 Dashboard 删除接口。强制删除不改变
+权限检查，不修改模板，也不能删除仍有环境使用的托管 VXLAN 网络。
+
+`PUT /api/v1/cluster/networks/{name}/dns?node={node}` 只修改 NAT 网络的上游 DNS 和本地域名。
+请求体如 `{"dns":["192.0.2.53","2001:db8::53"],"domain":"lab.lan"}`。省略字段保留原值，
+`{"dns":[],"domain":""}` 清空两项。管理面校验网络写权限和归属，转发到远程节点时需要
+`node:networks:rw`。配置有变化时，活动网络会重启，可能短暂影响客户机连接。
+
 授权：
 
 - 仅持有 `env-automation` 时，环境列表来自管理面账本。详情、删除、克隆和续期均检查环境所有者，其他账号的环境返回 404。权限按账号划分，同一账号的令牌共享该账号的环境。
-- `GET /api/v1/cluster/environments/{name}/log` 读取 bootstrap 输出。多成员环境用 `?member=<成员名>` 选择成员。创建任务完成后，客户机内的 clone 和 post-create 仍可能运行。
-- `env:rw` 允许对本账号托管环境的成员使用下表中的客户机接口。PolarStar 先在该账号的环境记录里匹配节点及 UUID，再核对节点返回的实例名、UUID、所有者和环境标签。未登记、已删除、身份不符或已分配给其他账号的客户机返回 404。
+- `GET /api/v1/cluster/environments/{name}/log` 读取 bootstrap 输出。多成员环境用 `?member=<成员名>` 选择成员。管理面核对成员的节点、UUID、实例名、所有者和环境标签。创建任务完成后，客户机内的 clone 和 post-create 仍可能运行。
+- `env:rw` 在鉴权时单向继承 `guest:rw`，适用于已有令牌。权限组展开结果、令牌记录和自助签发的 scope 子集检查保持不变。仅有 `guest:rw` 时不能管理环境。
 
-| 成员接口（前缀为 `/api/v1/cluster/instances`） | 可执行操作 |
+| 客户机接口（前缀为 `/api/v1/cluster/instances`） | 可执行操作 |
 |---|---|
-| `GET /{uuid}`、`GET /by-name/{name}?node=<节点>` | 读取成员详情，按名称查询也须核对 UUID |
+| `GET /`、`POST /` | 列出可见客户机、创建本账号的独立客户机 |
+| `GET /{uuid}`、`GET /by-name/{name}?node=<节点>` | 读取可见客户机的详情 |
 | `GET /{uuid}/usage`、`GET /{uuid}/snapshots`、`GET /{uuid}/ssh` | 查看用量、快照列表和 SSH 连接信息 |
 | `POST /{uuid}/action` | `start`、`shutdown`、`reset`、`suspend`、`resume`、`destroy`（强制关机） |
-| `DELETE /{uuid}?node=<节点>` | 删除已关机的成员，成员标记为 `deleted`，环境标记为 `degraded`，其他成员仍可操作 |
+| `DELETE /{uuid}?node=<节点>` | 删除已关机的客户机。如果属于托管环境，成员标记为 `deleted`，环境标记为 `degraded` |
 
-- 成员列表从环境详情的 `members` 读取。`env:rw` 不授予全局客户机列表、独立创建、转移所有权、导出镜像、控制台、WebSSH 或任意节点代理访问权。
-- `env:rw` 可用 `GET /api/v1/cluster/tasks` 和 `GET /api/v1/cluster/tasks/{id}` 查询本账号的 `cluster.environment.*` 任务。它不授予删除任务、查询节点任务或访问节点代理的权限。
+- `env:rw` 可对本账号的环境成员及独立客户机使用 `GET` 和 `POST /api/v1/nodes/{node}/proxy/api/v1/instance/{uuid}/bundle` 查询和采集证据包。按证据包 ID 访问文件单独鉴权。
+- `env:rw` 可读取节点、存储和健康信息，查询节点任务和本账号的集群任务，删除本账号已结束的集群任务。它不授予网络、镜像或集群管理写权限。
 - 权限组可叠加。额外授予 `cluster:r` 会扩大读取范围，环境写入仍限本账号。需要最小权限时只选 `env-automation`。
 - 写操作还要求具体节点可用（disabled/quarantine/maintenance 门禁）；
-- **public 只读**：`owner=admin, public=true` 或 owner 为其他账号的公开资源，对非 owner 只读；typed 客户机 `action`/`DELETE` 对非 owner 的 public 客户机返回 404 `instance_not_found`（owner 与管理员可用；代理路径同样写时要求 owner），`env:rw` 成员路径按成员归属校验；
+- **public 只读**：`owner=admin, public=true` 或 owner 为其他账号的公开资源，对非 owner 只读；typed 客户机 `action`/`DELETE` 对非 owner 的 public 客户机返回 404 `instance_not_found`（owner 与管理员可用，代理路径同样写时要求 owner）。
 - manager 的聚合读返回 `nodes[]`、`errors[]`、`partial`、`metadata`，不因一个节点失败而整体失败。
 
 ### 5.4.1 Catalog 跨节点分发（copy）
@@ -506,7 +541,7 @@ token 且有 env:rw                      -> 本账号托管环境及成员客户
 ### 5.6 跨节点 WebSocket
 
 - 路由：`/api/v1/nodes/{node}/proxy/ext/ws/graphics`、`.../ws/proxy/{target}`；
-- 管理员会话和具备集群读取权限的管理员令牌可访问任意客户机。guest 密码会话仅能访问自己名下的客户机。仅有 `env-automation` 权限的令牌无法访问控制台或 WebSSH。
+- 管理员会话和具备集群读取权限的管理员令牌可访问任意客户机。guest 密码会话仅能访问自己名下的客户机。`env-automation` 令牌访问控制台和 WebSSH 时也要通过客户机归属校验。
 - 节点侧用节点 service token 打开 WS；
 - manager 记录 WS 审计记录（打开/拒绝/节点不存在/拨号失败等）。
 
@@ -580,7 +615,7 @@ manager listener 注册的是 `Manager: true` 版本（读管理面自己的记�
 | manager guest 密码会话 | 只读节点放置元数据（名称/状态/标签/容量概要）；节点写仍拒绝 | 读：guest/environment 按 owner 过滤；环境可创建/克隆/删除自己的；catalog 资源可创建/管理/删除自己的；其他写拒绝 | 仅 catalog 资源（自己的增删/镜像数据/公钥）与环境预检；其他代理拒绝 | 403 | 仅自己账号的 token（列表/创建/吊销） | `/ui`：自己的环境/catalog/访问令牌/Codex 认证/客户机 console/SSH；其他页面只读；节点 listener 仍只读 |
 | manager `cluster:r` token | 只读，owner/public 过滤 | 只读，owner/public 过滤 | 资源项只读；集合 GET/HEAD 403 | 403（需 admin 角色 + admin scope） | admin-owned：403（缺 admin scope）；guest-owned：仅自己账号 | 仅可见资源；审计只读例外（admin owner + cluster:r；guest 密码会话仅自己） |
 | manager `cluster:rw` token | 读写，owner/public 过滤 | 读写，owner/public 过滤 | 资源项读写、集合 POST 创建（owner 自己/空）；集合 GET/HEAD 403 | 403（需 admin 角色 + admin scope） | admin 角色 + admin scope（实际 403） | 仅可见资源 |
-| manager `env-automation` token | 403 | 目录只读、本账号环境和成员读写、任务及引导日志查询 | 403 | 403 | 自己账号的 token（创建受自身 scope 子集限制） | 环境、成员详情和目录页面 + 自己的访问令牌页，禁止控制台和 WebSSH |
+| manager `env-automation` token | 403 | 目录只读、本账号环境和客户机读写、任务及引导日志查询 | 403 | 403 | 自己账号的 token（创建受自身 scope 子集限制） | 环境、客户机、目录、节点和存储视图及自己的访问令牌页 |
 | manager `admin` token | 全部 | 全部 | 全部 | 允许 | 允许 | 允许 |
 
 说明：

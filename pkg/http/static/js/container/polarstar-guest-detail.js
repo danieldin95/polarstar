@@ -5,6 +5,7 @@ import {Permission} from "../lib/permission.js";
 import {Toast} from "../lib/toast.js";
 import {Utils} from "../lib/utils.js";
 import {DiagnosticsWid} from "../widget/instance/diagnostics.js";
+import {bindGuestTabs} from "../widget/instance/guesttabs.js";
 import {ImageExportWid} from "../widget/instance/imageexport.js";
 import {SshInfoWid} from "../widget/instance/sshinfo.js";
 import {ClusterGuestFactsApi, ClusterBundleApi} from "../api/clusterapi.js";
@@ -40,7 +41,6 @@ export class GuestDetail extends PolarStarPage {
         this.node = String(props.node || "");
         this.uuid = String(props.uuid || "");
         this.writer = Permission.canWriteGuests();
-        this.environmentOnly = !Permission.canReadCluster() && Permission.has("env:rw");
         this.instance = null;
         // Bridge/name -> network name for this node. The instance interface
         // only carries the bridge (for a virtual network) or a host device, so
@@ -120,7 +120,7 @@ export class GuestDetail extends PolarStarPage {
              aria-hidden="true"></div>
         <div id="guest-ssh-modal" class="modal fade detail-modal" tabindex="-1" role="dialog"
              aria-hidden="true"></div>
-        </div>`, {uuid: this.uuid, backPage: this.environmentOnly ? "environments" : "guests",
+        </div>`, {uuid: this.uuid, backPage: "guests",
             node: this.node});
     }
 
@@ -159,10 +159,9 @@ export class GuestDetail extends PolarStarPage {
     }
 
     // loadNetworkIndex builds a bridge/name -> network-name map for this node.
-    // The manager serves the aggregate to every signed-in viewer; a failed
-    // lookup only leaves the source cells as plain text.
+    // Guest access does not imply permission to list networks.
     loadNetworkIndex(seq, done) {
-        if (this.environmentOnly) {
+        if (!Permission.canReadNetworks()) {
             done();
             return;
         }
@@ -242,13 +241,10 @@ export class GuestDetail extends PolarStarPage {
             canDelete: state === "shutoff",
             canConsole: state === "running" && Array.isArray(inst.graphics) && inst.graphics.length > 0,
         });
-        // Environment tokens can operate the verified member. A guest password
-        // owner can change its assignment/visibility, export an image and read
-        // diagnostics; other guest owners keep only console/SSH.
-        view.canOperate = this.writer || this.environmentOnly || guestOperator;
+        view.canOperate = this.writer || guestOperator;
         view.clusterWriter = this.writer || guestOperator;
         view.showConsole = this.writer || (guestOwner && view.canConsole);
-        view.showSSH = this.writer || guestOwner || this.environmentOnly;
+        view.showSSH = this.writer || guestOwner;
         view.showDiagnostics = this.writer || Permission.has("cluster:r") || guestOperator;
         // A manager guest password session sees every VM action; actions it
         // cannot perform stay visibly disabled instead of disappearing.
@@ -260,6 +256,7 @@ export class GuestDetail extends PolarStarPage {
         $(this.id("#guest-state")).attr("class", `res-state ${view.stateClass}`)
             .attr("data-state", state).text(view.stateLabel);
         $(this.id("#guest-body")).html(this.compile(this.detailTemplate, view));
+        bindGuestTabs($(this.id("#guest-detail-tabs")), this.uuid, this.node);
         if (this.diagnosticsWid) {
             this.diagnosticsWid.setTarget({uuid: this.uuid, name});
         }
@@ -422,7 +419,7 @@ export class GuestDetail extends PolarStarPage {
             sourceTitle: source || "—",
             sourceStore: store ? store.store : "",
             sourceSuffix: store ? store.suffix : "",
-            sourceHref: store && this.node && !this.environmentOnly
+            sourceHref: store && this.node && Permission.canReadDatastores()
                 ? `#/datastores/${encodeURIComponent(this.node)}/${encodeURIComponent(store.store)}` : "",
             nameText: name || "—",
         });
@@ -976,10 +973,7 @@ export class GuestDetail extends PolarStarPage {
         if (!action || button.prop("disabled")) {
             return;
         }
-        if (this.environmentOnly && !["start", "shutdown", "reset", "destroy", "delete", "ssh"].includes(action)) {
-            return;
-        }
-        if (!this.writer && !this.environmentOnly && !this.guestOwner &&
+        if (!this.writer && !this.guestOwner &&
             !["console", "ssh", "diagnostics"].includes(action)) {
             return;
         }
@@ -1016,7 +1010,7 @@ export class GuestDetail extends PolarStarPage {
                 this.api.deleteInstance(this.uuid, this.node, () => {
                     Alert.success(this.api.tasks, I18N.i("action completed"));
                     document.dispatchEvent(new Event("polarstar:stats"));
-                    window.location.hash = this.environmentOnly ? "#/environments" : "#/guests";
+                    window.location.hash = "#/guests";
                 }, (err) => {
                     Alert.danger(this.api.tasks, this.reason(err));
                 });

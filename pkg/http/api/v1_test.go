@@ -240,3 +240,20 @@ func TestHasScope(t *testing.T) {
 		t.Fatal("non-token identity was scope limited")
 	}
 }
+
+func TestEnvironmentScopeInheritsGuest(t *testing.T) {
+	for _, role := range []string{"guest", "admin"} {
+		u := schema.User{Type: role, Token: "existing", Scopes: []string{service.ScopeEnvRW}}
+		if !HasScope(u, service.ScopeGuestRW) || !HasScope(u, "guest:r") {
+			t.Fatal("environment token lacks guest access")
+		}
+		if HasAnyScope(u, service.ScopeAdmin, service.ScopeClusterRW, service.ScopeClusterR,
+			service.ScopeCatalogR, service.ScopeImageRW, service.ScopeNetworkRW, service.ScopeInstanceRW) {
+			t.Fatal("environment token inherited unrelated scopes")
+		}
+		u.Scopes = []string{service.ScopeGuestRW}
+		if HasScope(u, service.ScopeEnvRW) {
+			t.Fatal("guest scope must not grant environment management")
+		}
+	}
+}

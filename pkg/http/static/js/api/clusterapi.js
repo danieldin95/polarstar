@@ -159,6 +159,42 @@ export class ClusterApi extends V1Api {
         this.putJSON(`/cluster/${segment(resource)}/${segment(id)}/owner${query}`, body, done, fail);
     }
 
+    openLAN(done, fail) {
+        this.getJSON("/cluster/openlan", done, fail);
+    }
+
+    openLANLease(done, fail) {
+        this.getJSON("/cluster/openlan/lease", done, fail);
+    }
+
+    renewOpenLANLease(leaseTime, renewDate, done, fail) {
+        this.postJSON("/cluster/openlan/lease/renew", {leaseTime, renewDate}, done, fail);
+    }
+
+    openLANConnection(done, fail) {
+        this.getJSON("/cluster/openlan/connection", done, fail);
+    }
+
+    testOpenLANConnection(body, done, fail) {
+        this.postJSON("/cluster/openlan/connection/test", body, done, fail);
+    }
+
+    createOpenLANNetwork(body, done, fail) {
+        this.postJSON("/cluster/openlan/connection/create", body, done, fail);
+    }
+
+    saveOpenLANConnection(body, done, fail) {
+        this.putJSON("/cluster/openlan/connection", body, done, fail);
+    }
+
+    previewOpenLAN(body, done, fail) {
+        this.postJSON("/cluster/openlan/plan", body, done, fail);
+    }
+
+    applyOpenLAN(body, done, fail) {
+        this.putJSON("/cluster/openlan", body, done, fail);
+    }
+
     // Virtual networks across every reachable node.
     networks(done, fail) {
         this.getJSON("/cluster/networks", done, fail);
@@ -195,8 +231,13 @@ export class ClusterApi extends V1Api {
             {node: node, action: action}, done, fail);
     }
 
-    deleteNetwork(name, node, done, fail) {
-        this.deleteJSON(`/cluster/networks/${segment(name)}?node=${segment(node)}`, done, fail);
+    updateNetworkDNS(name, node, body, done, fail) {
+        this.putJSON(`/cluster/networks/${segment(name)}/dns?node=${segment(node)}`, body, done, fail);
+    }
+
+    deleteNetwork(name, node, done, fail, force = false) {
+        const path = `/cluster/networks/${segment(name)}?node=${segment(node)}`;
+        this.deleteJSON(path + (force ? "&force=true" : ""), done, fail);
     }
 
     // Storage pools across every reachable node.

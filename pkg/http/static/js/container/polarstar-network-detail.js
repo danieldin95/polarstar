@@ -1,3 +1,4 @@
+import {removeClusterNetwork} from "../widget/network/removal.js";
 import {I18N} from "../lib/i18n.js";
 import {ClusterApi} from "../api/clusterapi.js";
 import {sparkline, formatRate} from "../lib/linechart.js";
@@ -8,6 +9,7 @@ import {Utils} from "../lib/utils.js";
 import {openMetricZoom} from "../widget/common/metriczoom.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {Permission} from "../lib/permission.js";
+import {openNetworkDNS} from "../widget/network/polarstardns.js";
 
 // One virtual network on one node. The manager forwards the node's federation
 // reads; the page groups them by tab so the list stays dense and the detail
@@ -89,6 +91,7 @@ export class NetworkDetail extends PolarStarPage {
             </div>
             <div id="net-body" class="card-body"></div>
         </div>
+        <div id="dns-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         </div>`, {name: this.name, node: this.node});
     }
@@ -129,8 +132,10 @@ export class NetworkDetail extends PolarStarPage {
     apply(item) {
         const state = String(item.state || "");
         const name = String(item.name || this.name);
-        const range = Array.isArray(item.range) && item.range.length > 0
-            ? item.range.map((r) => `${r.start} - ${r.end}`).join(", ") : "—";
+        const ranges = Array.isArray(item.range) ? item.range : [];
+        const suggestion = ranges.length === 0 && item.suggestedRange;
+        const range = suggestion ? `${suggestion.start} - ${suggestion.end}`
+            : ranges.map((r) => `${r.start} - ${r.end}`).join(", ");
         const dns = Array.isArray(item.dns) && item.dns.length > 0 ? item.dns.join(", ") : "—";
         const view = Object.assign({}, item, {
             node: this.node,
@@ -140,15 +145,18 @@ export class NetworkDetail extends PolarStarPage {
             stateLabel: stateLabel(state),
             bridgeText: item.bridge || "—",
             modeText: item.mode || "—",
-            typeText: item.type || "—",
+            typeText: item.type || (item.mode === "nat" && item.bridge ? I18N.i("linux bridge") : "—"),
             addressText: item.address ? `${item.address}/${item.prefix || item.netmask || "—"}` : "—",
             netmaskText: item.netmask || "—",
             prefixText: item.prefix || "—",
-            rangeText: range,
+            rangeText: range || "—",
+            suggested: !!suggestion,
+            poolText: suggestion ? `${I18N.i("suggested pool")} ${item.suggestedPool}` : "--",
             dnsText: dns,
             domainText: item.domain || "—",
             autostartText: item.autostart ? I18N.i("autostart") : "—",
             uuidText: item.uuid || "—",
+            canEditDNS: item.mode === "nat" && !item.managed,
             canStart: state !== "active",
             canStop: state === "active",
         });
@@ -173,6 +181,11 @@ export class NetworkDetail extends PolarStarPage {
                         {{if !canStop}}disabled{{/if}}>
                     <i class="bi bi-stop-fill" aria-hidden="true"></i>{{'stop' | i}}
                 </button>
+                {{if canEditDNS}}
+                <button data-action="dns" type="button" class="btn btn-outline-dark btn-sm">
+                    <i class="bi bi-pencil" aria-hidden="true"></i>{{'edit network dns' | i}}
+                </button>
+                {{/if}}
                 <button data-action="delete" type="button" class="btn btn-outline-danger btn-sm">
                     <i class="bi bi-trash" aria-hidden="true"></i>{{'delete' | i}}
                 </button>
@@ -216,7 +229,7 @@ export class NetworkDetail extends PolarStarPage {
                             <div class="res-metric">
                                 <span class="res-metric-label">{{'leases' | i}}</span>
                                 <span class="res-metric-value" data-net-leases>--</span>
-                                <span class="res-metric-sub" data-net-leases-sub>--</span>
+                                <span class="res-metric-sub" data-net-leases-sub>{{poolText}}</span>
                             </div>
                             <button type="button" id="net-traffic-tile" class="res-metric res-metric-button"
                                     title="{{'click to enlarge' | i}}">
@@ -229,7 +242,9 @@ export class NetworkDetail extends PolarStarPage {
                         <dl class="res-facts">
                             <div class="res-fact"><dt>{{'uuid' | i}}</dt><dd class="res-code">{{uuidText}}</dd></div>
                             <div class="res-fact"><dt>{{'type' | i}}</dt><dd>{{typeText}}</dd></div>
-                            <div class="res-fact"><dt>{{'range' | i}}</dt><dd>{{rangeText}}</dd></div>
+                            <div class="res-fact"><dt>{{'range' | i}}</dt><dd>{{rangeText}}
+                                {{if suggested}}<small class="d-block text-muted">{{'suggested dhcp range' | i}}</small>{{/if}}
+                            </dd></div>
                             <div class="res-fact"><dt>{{'dns' | i}}</dt><dd>{{dnsText}}</dd></div>
                             <div class="res-fact"><dt>{{'domain' | i}}</dt><dd>{{domainText}}</dd></div>
                             <div class="res-fact"><dt>{{'autostart' | i}}</dt><dd>{{autostartText}}</dd></div>
@@ -290,8 +305,10 @@ export class NetworkDetail extends PolarStarPage {
             $(this.id("[data-net-ports-sub]")).text(
                 `${Number(ports.active) || 0} ${I18N.i("active")}`);
             $(this.id("[data-net-leases]")).text(String(Number(leases.used) || 0));
-            $(this.id("[data-net-leases-sub]")).text(
-                `${I18N.i("address pool")} ${Number(leases.pool) || 0}`);
+            if (!this.network.suggestedRange || Number(leases.pool) > 0) {
+                $(this.id("[data-net-leases-sub]")).text(
+                    `${I18N.i("address pool")} ${Number(leases.pool) || 0}`);
+            }
             $(this.id("[data-net-rx]")).text(formatRate(this.stats.rx));
             $(this.id("[data-net-tx]")).text(formatRate(this.stats.tx));
             const points = Array.isArray(this.stats.points) ? this.stats.points : [];
@@ -445,13 +462,17 @@ export class NetworkDetail extends PolarStarPage {
         if (!action) {
             return;
         }
+        if (action === "dns") {
+            openNetworkDNS(this, this.network);
+            return;
+        }
         if (action === "delete") {
             this.confirm({
                 title: "confirm delete network",
                 prompt: "are you sure you want to remove",
                 name: this.name,
                 hint: "delete network warning",
-            }, () => this.perform((done, fail) => this.api.deleteNetwork(this.name, this.node, done, fail)));
+            }, () => this.perform((done, fail) => removeClusterNetwork(this, this.name, this.node, done, fail)));
             return;
         }
         this.perform((done, fail) => this.api.networkAction(this.name, this.node, action, done, fail));

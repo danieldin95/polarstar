@@ -385,7 +385,7 @@ func TestClusterEnvironmentThreeNetworks(t *testing.T) {
 	for _, name := range []string{"multi", "copy"} {
 		record := waitClusterEnvironment(t, store, name, func(r schema.ClusterEnvironmentRecord) bool { return r.State != "creating" })
 		if record.State != "ready" || len(record.Networks) != 3 || len(record.Members[0].IPs) != 3 || record.Members[1].Image != "rocky" ||
-			len(record.Members[1].IPs) != 2 || record.Members[1].IPs[1] != "10.79.0.3" || len(record.Networks[1].Segments) != 1 {
+			len(record.Members[1].IPs) != 2 || record.Members[1].IPs[1] != "10.77.2.3" || len(record.Networks[1].Segments) != 1 {
 			t.Fatalf("unexpected multi-network state: %+v", record)
 		}
 		expiry, err := time.Parse(time.RFC3339, record.ExpiresAt)
@@ -530,6 +530,44 @@ func TestClusterEnvironmentVXLANLifecycle(t *testing.T) {
 	}
 	if lastMemberDelete > firstSegmentDelete {
 		t.Fatalf("members must be deleted before segments: %v", events)
+	}
+}
+
+func TestClusterEnvironmentMemberLabels(t *testing.T) {
+	store, a, b, _, _, _, password := vxlanManagerFixture(t)
+	router := federationRouter()
+	create := func(target, body string) {
+		t.Helper()
+		w := serveAPI(router, basicRequest(http.MethodPost,
+			"http://lightstar/api/v1/cluster/environments"+target, "admin", password, body))
+		if w.Code != 202 {
+			t.Fatalf("create: %d %s", w.Code, w.Body.String())
+		}
+	}
+	create("", `{"name":"demo","node":"node-a","template":"ubuntu","project":{"url":"https://example.org/demo"},
+		"members":[{"name":"control","labels":{"master":"true","nodes":"9"}},
+			{"name":"cpu","node":"node-b","template":"ubuntu-b","labels":{"worker":"true"}},
+			{"name":"gpu","labels":{"worker":"true","gpu":"yes"}}],
+		"networks":[{"name":"lab","prefix":"10.77.0.0/24","mtu":1450}]}`)
+	for _, name := range []string{"demo", "copy"} {
+		if name == "copy" {
+			create("/demo/clone", `{"name":"copy"}`)
+		}
+		record := waitClusterEnvironment(t, store, name, func(r schema.ClusterEnvironmentRecord) bool { return r.State == "ready" })
+		for i, node := range []*vxlanTestNode{a, b, a} {
+			member := record.Members[i]
+			env, ok := node.environment(name + "-" + member.Name)
+			role := []string{"master", "worker", "worker"}[i]
+			if !ok || member.Labels["nodes"] != "3" || env.Labels["nodes"] != "3" ||
+				env.Labels[role] != "true" || (env.Labels["gpu"] == "yes") != (i == 2) {
+				t.Fatalf("member %s: %+v, node labels %+v", member.Name, member.Labels, env.Labels)
+			}
+		}
+	}
+	for _, labels := range []map[string]string{{"lightstar.io/environment": "fake"}, {"bad key": "x"}, {"a": "x\nworker=true"}} {
+		if _, err := environmentLabels(labels, 3); err == nil {
+			t.Fatalf("accepted invalid labels: %v", labels)
+		}
 	}
 }
 

@@ -75,10 +75,17 @@ func TestClusterCatalogCopy(t *testing.T) {
 		templates: []schema.Template{{
 			Name: "tpl-a", Version: "v1", Image: "img-a", Arch: "aarch64", OsFamily: "linux",
 			DefaultUser: "root", DefaultCpu: 2, DefaultMem: 2048,
+			Interfaces: []schema.Interface{
+				{Source: "virbr0", Model: "virtio"},
+				{Network: "data", Source: "old-bridge", Model: "e1000"},
+			},
 		}},
 	}
 	var target fakeNode
 	srcServer, srcCaptured := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET /api/v1/node/networks": jsonReply(schema.ListNetwork{Items: []schema.Network{
+			{Name: "private", Bridge: "virbr0"},
+		}}),
 		"GET /api/v1/secret": func(w http.ResponseWriter, r *http.Request) {
 			writeTestJSON(t, w, schema.ListSecret{Items: source.secrets, Total: len(source.secrets)})
 		},
@@ -102,6 +109,10 @@ func TestClusterCatalogCopy(t *testing.T) {
 		},
 	})
 	tgtServer, tgtCaptured := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET /api/v1/node/networks": jsonReply(schema.ListNetwork{Items: []schema.Network{
+			{Name: "data", Bridge: "virbr0"},
+			{Name: "private", Bridge: "virbr1"},
+		}}),
 		"GET /api/v1/secret": func(w http.ResponseWriter, r *http.Request) {
 			target.mu.Lock()
 			defer target.mu.Unlock()
@@ -218,6 +229,11 @@ func TestClusterCatalogCopy(t *testing.T) {
 		!strings.Contains(captured.Body, `"name":"tpl-a"`) ||
 		!strings.Contains(captured.Body, `"image":"img-a"`) {
 		t.Fatalf("target template create = %+v", tgt["POST /api/v1/template"])
+	}
+	nics := target.templates[0].Interfaces
+	if len(nics) != 2 || nics[0].Network != "private" || nics[0].Source != "virbr1" || nics[0].Model != "virtio" ||
+		nics[1].Network != "data" || nics[1].Source != "virbr0" || nics[1].Model != "e1000" {
+		t.Fatalf("incorrect target network bindings: %+v", nics)
 	}
 
 	// A second run is a no-op: the target now knows all three names.

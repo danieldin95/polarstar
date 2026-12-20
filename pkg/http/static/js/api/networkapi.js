@@ -1,3 +1,4 @@
+import {removeNetwork} from "../widget/network/removal.js";
 import {Api} from "./api.js"
 import {Alert} from "../lib/alert.js";
 
@@ -112,16 +113,17 @@ export class NetworkApi extends Api {
         });
     }
 
-    removeAction(uuid) {
-        this.putAction(uuid, "remove");
-    }
-
-    remove(uuid) {
-        let url = this.url(uuid);
-        $.DELETE(url, (resp, status) => {
+    remove(uuid, confirm, {next = () => {}, action = false} = {}) {
+        const url = this.url(uuid) + (action ? "/remove" : "");
+        const method = action ? "PUT" : "DELETE";
+        removeNetwork(confirm, "", (force, done, fail) => {
+            $[method](url + (force ? "?force=true" : ""), done).fail(fail);
+        }, () => {
             Alert.success(this.tasks, `remove '${uuid}' success`);
-        }).fail((e) => {
-            Alert.danger(this.tasks, `DELETE ${url}: ${e.responseText}`);
+            next();
+        }, (err) => {
+            Alert.danger(this.tasks, err.responseJSON?.error?.message || err.responseText);
+            next();
         });
     }
 }

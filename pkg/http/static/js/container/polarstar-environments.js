@@ -9,7 +9,33 @@ import {formatShortTime} from "../lib/time.js";
 import {Utils} from "../lib/utils.js";
 import {ansiToHtml} from "../lib/ansilog.js";
 import {diagnosticsDialog, LOG_REFRESH_MS} from "../widget/instance/diagnostics.js";
+import {EnvironmentBundlesWid} from "../widget/automation/environmentbundles.js";
 import {SavedSSHKeysWid} from "../widget/automation/savedsshkeys.js";
+
+function formatInstanceLabels(labels, editable = false) {
+    return Object.entries(labels || {})
+        .filter(([key]) => !editable || (key !== "nodes" && !key.startsWith("lightstar.io/")))
+        .map(([key, value]) => key + "=" + String(value).replace(/[\\,，]/g, "\\$&"))
+        .join(", ");
+}
+
+// Split on unescaped commas or newlines. Keep '=' inside values intact.
+function readInstanceLabels(text) {
+    const entries = new Map();
+    for (const line of text.match(/(?:\\[\\,，]|[^,，\n])+/g) || []) {
+        if (!line.trim()) continue;
+        const split = line.indexOf("=");
+        const key = line.slice(0, split).trim();
+        const value = line.slice(split + 1).trim().replace(/\\([\\,，])/g, "$1");
+        if (split < 1 || !/^[a-z0-9][a-z0-9._/-]{0,62}$/.test(key) ||
+            key === "nodes" || key.startsWith("lightstar.io/") || entries.has(key) ||
+            entries.size >= 32 || /[\r\0]/.test(value) || new TextEncoder().encode(value).length > 255) {
+            return null;
+        }
+        entries.set(key, value);
+    }
+    return Object.fromEntries(entries);
+}
 
 // Environment states are manager task phases; map them onto the shared status
 // classes so the list and the detail badge scan like the guest/network tables.
@@ -88,6 +114,8 @@ function environmentMember(member, canReadGuest) {
     const state = member.state ? String(member.state).toLowerCase() : "";
     return {
         name: member.name ? String(member.name) : "",
+        labels: member.labels || {},
+        labelsText: formatInstanceLabels(member.labels),
         ip: member.ips?.length ? member.ips.join(", ") : member.ip || "",
         node,
         template: member.template ? String(member.template) : "",
@@ -116,9 +144,7 @@ function environmentMember(member, canReadGuest) {
 function normalizeEnvironment(item) {
     item = item || {};
     const managed = item.managed === true;
-    const canReadGuest = Permission.canReadCluster() ||
-        (managed && item.owner && Permission.canWriteEnvironments(item.owner) &&
-            ["ready", "degraded"].includes(item.state));
+    const canReadGuest = Permission.canReadGuests();
     const members = (Array.isArray(item.members) ? item.members : [])
         .map((member) => environmentMember(member, canReadGuest));
     const first = members[0] || {};
@@ -169,10 +195,18 @@ function normalizeEnvironment(item) {
     const remaining = expiry - Date.now();
     const createdAt = item.createdAt ? String(item.createdAt) : "";
     const state = (item.state ? String(item.state) : (first.state || "")).toLowerCase();
+    // Aggregated node environments have a single guest on the record.
+    // Never substitute a primary guest for a missing managed member list.
+    const bundleMembers = (managed ? members : [environmentMember(item, canReadGuest)])
+        .filter((member) => member.instance && member.node && member.state !== "deleted");
+    const ownerSession = Permission.isManagerGuestSession() && owner === $("hyper").attr("user");
+    const canCapture = bundleMembers.length > 0 && (Permission.canWriteGuests() || ownerSession);
+    const canReadBundles = bundleMembers.length > 0 && (canCapture || Permission.has("cluster:r"));
     const taskID = item.taskId ? String(item.taskId) : "";
     const error = item.error ? String(item.error) : (first.error || "");
     return {
-        members,
+        members, bundleMembers, canCapture, canReadBundles,
+        labels: item.labels || {},
         networks,
         network: networks[0] || null,
         detailHref,
@@ -228,6 +262,13 @@ function normalizeEnvironment(item) {
     };
 }
 
+const BUNDLES_MODAL = `<div id="env-bundles-modal" class="modal detail-modal" tabindex="-1" role="dialog"
+    aria-labelledby="env-bundles-title" aria-hidden="true"></div>`;
+
+const BUNDLES_LABEL = `{{if canCapture}}
+    <i class="bi bi-camera" aria-hidden="true"></i>{{'capture evidence' | i}}
+    {{else}}<i class="bi bi-archive" aria-hidden="true"></i>{{'evidence bundles' | i}}{{/if}}`;
+
 const ENVIRONMENT_MEMBERS_TEMPLATE = `
         <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'environment instances' | i}}</h3>
         {{if networks.length}}
@@ -248,17 +289,17 @@ const ENVIRONMENT_MEMBERS_TEMPLATE = `
                     <th>{{'state' | i}}</th>
                     <th>{{'networks' | i}}</th>
                     <th>{{'instance' | i}}</th>
-                    <th>{{'error' | i}}</th>
                 </tr>
                 </thead>
                 <tbody>
                 {{if members.length === 0}}
-                <tr><td colspan="8" class="text-center text-muted">{{'no environment instances' | i}}</td></tr>
+                <tr><td colspan="7" class="text-center text-muted">{{'no environment instances' | i}}</td></tr>
                 {{/if}}
                 {{each members member}}
                 <tr>
                     <td>{{member.name !== '' ? member.name : '—'}}
                         {{if member.ip}}<div class="small text-muted">{{member.ip}}</div>{{/if}}
+                        {{if member.labelsText}}<div class="small text-break" data-member-labels>{{member.labelsText}}</div>{{/if}}
                     </td>
                     <td class="cell-node-name text-nowrap">
                         <span class="node-name">{{member.node}}</span>
@@ -268,7 +309,10 @@ const ENVIRONMENT_MEMBERS_TEMPLATE = `
                     <td>
                         {{if member.state}}
                         <span class="{{member.stateClass}}" data-state="{{member.state}}">{{member.stateLabel}}</span>
-                        {{else}}—{{/if}}
+                        {{else if !member.error}}—{{/if}}
+                        {{if member.error}}
+                        <div class="text-danger small text-break mt-1" data-member-error>{{member.error}}</div>
+                        {{/if}}
                     </td>
                     <td class="text-nowrap">{{member.networksText || '—'}}</td>
                     <td>
@@ -284,7 +328,6 @@ const ENVIRONMENT_MEMBERS_TEMPLATE = `
                         </button>
                         {{/if}}
                     </td>
-                    <td class="text-danger small">{{member.error}}</td>
                 </tr>
                 {{/each}}
                 </tbody>
@@ -301,6 +344,16 @@ class EnvironmentPage extends PolarStarPage {
     destroy() {
         super.destroy();
         hideModal(this.formModal("#envLogModal"));
+        hideModal(this.formModal("#env-bundles-modal"));
+    }
+
+    openBundles(item, trigger) {
+        if (!this.alive || !item?.canReadBundles) return;
+        const dialog = new EnvironmentBundlesWid({
+            id: this.id("#env-bundles-modal"), name: item.name,
+            members: item.bundleMembers, writable: item.canCapture,
+        });
+        dialog.show(trigger);
     }
 
     bindMemberLogs(root, name) {
@@ -636,6 +689,7 @@ export class Environments extends EnvironmentPage {
         const clone = this.writer ? this.cloneModalHTML() : "";
         return `
         <div id="environment-detail-host"></div>
+        ${BUNDLES_MODAL}
         ${clone}
         ${create}`;
     }
@@ -643,8 +697,8 @@ export class Environments extends EnvironmentPage {
     loading() {
         super.loading();
         $(this.id("#table-body"))
-            .off("click.polarstar", ".js-environment-detail")
-            .on("click.polarstar", ".js-environment-detail", (e) => {
+            .off("click.polarstar", ".js-environment-detail, [data-environment-bundles]")
+            .on("click.polarstar", ".js-environment-detail, [data-environment-bundles]", (e) => {
                 const trigger = $(e.currentTarget);
                 // Managed environments use the same dedicated detail page as
                 // guests and datastores; only node-local rows (no manager
@@ -655,7 +709,9 @@ export class Environments extends EnvironmentPage {
                 const row = trigger.closest("tr");
                 const item = this.items.find((item) =>
                     item.node === row.attr("data-node") && item.name === row.attr("data-name"));
-                if (item) {
+                if (trigger.is("[data-environment-bundles]")) {
+                    this.openBundles(item, e.currentTarget);
+                } else if (item) {
                     this.openDetail(item, trigger);
                 }
             });
@@ -745,6 +801,7 @@ export class Environments extends EnvironmentPage {
     }
 
     normalize(resp) {
+        this.suggestedSubnets = resp?.suggestedSubnets;
         const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
         return items.map(normalizeEnvironment);
     }
@@ -774,6 +831,12 @@ export class Environments extends EnvironmentPage {
                     <a class="js-environment-detail" href="{{v.detailHref}}">{{v.name}}</a>
                     {{else}}
                     <button type="button" class="btn btn-link btn-sm p-0 js-environment-detail">{{v.name}}</button>
+                    {{/if}}
+                    {{if v.canCapture}}
+                    <button type="button" class="btn btn-link btn-sm d-block p-0" data-environment-bundles
+                            aria-haspopup="dialog" aria-label="{{'capture evidence' | i}} · {{v.name}}">
+                        <i class="bi bi-camera" aria-hidden="true"></i>{{'capture evidence' | i}}
+                    </button>
                     {{/if}}
                     {{/if}}
                 </td>
@@ -873,7 +936,10 @@ export class Environments extends EnvironmentPage {
                     this.refreshDetail(modal, state);
                     return;
                 }
-                if (action === "clone") {
+                if (action === "bundles") {
+                    modal.one("hidden.bs.modal", () => this.openBundles(state.item, state.trigger[0]));
+                    hideModal(modal);
+                } else if (action === "clone") {
                     modal.one("hidden.bs.modal", () => {
                         if (this.alive) {
                             this.openClone(state.item);
@@ -1039,6 +1105,11 @@ export class Environments extends EnvironmentPage {
                         {{/if}}
                     </div>
                     <div class="modal-footer">
+                        {{if canReadBundles}}
+                        <button type="button" class="btn btn-outline-info btn-sm mr-auto" data-detail-action="bundles">
+                            ${BUNDLES_LABEL}
+                        </button>
+                        {{/if}}
                         {{if canClone}}
                         <button type="button" class="btn btn-outline-info btn-sm{{if !canDelete}} mr-auto{{/if}}"
                                 data-detail-action="clone">
@@ -1156,6 +1227,15 @@ export class Environments extends EnvironmentPage {
                                                 <option value="full">{{'full clone' | i}}</option>
                                             </select>
                                         </div>
+                                    </div>
+                                    <div class="form-group mb-0 mt-2">
+                                        <label for="create-env-first-labels" class="col-form-label-sm">{{'first instance labels' | i}}</label>
+                                        <div class="input-group input-group-sm">
+                                            <textarea id="create-env-first-labels" name="firstMemberLabels" rows="1" spellcheck="false"
+                                                      class="form-control" placeholder="master=true, zone=east" aria-describedby="env-labels-hint"></textarea>
+                                            <div class="input-group-append"><span class="input-group-text" data-node-count></span></div>
+                                        </div>
+                                        <small id="env-labels-hint" class="form-text text-muted">{{'environment labels hint' | i}}</small>
                                     </div>
                                     <div class="form-group mb-0 mt-3">
                                         <div class="d-flex align-items-center justify-content-between mb-1">
@@ -1484,10 +1564,11 @@ export class Environments extends EnvironmentPage {
         const rows = modal.find("#create-env-networks");
         if (rows.children().length >= MAX_ENV_NETWORKS) return;
         const current = this.readCreateNetworks();
-        let index = 0;
+        let index = current.length;
         const labName = () => index ? "lab" + (index + 1) : "lab";
-        const prefix = () => "10." + (77 + index) + ".0.0/24";
-        while (current.some((n) => n.name === labName() || n.prefix === prefix())) index++;
+        while (current.some((n) => n.name === labName())) index++;
+        const suggestions = this.suggestedSubnets || ["10.77.0.0/24", "10.77.1.0/24", "10.77.2.0/24"];
+        const prefix = suggestions.find((cidr) => !current.some((n) => n.prefix === cidr));
         const row = $(`<div class="col-12 mb-2" data-env-network-row>
                 <div class="env-network-row">
                     <input type="text" class="form-control form-control-sm env-network-name"
@@ -1509,7 +1590,10 @@ export class Environments extends EnvironmentPage {
                 </div>
             </div>`);
         row.find("input[name=networkName]").val(network && network.name ? String(network.name) : labName());
-        row.find("input[name=networkPrefix]").val(network && network.prefix ? String(network.prefix) : prefix());
+        const field = row.find("input[name=networkPrefix]").val(network?.prefix || prefix || "");
+        if (!network?.prefix && this.suggestedSubnets && prefix) {
+            field.data("automatic", prefix).on("input", () => field.removeData("automatic"));
+        }
         row.find("input[name=networkMtu]").val(network && network.mtu ? String(network.mtu) : "1450");
         row.append($("<div>", {class: "small d-flex flex-wrap mt-1", "data-network-members": ""}));
         rows.append(row);
@@ -1541,7 +1625,7 @@ export class Environments extends EnvironmentPage {
         });
     }
 
-    readCreateNetworks() {
+    readCreateNetworks(submit = false) {
         const modal = this.formModal("#create-modal");
         const networks = [];
         modal.find("#create-env-networks [data-env-network-row]").each((i, el) => {
@@ -1554,6 +1638,9 @@ export class Environments extends EnvironmentPage {
                 return;
             }
             const network = {name: name, provider: "vxlan-mesh", prefix: prefix, mtu: mtu};
+            if (submit && row.find("input[name=networkPrefix]").data("automatic") === prefix) {
+                delete network.prefix;
+            }
             if (vni > 0) {
                 network.vni = vni;
             }
@@ -1590,10 +1677,17 @@ export class Environments extends EnvironmentPage {
                         <i class="bi bi-x-lg" aria-hidden="true"></i>
                     </button>
                 </div>
+                <div class="input-group input-group-sm mt-1">
+                    <div class="input-group-prepend"><span class="input-group-text">${I18N.i("labels")}</span></div>
+                    <textarea name="memberLabels" rows="1" spellcheck="false" class="form-control"
+                              aria-label="${I18N.i("labels")}" aria-describedby="env-labels-hint" placeholder="worker=true, zone=west"></textarea>
+                    <div class="input-group-append"><span class="input-group-text" data-node-count></span></div>
+                </div>
             </div>`);
         row.find("select[name=memberClone]").val(String(modal.find("select[name=clone]").val() || "linked"));
         if (member) {
             row.find("input[name=memberName]").val(String(member.name || ""));
+            row.find("[name=memberLabels]").val(formatInstanceLabels(member.labels, true));
             row.find("select[name=memberClone]").val(member.clone === "full" ? "full" : "linked");
             if (member.resources && typeof member.resources === "object") {
                 row.data("resources", {...member.resources});
@@ -1614,7 +1708,7 @@ export class Environments extends EnvironmentPage {
         if (wanted && (member || select.find("option").toArray().some((option) => option.value === wanted))) {
             this.ensureOption(select, wanted);
         }
-        this.updateNetworkMembers();
+        this.updateCreateHostnames();
         if (!member) {
             row.find("input[name=memberName]").trigger("focus");
         }
@@ -1624,6 +1718,7 @@ export class Environments extends EnvironmentPage {
         const modal = this.formModal("#create-modal");
         const name = modal.find("[name=name]").val().trim();
         modal.find("[name=firstMemberName]").attr("placeholder", name || I18N.i("environment name"));
+        modal.find("[data-node-count]").text("nodes=" + (1 + modal.find("[data-env-member-row]").length));
         this.updateNetworkMembers();
         const hosts = this.readCreateMembers(name).filter((member) => member.name)
             .map((member) => member.name === name ? name : `${name}-${member.name}`);
@@ -1654,6 +1749,10 @@ export class Environments extends EnvironmentPage {
             }
             members.push(member);
         });
+        modal.find("[name=firstMemberLabels], [name=memberLabels]").each((index, field) => {
+            const labels = readInstanceLabels(field.value);
+            if (labels === null || Object.keys(labels).length) members[index].labels = labels;
+        });
         const rows = modal.find("[data-env-network-row]");
         if (rows.length) {
             members.forEach((member, index) => {
@@ -1682,6 +1781,9 @@ export class Environments extends EnvironmentPage {
         }
         const seen = new Set();
         for (const member of members) {
+            if (member.labels === null) {
+                return (member.name || I18N.i("instance name")) + " · " + I18N.i("invalid instance labels");
+            }
             if (member.name === "") {
                 return I18N.i("instance name required");
             }
@@ -1792,6 +1894,7 @@ export class Environments extends EnvironmentPage {
         modal.find("[name=name]").val(`${source.name}-copy`);
         const first = (source.members || [])[0];
         modal.find("[name=firstMemberName]").val(first && first.name !== source.name ? first.name : "");
+        modal.find("[name=firstMemberLabels]").val(formatInstanceLabels(first?.labels || source.labels, true));
         modal.find("[name=clone]").val(source.clone === "full" ? "full" : "linked");
         modal.find("[name=projectUrl]").val(source.projectURL || "");
         modal.find("[name=projectPath]").val(source.projectPath || "");
@@ -2241,6 +2344,8 @@ export class Environments extends EnvironmentPage {
         }
         if (members.length > 1 || members[0].name !== name) {
             body.members = members;
+        } else if (members[0].labels) {
+            body.labels = members[0].labels;
         }
         if (node !== "") {
             body.node = node;
@@ -2251,7 +2356,7 @@ export class Environments extends EnvironmentPage {
         if (this.cloneResources) {
             body.resources = {...this.cloneResources};
         }
-        const networks = this.readCreateNetworks();
+        const networks = this.readCreateNetworks(true);
         if (networks.length > 0) {
             body.networks = networks;
         }
@@ -2367,6 +2472,7 @@ export class EnvironmentDetail extends EnvironmentPage {
             </div>
             <div id="env-body" class="card-body"></div>
         </div>
+        ${BUNDLES_MODAL}
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         ${this.writer ? this.cloneModalHTML() : ""}
         </div>`, {name: this.name, node: ""});
@@ -2416,6 +2522,8 @@ export class EnvironmentDetail extends EnvironmentPage {
         $(this.id("#env-state")).attr("class", `res-state ${view.stateClass}`)
             .attr("data-state", view.state).text(view.stateLabel);
         $(this.id("#env-body")).html(this.compile(this.detailTemplate, view));
+        $(this.id("[data-environment-bundles]")).on("click", (event) =>
+            this.openBundles(view, event.currentTarget));
         this.bindMemberLogs($(this.id("#env-body")), name);
         this.bindActions();
         this.loadTask(view.taskID, $(this.id("#env-task-state")));
@@ -2423,12 +2531,22 @@ export class EnvironmentDetail extends EnvironmentPage {
 
     get detailTemplate() {
         return `
-        <div class="row card-body-hdl">
-            ${this.view?.writable ? `<div id="env-actions" class="col-auto mr-auto">
-                {{if managed}}
+        {{if writable || canReadBundles}}
+        <div class="card-body-hdl" {{if writable}}id="env-actions"{{/if}}>
+            <span class="text-nowrap">
+                {{if managed && writable}}
                 <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-controls="env-renew" aria-expanded="false">
                     <i class="bi bi-calendar-plus" aria-hidden="true"></i>{{'renew environment' | i}}
                 </button>
+                {{/if}}
+                {{if canReadBundles}}
+                <button type="button" class="btn btn-outline-info btn-sm" data-environment-bundles aria-haspopup="dialog">
+                    ${BUNDLES_LABEL}
+                </button>
+                {{/if}}
+            </span>
+            {{if writable}}
+                {{if managed}}
                 {{if state === 'failed'}}
                 <button data-action="retry" type="button" class="btn btn-outline-warning btn-sm">
                     <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
@@ -2441,8 +2559,9 @@ export class EnvironmentDetail extends EnvironmentPage {
                 <button data-action="delete" type="button" class="btn btn-outline-danger btn-sm">
                     <i class="bi bi-trash" aria-hidden="true"></i>{{'delete' | i}}
                 </button>
-            </div>` : ""}
+            {{/if}}
         </div>
+        {{/if}}
         {{if expiryWarning}}<div class="alert alert-warning" role="alert">{{expiryWarning}} · {{expiresAt}}. {{'environment ttl hint' | i}}</div>{{/if}}
         {{if managed && writable}}
         <form id="env-renew" class="d-none mb-3">

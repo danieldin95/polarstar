@@ -34,7 +34,9 @@ lightstar/
 │   ├── dashboard.zh-CN.md             # Dashboard 中文指南（LightStar 节点 + PolarStar 管理面）
 │   ├── ai-native-test-delivery.md     # AI 原生测试与交付平台架构设计
 │   ├── automation-multi-node.md       # 多节点自动化与拓扑环境（Phase C 已实现）
+│   ├── project-enviroment.md          # PolarStar 项目环境指南（Kubernetes、OVN 与 PostgreSQL）
 │   ├── vxlan-mesh.md                  # VXLAN Mesh 与水平分割实现说明
+│   ├── openlan.md                     # PolarStar 部署 OpenLAN
 │   ├── multi-node-management.md       # 多节点统一管理设计（PolarStar 中心化管理面，设计稿）
 │   ├── multi-node-mvp.md              # 多节点管理 MVP（PolarStar 最小进程，已实现）
 │   ├── capability-gaps.md             # 能力补齐建议与下一步优先级
@@ -72,10 +74,12 @@ AI 控制循环，读[AI 原生测试与交付架构](ai-native-test-delivery.md
 | 直连 LightStar 节点自动化 skill | [docs/automation/SKILL.md](automation/SKILL.md) | 无英文版本（仅有中文） |
 | PolarStar ENV 自动化 skill | [docs/automation/polarstar-env/SKILL.md](automation/polarstar-env/SKILL.md) | 无英文版本（仅有中文） |
 | VXLAN Mesh 实现说明 | [docs/vxlan-mesh.md](vxlan-mesh.md) | 无英文版本（仅有中文） |
+| PolarStar 部署 OpenLAN | [docs/openlan.md](openlan.md) | 无英文版本（仅有中文） |
 | AI 原生测试与交付架构 | [docs/ai-native-test-delivery.md](ai-native-test-delivery.md) | 无英文版本（仅有中文） |
 | 多节点统一管理设计（PolarStar 中心化管理面，设计稿） | [docs/multi-node-management.md](multi-node-management.md) | 无英文版本（仅有中文） |
 | 多节点管理 MVP（PolarStar，最小可用版本） | [docs/multi-node-mvp.md](multi-node-mvp.md) | 无英文版本（仅有中文） |
 | 多节点自动化与拓扑环境（Phase C 已实现） | [docs/automation-multi-node.md](automation-multi-node.md) | 无英文版本（仅有中文） |
+| PolarStar 项目环境指南（Kubernetes、OVN 与 PostgreSQL） | [docs/project-enviroment.md](project-enviroment.md) | 无英文版本（仅有中文） |
 | Python SDK | [python/README.md](../python/README.md) | 无英文版本（仅有中文） |
 | 能力补齐建议（LightStar / PolarStar） | [docs/capability-gaps.md](capability-gaps.md) | 无英文版本（仅有中文） |
 | 产品路线图 | [docs/product-roadmap.md](product-roadmap.md) | 无英文版本（仅有中文） |
@@ -90,8 +94,8 @@ AI 控制循环，读[AI 原生测试与交付架构](ai-native-test-delivery.md
 | hoster 包说明 | [pkg/hoster/README.zh-CN.md](../pkg/hoster/README.zh-CN.md) | [pkg/hoster/README.md](../pkg/hoster/README.md) |
 
 `docs/architecture.md`、`docs/cli.md`、`docs/ai-native-test-delivery.md`、
-`docs/automation-multi-node.md`、`docs/vxlan-mesh.md`、`docs/capability-gaps.md`、
-`docs/multi-node-management.md`、`docs/multi-node-mvp.md` 和
+`docs/automation-multi-node.md`、`docs/project-enviroment.md`、`docs/vxlan-mesh.md`、`docs/capability-gaps.md`、
+`docs/openlan.md`、`docs/multi-node-management.md`、`docs/multi-node-mvp.md` 和
 `docs/product-roadmap.md` 目前只有简体中文版本，没有对应的英文文件。各篇文档顶部提供可跳转的章节目录。
 
 ## 未翻译的第三方上游文档

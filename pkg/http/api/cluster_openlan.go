@@ -1,0 +1,264 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/danieldin95/lightstar/pkg/openlan"
+	"github.com/danieldin95/lightstar/pkg/schema"
+	"github.com/danieldin95/lightstar/pkg/service"
+)
+
+// Serialize reads and applies because a switch update spans several API calls.
+var openLANLock sync.Mutex
+
+type openLANRequest struct {
+	Nodes         []string `json:"nodes"`
+	SNAT          string   `json:"snat"`
+	OpenVPNSubnet *string  `json:"openvpnSubnet"`
+	Listen        string   `json:"listen,omitempty"`
+	Revision      string   `json:"revision,omitempty"`
+}
+
+func (Cluster) OpenLAN(w http.ResponseWriter, r *http.Request) {
+	prepareClusterRequest(w, r)
+	if !userTokenAdmin(w, r) {
+		return
+	}
+	if !openLANLock.TryLock() {
+		ErrorJson(w, 409, "openlan_busy", "OpenLAN configuration in progress")
+		return
+	}
+	defer openLANLock.Unlock()
+	client, err := newOpenLANClient()
+	if err != nil {
+		ErrorJson(w, 503, "openlan_unavailable", err.Error())
+		return
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(r.Context(), clusterWriteTimeout)
+	defer cancel()
+	var state openlan.State
+	if r.Method == "GET" {
+		state, err = client.Read(ctx)
+	} else {
+		var body openLANRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || body.Nodes == nil || len(body.Nodes) > 64 || body.OpenVPNSubnet == nil {
+			ErrorJson(w, 400, "invalid_body", "expected nodes (up to 64) and openvpnSubnet")
+			return
+		}
+		nodes := make([]schema.ClusterNode, 0, len(body.Nodes))
+		for _, name := range body.Nodes {
+			if strings.TrimSpace(name) == "" || name == schema.LocalNodeName {
+				ErrorJson(w, 400, "invalid_node", "expected a registered LightStar node")
+				return
+			}
+			node, ok := clusterTargetNode(w, r, name)
+			if !ok {
+				return
+			}
+			nodes = append(nodes, node)
+		}
+		plan, planErr := planOpenLAN(ctx, client, nodes, body.SNAT, *body.OpenVPNSubnet)
+		if planErr == nil && plan.OpenVPN != nil {
+			planErr = client.SetListener(ctx, &plan, body.Listen)
+		}
+		if planErr != nil {
+			ErrorJson(w, 422, "invalid_openlan_plan", planErr.Error())
+			return
+		}
+		if r.Method == http.MethodPost {
+			preview, previewErr := client.Preview(ctx, plan)
+			if previewErr != nil {
+				ErrorJson(w, 502, "openlan_error", previewErr.Error())
+				return
+			}
+			ResponseJson(w, preview)
+			return
+		}
+		state, err = client.ApplyRevision(ctx, plan, body.Revision)
+		if errors.Is(err, openlan.ErrPlanChanged) {
+			ErrorJson(w, 409, "openlan_changed", err.Error())
+			return
+		}
+	}
+	if errors.Is(err, openlan.ErrNetworkMissing) {
+		ErrorJson(w, 502, "openlan_network_missing", err.Error())
+		return
+	}
+	if err != nil {
+		ErrorJson(w, 502, "openlan_error", err.Error())
+		return
+	}
+	ResponseJson(w, struct {
+		openlan.State
+		HostPolicy *openlan.HostPolicy `json:"hostPolicy,omitempty"`
+		Network    string              `json:"network"`
+	}{state, client.HostPolicy(), "polar"})
+}
+
+func newOpenLANClient() (*openlan.Client, error) {
+	settings, err := service.SERVICE.Cluster.OpenLANConnection()
+	if err != nil {
+		return nil, errors.New("cannot read OpenLAN connection settings")
+	}
+	return openLANClient(settings)
+}
+
+func (Cluster) OpenLANLease(w http.ResponseWriter, r *http.Request) {
+	withOpenLANUser(w, r, func(ctx context.Context, client *openlan.Client, owner string) {
+		var lease openlan.Lease
+		var err error
+		if r.Method == http.MethodPost {
+			var input struct {
+				LeaseTime string `json:"leaseTime"`
+				RenewDate string `json:"renewDate"`
+			}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.LeaseTime == "" || input.RenewDate == "" {
+				ErrorJson(w, 400, "invalid_body", "expected the current leaseTime and renewDate")
+				return
+			}
+			lease, err = client.RenewLease(ctx, owner, input.LeaseTime, input.RenewDate)
+		} else {
+			lease, err = client.CurrentLease(ctx, owner)
+		}
+		if errors.Is(err, openlan.ErrRenewDate) {
+			ErrorJson(w, 422, "openlan_invalid_renew_date", err.Error())
+			return
+		}
+		if errors.Is(err, openlan.ErrLeaseChanged) {
+			ErrorJson(w, 409, "openlan_lease_changed", err.Error())
+			return
+		}
+		if err != nil {
+			ErrorJson(w, 502, "openlan_lease_error", err.Error())
+			return
+		}
+		ResponseJson(w, lease)
+	})
+}
+
+func withOpenLANUser(w http.ResponseWriter, r *http.Request, action func(context.Context, *openlan.Client, string)) {
+	prepareClusterRequest(w, r)
+	if !userTokenAdmin(w, r) {
+		return
+	}
+	if !openLANLock.TryLock() {
+		ErrorJson(w, 409, "openlan_busy", "OpenLAN configuration in progress")
+		return
+	}
+	defer openLANLock.Unlock()
+	user, ok := GetUser(r)
+	if !ok {
+		ErrorJson(w, 401, "unauthorized", "authentication required")
+		return
+	}
+	client, err := newOpenLANClient()
+	if err != nil {
+		ErrorJson(w, 503, "openlan_unavailable", err.Error())
+		return
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(r.Context(), clusterWriteTimeout)
+	defer cancel()
+	action(ctx, client, user.Name)
+}
+
+func (Cluster) OpenLANProfile(w http.ResponseWriter, r *http.Request) {
+	withOpenLANUser(w, r, func(ctx context.Context, client *openlan.Client, owner string) {
+		if r.Header.Get("X-PolarStar-Profile") != "rotate" {
+			ErrorJson(w, 400, "confirmation_required", "confirm VPN credential rotation")
+			return
+		}
+		profile, err := client.IssueProfile(ctx, owner, os.Getenv("POLARSTAR_OPENLAN_PUBLIC"))
+		if err != nil {
+			ErrorJson(w, 502, "openlan_profile_error", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-openvpn-profile")
+		w.Header().Set("Content-Disposition", `attachment; filename="polar.ovpn"`)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(profile)
+	})
+}
+
+func openLANClient(settings service.OpenLANConnection) (*openlan.Client, error) {
+	if settings.URL == "" {
+		settings.URL = os.Getenv("POLARSTAR_OPENLAN_URL")
+	}
+	return openlan.NewWithCredentials(settings.URL, os.Getenv("POLARSTAR_OPENLAN_DIR"),
+		os.Getenv("POLARSTAR_OPENLAN_GATEWAY"), os.Getenv("POLARSTAR_OPENLAN_TRANSIT"), settings.Token, settings.CA)
+}
+
+func planOpenLAN(ctx context.Context, client *openlan.Client, nodes []schema.ClusterNode, snat, subnet string) (openlan.State, error) {
+	var names []string
+	var prefixes []netip.Prefix
+	for _, node := range nodes {
+		var network schema.Network
+		if ctx.Err() != nil || nodeGetJSON(node, "/api/v1/node/networks/private", &network) != nil {
+			return openlan.State{}, fmt.Errorf("cannot read private network on %s", node.Name)
+		}
+		ip, ipErr := netip.ParseAddr(network.Address)
+		bits, bitsErr := parseNetworkPrefix(network.Prefix, network.Netmask)
+		if network.Name != "private" || network.Mode != "nat" || network.State != "active" ||
+			(network.Prefix == "" && network.Netmask == "") || bitsErr != nil || ipErr != nil || !ip.Is4() {
+			return openlan.State{}, fmt.Errorf("%s needs an active IPv4 NAT network named private", node.Name)
+		}
+		names = append(names, node.Name)
+		prefixes = append(prefixes, netip.PrefixFrom(ip, bits).Masked())
+	}
+	return client.PlanNodes(names, prefixes, snat, subnet)
+}
+
+// RunHostOpenLAN is a local operator entry point for the standalone binary.
+// It reads the same registry, scoped token and pinned policy as the API.
+func RunHostOpenLAN(op string) (openlan.State, error) {
+	client, err := newOpenLANClient()
+	if err != nil {
+		return openlan.State{}, err
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), clusterWriteTimeout)
+	defer cancel()
+	if op == "status" {
+		return client.Read(ctx)
+	}
+	policy := client.HostPolicy()
+	if policy == nil || (op != "plan" && op != "apply") {
+		return openlan.State{}, fmt.Errorf("expected status, plan or apply with host policy")
+	}
+	names := make([]string, 0, len(policy.Nodes))
+	for name := range policy.Nodes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	nodes := make([]schema.ClusterNode, 0, len(names))
+	for _, name := range names {
+		node, ok := service.SERVICE.Cluster.Get(name)
+		if !ok || node.Disabled || node.Status.Maintenance || node.Status.Quarantined || node.Status.State == schema.NodeStateMaintenance || node.Status.State == schema.NodeStateQuarantined {
+			return openlan.State{}, fmt.Errorf("node %s missing or unavailable", name)
+		}
+		nodes = append(nodes, node)
+	}
+	plan, err := planOpenLAN(ctx, client, nodes, openlan.DefaultSNAT, policy.VPN.String())
+	if err == nil {
+		err = client.SetListener(ctx, &plan, "")
+	}
+	if err != nil || op == "plan" {
+		return plan, err
+	}
+	return client.Apply(ctx, plan)
+}

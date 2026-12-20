@@ -35,8 +35,8 @@ services:
     restart: unless-stopped
 
     # The listener is on the host network namespace so the dashboard answers on
-    # 10011 next to a node's 10010, and node URLs resolve exactly like they do
-    # from the host. No libvirt socket, no NET_ADMIN, no privileges.
+    # 10011 next to a node's 10010. To override Docker's default resolver for
+    # this service, set POLARSTAR_DNS and add docker-compose.polarstar-dns.yml.
     network_mode: host
 
     volumes:

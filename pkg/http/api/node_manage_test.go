@@ -58,6 +58,7 @@ func TestNodeManageScopeAllowed(t *testing.T) {
 		{"instance delete", "DELETE", "/api/v1/node/instances/uuid-1", "", instancesRW, instancesR},
 		{"networks list", "GET", "/api/v1/node/networks", "", networksR, factsOnly},
 		{"network action", "POST", "/api/v1/node/networks/net-a/action", `{"action":"bogus"}`, networksRW, networksR},
+		{"network DNS", "PUT", "/api/v1/node/networks/net-a/dns", `{}`, networksRW, networksR},
 		{"network delete", "DELETE", "/api/v1/node/networks/ls-missing-net-9f3a", "", networksRW, networksR},
 		{"datastores list", "GET", "/api/v1/node/datastores", "", datastoresR, factsOnly},
 	}

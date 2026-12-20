@@ -4,11 +4,11 @@
 
 **Build Faster. Deliver with Confidence.**
 
-PolarStar creates isolated development and test environments across KVM and libvirt hosts. Start with a VM image and a Git repository. Developers can sign in over SSH, while CI jobs and AI agents can check bootstrap results, collect logs and remove the environment through the API.
+PolarStar creates isolated development and test environments across KVM and libvirt hosts. Start with a VM image and a Git repository, or use the project examples to deploy Kubernetes, OVN and PostgreSQL test environments. Developers can connect over a VPN and sign in with SSH. CI jobs and AI agents can check bootstrap results, collect logs and remove the environment through the API.
 
 > For a **single host**, use **LightStar** directly. PolarStar manages multiple hosts, places instances, distributes images and connects VMs over private networks.
 
-[Quick start](#quick-start) · [Dashboard guide](docs/dashboard.md) · [Documentation index](docs/README.md)
+[Quick start](#quick-start) · [Deploy a cluster](#deploy-a-cluster) · [Access Network](#access-network) · [Dashboard guide](docs/dashboard.md) · [Documentation index](docs/README.md)
 
 ![PolarStar dashboard with sample data showing node health, Kubernetes instances on two hosts and storage usage](misc/images/polarstar-dashboard.en-US.png)
 
@@ -18,6 +18,7 @@ PolarStar creates isolated development and test environments across KVM and libv
 | --- | --- |
 | Development | Launch a VM from a template or image, inject SSH keys, clone the repository and run setup commands on first boot. |
 | Integration testing | Put a client, server and database in one environment. Choose a host, image and private networks for each instance, even across hosts. |
+| Remote development | Connect over OpenVPN and SSH to authorized instances by private IP without exposing each VM’s SSH port to the internet. |
 | CI and AI agents | Create environments with scoped tokens, follow tasks, check bootstrap logs and download diagnostic bundles. |
 | Infrastructure management | Manage VMs, snapshots, networks and storage in the Dashboard. Set a lifetime for each environment to reclaim expired resources automatically. |
 
@@ -45,6 +46,28 @@ Use HTTPS when certificates are configured. Change the administrator password im
 3. Add instances and up to three private VXLAN networks as needed. Each network initially connects all instances. Adjust membership per network. After creation, open **Bootstrap log** beside each instance to verify checkout and setup.
 
 New environments default to **365 days**. The list and detail pages warn you during the last seven days. Each renewal can extend the expiry up to 365 days from the renewal date. **Expired environments and their instances are deleted automatically.** Export any data you need to keep.
+
+## Deploy a cluster
+
+Use the [polar-env](https://github.com/danieldin95/polar-env) examples to create an isolated cluster for a networking test or a database failover drill. PolarStar places VMs and assigns private IPs. The repository scripts use instance labels to install and configure each node for its role.
+
+| Environment | What gets deployed | What to test | Post-create command |
+| --- | --- | --- | --- |
+| Kubernetes (K8s) | One control plane node and 1–15 workers | Cross-host Pod traffic, DNS resolution and Service access | `k8s/auto` |
+| Kubernetes + OVN | Open vSwitch on each VM and OVN in Kubernetes. Flannel still provides Pod networking. | OVN control plane readiness and chassis registration on each node | `ovn/auto` |
+| PostgreSQL 16 | One primary and two replicas with Patroni and etcd running directly on three VMs | Streaming replication, primary failover and client reconnection | `postgresql/auto` |
+
+In **Environments → Create environment**, set **Project URL** to `git@github.com:danieldin95/polar-env.git`. Set the instance labels and private VXLAN subnet using the [project environment guide (Chinese)](docs/project-enviroment.md). Enter the command once under **Post-create commands**. After the VMs start, check each bootstrap log and verify cluster health.
+
+Kubernetes has been tested across two hosts and OVN on two VMs on a single host. **The PostgreSQL deployment scripts have only passed offline tests.** Use them in an isolated test environment.
+
+## Access Network
+
+**Access Network** connects your workstation to a node’s `private` network over OpenVPN. The environment’s private VXLAN carries traffic between instances. To enable remote access, [deploy a standalone PolarStar manager](docker/README.md#polarstar-the-cluster-manager-container) and [configure OpenLAN (Chinese)](docs/openlan.md). The embedded manager in the quick start does not include this feature.
+
+1. As an administrator, open **Networks → Access Network → polar**. Configure OpenVPN, select the nodes to publish, then preview and apply the route changes. Each node needs an active IPv4 NAT network named `private` on a non-overlapping subnet.
+2. Download your personal `polar.ovpn` profile from the [OpenLAN page](docs/dashboard.md#openlan-page). In OpenLAN, bind a unique VPN IP to the account and allow SSH from that IP to the target instance.
+3. Import the profile into your OpenVPN client and connect. Use your SSH key to sign in at the instance’s IP on the `private` network. Keep the profile private because it contains your credentials.
 
 ## Documentation and tools
 

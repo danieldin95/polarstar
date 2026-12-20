@@ -130,7 +130,7 @@
 | LS-3a | Sandbox / 多 VM 拓扑 | 无 `/api/v1/sandbox`；PolarStar Phase B1 已支持 `members[]` 多成员，Phase C 已支持一个共享 VXLAN 网段、静态 IP 和跨节点成员；`links[]`/多网络仍未实现 | 面向 CI 的单次 `sandbox` 入口（隔离网络 + N 台 VM + 等待就绪，返回拓扑与 IP）和整体回收；补齐多网络/链路 | P0 |
 | LS-3b | v1 网络 API | 网络创建/查询只在 legacy `/api/network*`（admin）与节点联邦 `/api/v1/node/networks`（service token）；CI Token 无法建网 | 在 `/api/v1` 提供网络 CRUD 与 attach/detach，纳入 `instance:rw`/新 scope；支持“每测试自动建网/回收” | P0 |
 | LS-3c | 静态 IP / DHCP 保留 / DNS 名 | 只有 NAT DHCP 与网络级 DNS domain/forwarder；无地址保留与主机记录 API | 地址池/保留、静态 IP 分配、内置 DNS 名（或明确依赖 dnsmasq 配置）；多机测试可直接按名互访 | P1 |
-| LS-3d | 拓扑段与跨节点 | Phase C 已实现：PolarStar Create Network 的 VXLAN 网络（节点/子网/MTU/VNI/显式 remote）、`nolearning` VXLAN 设备 + permanent FDB、模板网络下拉、环境静态 IPAM、`/api/v1/node/topology/segments`、失败回收/`partial`；无 links/多段、段状态漂移对账、OpenLAN | 见 PS-4；补齐段状态对账、多网段/链路与 OpenLAN provider | P2 |
+| LS-3d | 拓扑段与跨节点 | Phase C 已实现：PolarStar Create Network 的 VXLAN 网络（节点/子网/MTU/VNI/显式 remote）、`nolearning` VXLAN 设备 + permanent FDB、模板网络下拉、环境静态 IPAM、`/api/v1/node/topology/segments`、失败回收/`partial`；缺少 links、段状态漂移对账和 OpenLAN 环境网络插件 | 见 PS-4；补齐段状态对账、多网段/链路与 OpenLAN provider | P2 |
 
 **验收**：一次调用得到 `1 client + 1 server + isolated network`，两台互通、按名可达、删除无残留；CI 无需接触宿主机网络命令。
 
@@ -212,7 +212,7 @@
 | --- | --- | --- | --- | --- |
 | PS-4a | Phase B 单节点多成员 | B1 已实现（2026-12-16）：`members[]` 创建/删除/克隆、失败清理；Phase C 的 VXLAN 网络/静态 IPAM 已落地；`links[]`/多 `networks[]` 未实现 | 补齐多网络/链路、拓扑在线校验（ping/SSH）和拓扑详情 | P1 |
 | PS-4b | Phase C 跨节点 | 已实现（2026-12-17）：PolarStar Create Network VXLAN、模板选择网络、环境模板解析与静态 IP 分配、显式 remote + `nolearning`、显式跨节点放置、`partial/unknown`、drain 排除、VNI/IPAM 分配/回收；未做 provider 配置切换、节点段状态轮询对账、集群事件 | 补齐段状态对账/漂移修复、放置打分与目录预检、集群事件 | P2 |
-| PS-4c | Phase D/Provider | 未开始；无 OpenLAN 代码 | OpenLAN provider 插件、镜像/密钥预热、集群事件/任务持久化增强、多 manager/HA | P2 |
+| PS-4c | Phase D/Provider | [OpenLAN VPN 接入](openlan.md)已实现，环境网络插件尚未实现 | OpenLAN provider 插件、镜像/密钥预热、集群事件/任务持久化增强、多 manager/HA | P2 |
 
 ### 3.5 目录与凭据分发（P1）
 

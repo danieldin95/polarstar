@@ -2,6 +2,7 @@ import {architectureOptions, architectureLabel} from "../lib/architecture.js";
 import {Container} from "./container.js";
 import {ClusterApi} from "../api/clusterapi.js";
 import {I18N} from "../lib/i18n.js";
+import {Utils} from "../lib/utils.js";
 import {Alert} from "../lib/alert.js";
 import {Permission} from "../lib/permission.js";
 import {hideModal} from "../lib/modal.js";
@@ -165,6 +166,7 @@ export class Catalog extends Container {
         this.addCreated = false;
         this.templateNetworks = [];
         this.templateNetworkSeq = 0;
+        this.templateImageSeq = 0;
         this.secretResultName = "";
         this.detailItem = null;
         this.render();
@@ -214,6 +216,8 @@ export class Catalog extends Container {
         $(this.id("#catalog-detail-host"))
             .off("click.polarstar", "#catalog-detail-close")
             .on("click.polarstar", "#catalog-detail-close", () => this.closeDetail())
+            .off("click.polarstar", "[data-detail-action=clone]")
+            .on("click.polarstar", "[data-detail-action=clone]", () => this.onDetailAction("clone"))
             .off("click.polarstar", "[data-detail-action=distribute]")
             .on("click.polarstar", "[data-detail-action=distribute]", (e) => {
                 e.preventDefault();
@@ -275,6 +279,12 @@ export class Catalog extends Container {
             // Row actions are delegated: the table body is replaced on every
             // load and tab switch.
             $(this.id("#catalog-body"))
+                .off("click.polarstar", "[data-action=clone]")
+                .on("click.polarstar", "[data-action=clone]", (e) => {
+                    const row = $(e.currentTarget).closest("tr");
+                    const item = this.detailItemFor(row.attr("data-node"), row.attr("data-name"));
+                    if (item) this.openAddTemplate(item);
+                })
                 .off("click.polarstar", "[data-action=distribute]")
                 .on("click.polarstar", "[data-action=distribute]", (e) => {
                     e.preventDefault();
@@ -299,6 +309,10 @@ export class Catalog extends Container {
                 this.openOwner(node, name, resource);
             });
             $(this.id("#catalog-remove-cancel")).off("click.polarstar").on("click.polarstar", () => this.closeRemove());
+            $(this.id("#catalog-remove-force")).off("change.polarstar").on("change.polarstar", () => {
+                $(this.id("#catalog-remove-submit")).prop("disabled", this.removeBusy ||
+                    !$(this.id("#catalog-remove-force")).prop("checked"));
+            });
             $(this.id("#catalog-remove-submit")).off("click.polarstar").on("click.polarstar", () => this.submitRemove());
             $(this.id("#catalog-remove-modal"))
                 .off("hidden.bs.modal.polarstar")
@@ -462,7 +476,7 @@ export class Catalog extends Container {
                 finish();
             });
         } else {
-            // env:rw only permits the owner's manager-side environment tasks.
+            // Resource tokens default to the manager task history.
             finish();
         }
         this.api.clusterTasks((resp) => {
@@ -1040,6 +1054,7 @@ export class Catalog extends Container {
             id: String(row.attr("data-id") || ""),
             state: String(row.attr("data-state") || ""),
             image: String(row.attr("data-image") || ""),
+            protected: row.is("[data-protected]"),
         };
     }
 
@@ -1213,21 +1228,20 @@ export class Catalog extends Container {
     }
 
     // ---- catalog batch removal -------------------------------------------
-    // Resource deletes first run without force; a 409 in_use/protected retries
-    // once after a single batch confirmation, exactly like a single row. Task
-    // deletes never force: the node API already refuses an active task.
+    // Never force an unmarked row in a mixed batch. References can change
+    // between loading the list and clicking Remove.
 
     openRemoveBatch(items) {
         const resource = this.resourceName();
         const kind = this.tab === "tasks" ? "task" : "resource";
-        const allowed = kind === "tasks" ? this.writer : this.manage;
+        const allowed = kind === "task" ? this.writer : this.manage;
         if (!allowed || items.length === 0 || (kind === "resource" && !resource)) {
             return;
         }
         this.removeTarget = {
-            batch: true, kind: kind, resource: resource, force: false,
+            batch: true, kind, resource,
             items: items.map((item) => ({
-                node: item.node, name: item.name, id: item.id, state: item.state,
+                node: item.node, name: item.name, id: item.id, state: item.state, protected: !!item.protected,
             })),
         };
         $(this.id("#catalog-remove-error")).addClass("d-none").text("");
@@ -1237,6 +1251,7 @@ export class Catalog extends Container {
         $(this.id("#catalog-remove-hint")).text(I18N.i(kind === "task" ? "task delete hint" : "catalog remove hint"));
         $(this.id("#catalog-remove-submit"))
             .removeClass("d-none").prop("disabled", false).text(I18N.i("remove"));
+        this.setForceRequired(kind === "resource" && items.some((item) => item.protected));
         this.showCatalogModal(this.id("#catalog-remove-modal"), () => this.openRemoveBatch(items));
     }
 
@@ -1247,9 +1262,7 @@ export class Catalog extends Container {
         this.removeBusy = true;
         $(this.id("#catalog-remove-submit")).prop("disabled", true);
         const conflicts = [];
-        let ok = 0;
-        let failed = 0;
-        let firstError = "";
+        let {ok = 0, failed = 0, firstError = ""} = target.previous || {};
         const next = (index) => {
             if (!this.alive) {
                 return;
@@ -1265,7 +1278,7 @@ export class Catalog extends Container {
             };
             const failedItem = (err, reason) => {
                 const code = this.removeErrorCode(err);
-                if (target.kind === "resource" && !target.force &&
+                if (target.kind === "resource" && !item.protected &&
                     Number(err && err.status) === 409 && (code === "in_use" || code === "protected")) {
                     conflicts.push(item);
                 } else {
@@ -1281,7 +1294,7 @@ export class Catalog extends Container {
                 return;
             }
             this.deleteCatalogResource({
-                node: item.node, name: item.name, resource: target.resource, force: target.force,
+                node: item.node, name: item.name, resource: target.resource, force: target.force && item.protected,
             }, failedItem, passed);
         };
         next(0);
@@ -1289,20 +1302,14 @@ export class Catalog extends Container {
 
     finishRemoveBatch(target, conflicts, ok, failed, firstError) {
         this.removeBusy = false;
-        if (conflicts.length > 0 && !target.force) {
-            // Ask once more for every resource the node refused; the operator
-            // sees the same force wording as the single-row path.
+        if (conflicts.length > 0) {
             this.removeTarget = {
-                batch: true, kind: target.kind, resource: target.resource, force: true,
-                items: conflicts,
+                batch: true, kind: target.kind, resource: target.resource,
+                items: conflicts.map((item) => ({...item, protected: true})),
+                previous: {ok, failed, firstError},
             };
-            $(this.id("#catalog-remove-error")).addClass("d-none").text("");
-            $(this.id("#catalog-remove-title")).text(I18N.i("force remove"));
-            $(this.id("#catalog-remove-prompt")).text(I18N.i("force remove prompt"));
             $(this.id("#catalog-remove-name")).text(this.batchName(conflicts));
-            $(this.id("#catalog-remove-hint")).text(I18N.i("force remove hint"));
-            $(this.id("#catalog-remove-submit"))
-                .prop("disabled", false).text(I18N.i("force remove"));
+            this.setForceRequired(true);
             return;
         }
         this.removeTarget = null;
@@ -1396,6 +1403,11 @@ export class Catalog extends Container {
                 <i class="bi bi-key" aria-hidden="true"></i>${escapeHtml(I18N.i("download public key"))}
             </a>`);
         }
+        if (this.tab === "templates") {
+            items.push(`<button type="button" class="dropdown-item" data-action="clone">
+                <i class="bi bi-copy" aria-hidden="true"></i>${escapeHtml(I18N.i("clone template"))}
+            </button>`);
+        }
         items.push(`<button type="button" class="dropdown-item" data-action="distribute">
             <i class="bi bi-arrow-left-right" aria-hidden="true"></i>${escapeHtml(I18N.i("distribute"))}
         </button>`);
@@ -1416,9 +1428,20 @@ export class Catalog extends Container {
     }
 
     // ---- catalog row removal ---------------------------------------------
-    // A normal delete is attempted first. A 409 with code in_use or protected
-    // means the node refused because another object still references the
-    // resource; the dialog then asks once more and retries with ?force=true.
+    // Every new confirmation, including a late server conflict, starts unchecked.
+    setForceRequired(required, reason = "") {
+        this.removeTarget.requiresForce = !!required;
+        this.removeTarget.force = false;
+        $(this.id("#catalog-remove-force")).prop("checked", false).prop("disabled", false);
+        $(this.id("#catalog-remove-force-group")).toggleClass("d-none", !required);
+        $(this.id("#catalog-remove-submit")).prop("disabled", !!required);
+        if (!required) return;
+        $(this.id("#catalog-remove-error")).addClass("d-none").text("");
+        $(this.id("#catalog-remove-title")).text(I18N.i("force remove"));
+        $(this.id("#catalog-remove-prompt")).text(I18N.i("force remove prompt"));
+        $(this.id("#catalog-remove-hint")).text([I18N.i("force remove hint"), reason].filter(Boolean).join(" "));
+        $(this.id("#catalog-remove-submit")).text(I18N.i("force remove"));
+    }
 
     removeErrorCode(err) {
         const body = err && err.responseJSON;
@@ -1438,6 +1461,7 @@ export class Catalog extends Container {
         $(this.id("#catalog-remove-hint")).text(I18N.i("catalog remove hint"));
         $(this.id("#catalog-remove-submit"))
             .removeClass("d-none").prop("disabled", false).text(I18N.i("remove"));
+        this.setForceRequired(this.detailItemFor(node, name)?.protected);
         this.showRemoveModal(node, name);
     }
 
@@ -1482,6 +1506,11 @@ export class Catalog extends Container {
         if (!target || this.removeBusy) {
             return;
         }
+        if (target.requiresForce && !$(this.id("#catalog-remove-force")).prop("checked")) {
+            return;
+        }
+        target.force = !!target.requiresForce;
+        $(this.id("#catalog-remove-force")).prop("disabled", true);
         if (target.batch) {
             this.submitRemoveBatch(target);
             return;
@@ -1493,18 +1522,11 @@ export class Catalog extends Container {
             const code = this.removeErrorCode(err);
             if (!target.force && Number(err && err.status) === 409 &&
                 (code === "in_use" || code === "protected")) {
-                // Second confirmation: the node explained why it refused, and
-                // the operator must confirm that the resource is removed anyway.
-                this.removeTarget = Object.assign({}, target, {force: true});
-                $(this.id("#catalog-remove-error")).addClass("d-none").text("");
-                $(this.id("#catalog-remove-title")).text(I18N.i("force remove"));
-                $(this.id("#catalog-remove-prompt")).text(I18N.i("force remove prompt"));
-                $(this.id("#catalog-remove-hint")).text(`${I18N.i("force remove hint")} ${reason}`);
-                $(this.id("#catalog-remove-submit"))
-                    .prop("disabled", false).text(I18N.i("force remove"));
+                this.setForceRequired(true, reason);
                 return;
             }
-            $(this.id("#catalog-remove-submit")).prop("disabled", false);
+            if (target.requiresForce) this.setForceRequired(true);
+            else $(this.id("#catalog-remove-submit")).prop("disabled", false);
             $(this.id("#catalog-remove-error")).removeClass("d-none").text(reason || I18N.i("failed"));
         }, () => {
             this.removeBusy = false;
@@ -1515,8 +1537,7 @@ export class Catalog extends Container {
         });
     }
 
-    // One DELETE through the manager's node proxy; force is only appended on
-    // the retry after the operator confirmed the second dialog.
+    // Force is scoped to the current confirmation and resource.
     deleteCatalogResource(target, fail, done) {
         const query = target.force ? "?force=true" : "";
         const suffix = `/nodes/${encodeURIComponent(target.node)}/proxy/api/v1/` +
@@ -1608,6 +1629,7 @@ export class Catalog extends Container {
                 ["file", item.file],
                 ["format", item.format],
                 ["size", this.bytes(item.size)],
+                ["protected", item.protected ? I18N.i("yes") : I18N.i("no")],
                 ["sha256", item.sha256],
                 ["arch", item.arch || "—"],
                 ["os family", item.osFamily],
@@ -1654,7 +1676,7 @@ export class Catalog extends Container {
         return list.map((item) => {
             const source = String((item && item.source) || "—");
             const model = String((item && item.model) || "virtio");
-            return `${source} (${model})`;
+            return `${item?.network ? item.network + " · " : ""}${source} (${model})`;
         }).join(", ");
     }
 
@@ -1737,6 +1759,11 @@ export class Catalog extends Container {
         }
         actions.push(`<button type="button" class="btn btn-outline-dark btn-sm" data-detail-action="owner">
             <i class="bi bi-person-badge" aria-hidden="true"></i>${escapeHtml(I18N.i("set owner"))}</button>`);
+        if (this.tab === "templates") {
+            actions.push(`<button type="button" class="btn btn-outline-dark btn-sm" data-detail-action="clone">
+                <i class="bi bi-copy" aria-hidden="true"></i>${escapeHtml(I18N.i("clone template"))}
+            </button>`);
+        }
         actions.push(`<button type="button" class="btn btn-outline-info btn-sm" data-detail-action="distribute">
             <i class="bi bi-arrow-left-right" aria-hidden="true"></i>${escapeHtml(I18N.i("distribute"))}</button>`);
         actions.push(`<button type="button" class="btn btn-outline-danger btn-sm" data-detail-action="delete">
@@ -1766,7 +1793,7 @@ export class Catalog extends Container {
     onDetailAction(action) {
         const item = this.detailItem;
         if (!this.manage || !item ||
-            (action !== "delete" && action !== "distribute" && action !== "owner")) {
+            !["delete", "distribute", "owner", "clone"].includes(action)) {
             return;
         }
         const node = String(item.node || "");
@@ -1774,6 +1801,10 @@ export class Catalog extends Container {
         const resource = this.tab === "templates" ? "template" :
             this.tab === "images" ? "image" : "secret";
         this.closeDetail();
+        if (action === "clone") {
+            this.openAddTemplate(item);
+            return;
+        }
         if (action === "owner") {
             this.openOwner(node, name, resource);
             return;
@@ -2086,6 +2117,10 @@ export class Catalog extends Container {
     // ---- add template ----------------------------------------------------
 
     bindAddTemplate() {
+        $(this.id("#catalog-add-template-image")).off("change.polarstar")
+            .on("change.polarstar", () => this.updateAddTemplateSubmit());
+        $(this.id("#catalog-add-template-networks")).off("change.polarstar", "select")
+            .on("change.polarstar", "select", () => this.updateAddTemplateSubmit());
         $(this.id("#catalog-add-template-node")).off("change.polarstar")
             .on("change.polarstar", () => {
                 this.loadTemplateImages();
@@ -2104,8 +2139,9 @@ export class Catalog extends Container {
                 const next = row.next().length ? row.next() : row.prev();
                 row.remove();
                 this.updateTemplateNetworkActions();
+                this.updateAddTemplateSubmit();
                 if (next.length) {
-                    next.find("input").focus();
+                    next.find("select").focus();
                 }
             });
     }
@@ -2131,27 +2167,32 @@ export class Catalog extends Container {
         return row.find("select");
     }
 
-    resetTemplateNetworks() {
+    resetTemplateNetworks(interfaces = []) {
         $(this.id("#catalog-add-template-networks")).empty();
-        this.addTemplateNetwork("");
+        for (const nic of interfaces?.length ? interfaces : [{}]) {
+            this.addTemplateNetwork("").data({model: nic.model || "virtio", originalSource: nic.source || "",
+                originalNetwork: nic.network || ""});
+        }
     }
 
-    // fillTemplateNetworkSelect fills one interface selector from the networks
-    // available to the selected node. Manager-owned VXLAN networks are listed
-    // by their bridge name so the node template can attach the guest directly.
-    fillTemplateNetworkSelect(select, wanted) {
+    // Retain the network name as well as the node-local bridge.
+    fillTemplateNetworkSelect(select, wanted, requireChoice = false, name = "") {
         const networks = Array.isArray(this.templateNetworks) ? this.templateNetworks : [];
-        const current = String(wanted || select.val() || "");
+        const matches = networks.filter((network) => name ? network.name === name : network.value === wanted);
         select.empty();
         if (networks.length === 0) {
             select.append(new Option(I18N.i("no available networks"), ""));
         } else {
             for (const network of networks) {
-                select.append(new Option(network.label, network.value));
+                const option = new Option(network.label, network.value);
+                option.dataset.network = network.name;
+                select.append(option);
             }
         }
-        if (current && networks.some((network) => network.value === current)) {
-            select.val(current);
+        if (matches.length === 1) {
+            select.prop("selectedIndex", networks.indexOf(matches[0]));
+        } else if (networks.length && requireChoice) {
+            select.prepend(new Option(I18N.i("choose virtual network"), "")).val("");
         } else if (networks.length > 0) {
             select.val(networks[0].value);
         }
@@ -2161,8 +2202,8 @@ export class Catalog extends Container {
         const node = String($(this.id("#catalog-add-template-node")).val() || "");
         const seq = ++this.templateNetworkSeq;
         this.templateNetworks = [];
+        this.refreshTemplateNetworks();
         if (!node) {
-            this.refreshTemplateNetworks();
             return;
         }
         this.api.networksForNode(node, (resp) => {
@@ -2174,15 +2215,15 @@ export class Catalog extends Container {
             const networks = [];
             for (const item of items) {
                 const bridge = String((item && item.bridge) || "").trim();
-                if (!item || !item.name || !bridge || seen.has(bridge)) {
+                if (!item || !item.name || !bridge || seen.has(item.name + "/" + bridge)) {
                     continue;
                 }
-                seen.add(bridge);
+                seen.add(item.name + "/" + bridge);
                 const managed = item.managed === true || item.provider === "vxlan-mesh";
                 const label = managed
                     ? `${item.name} · VXLAN ${item.vni || bridge}`
-                    : `${item.name} · ${bridge}`;
-                networks.push({value: bridge, label: label});
+                    : [item.name, item.mode, item.address].filter(Boolean).join(" · ");
+                networks.push({name: item.name, value: bridge, label: label});
             }
             this.templateNetworks = networks;
             this.refreshTemplateNetworks();
@@ -2196,9 +2237,12 @@ export class Catalog extends Container {
     }
 
     refreshTemplateNetworks() {
-        $(this.id("#catalog-add-template-networks"))
-            .find("[data-template-network-row] select[name=network]")
-            .each((i, element) => this.fillTemplateNetworkSelect($(element), ""));
+        const sameNode = this.cloneSource?.node === $(this.id("#catalog-add-template-node")).val();
+        $(this.id("#catalog-add-template-networks")).find("select").each((_, element) => {
+            const wanted = sameNode ? $(element).data("originalSource") : "";
+            this.fillTemplateNetworkSelect($(element), wanted, !!this.cloneSource, $(element).data("originalNetwork"));
+        });
+        this.updateAddTemplateSubmit();
     }
 
     updateTemplateNetworkActions() {
@@ -2208,26 +2252,34 @@ export class Catalog extends Container {
         rows.find("[data-remove-template-network]").prop("disabled", rows.length <= 1);
     }
 
-    openAddTemplate() {
+    openAddTemplate(original = null) {
+        if (original && (this.tab !== "templates" || !this.manage || !this.ownedByViewer(original))) return;
+        this.cloneSource = original;
+        ++this.templateImageSeq;
         this.addBusy = false;
         this.addError("template", "");
-        for (const id of ["#catalog-add-template-name", "#catalog-add-template-os",
-            "#catalog-add-template-mindisk"]) {
-            $(this.id(id)).val("");
-        }
-        $(this.id("#catalog-add-template-mindisk-unit")).val("GiB");
-        $(this.id("#catalog-add-template-version")).val("v1");
-        $(this.id("#catalog-add-template-user")).val("root");
-        $(this.id("#catalog-add-template-cpu")).val("2");
-        $(this.id("#catalog-add-template-mem")).val("2048");
-        this.resetTemplateNetworks();
+        const seq = ++this.templateNetworkSeq;
+        this.templateNetworks = [];
+        const disk = Utils.templateDiskFields(original?.minDisk);
+        $(this.id("#catalog-add-template-title")).text(I18N.i(original ? "clone template" : "add template"));
+        $(this.id("#catalog-add-template-name")).val(original ? original.name.slice(0, 59) + "-copy" : "");
+        $(this.id("#catalog-add-template-os")).val(original?.osFamily || "");
+        $(this.id("#catalog-add-template-mindisk")).val(disk.value);
+        $(this.id("#catalog-add-template-mindisk-unit")).val(disk.unit);
+        $(this.id("#catalog-add-template-version")).val(original?.version || "v1");
+        $(this.id("#catalog-add-template-user")).val(original?.defaultUser || "root");
+        $(this.id("#catalog-add-template-cpu")).val(original?.defaultCpu || 2);
+        $(this.id("#catalog-add-template-mem")).val(original?.defaultMem || 2048);
+        this.resetTemplateNetworks(original?.interfaces);
         $(this.id("#catalog-add-template-submit")).prop("disabled", true);
         $(this.id("#catalog-add-template-node")).empty().append(new Option(I18N.i("loading nodes"), ""));
         $(this.id("#catalog-add-template-image")).empty()
             .append(new Option(I18N.i("template needs image"), ""));
-        this.showCatalogModal(this.id("#catalog-add-template-modal"), () => this.openAddTemplate());
+        this.showCatalogModal(this.id("#catalog-add-template-modal"), () => this.openAddTemplate(original));
         this.loadAddNodes("template", () => {
+            if (seq !== this.templateNetworkSeq) return;
             this.fillAddNodes("template");
+            if (original) $(this.id("#catalog-add-template-node")).val(original.node);
             this.loadTemplateImages();
             this.loadTemplateNetworks();
         });
@@ -2236,6 +2288,7 @@ export class Catalog extends Container {
     // A template references a node-local image, so the image dropdown is
     // reloaded for the selected node.
     loadTemplateImages() {
+        const seq = ++this.templateImageSeq;
         const node = String($(this.id("#catalog-add-template-node")).val() || "");
         const select = $(this.id("#catalog-add-template-image"));
         select.empty();
@@ -2246,7 +2299,7 @@ export class Catalog extends Container {
         }
         select.append(new Option(I18N.i("loading"), ""));
         this.api.getJSON(this.proxyPath(node, "api/v1/image"), (resp) => {
-            if (!this.alive) {
+            if (!this.alive || seq !== this.templateImageSeq) {
                 return;
             }
             const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
@@ -2258,10 +2311,18 @@ export class Catalog extends Container {
                 for (const image of images) {
                     select.append(new Option(architectureLabel(image.name, image.arch), image.name));
                 }
+                if (this.cloneSource) {
+                    const wanted = node === this.cloneSource.node ? this.cloneSource.image : "";
+                    if (images.some((item) => item.name === wanted)) {
+                        select.val(wanted);
+                    } else {
+                        select.prepend(new Option(I18N.i("choose template image"), "")).val("");
+                    }
+                }
             }
             this.updateAddTemplateSubmit();
         }, (err) => {
-            if (!this.alive) {
+            if (!this.alive || seq !== this.templateImageSeq) {
                 return;
             }
             select.empty().append(new Option(I18N.i("template needs image"), ""));
@@ -2273,7 +2334,9 @@ export class Catalog extends Container {
     updateAddTemplateSubmit() {
         const node = String($(this.id("#catalog-add-template-node")).val() || "");
         const image = String($(this.id("#catalog-add-template-image")).val() || "");
-        $(this.id("#catalog-add-template-submit")).prop("disabled", this.addBusy || !node || !image);
+        const missing = $(this.id("#catalog-add-template-networks")).find("select").toArray()
+            .some((field) => !field.value);
+        $(this.id("#catalog-add-template-submit")).prop("disabled", this.addBusy || !node || !image || missing);
     }
 
     submitAddTemplate() {
@@ -2311,12 +2374,15 @@ export class Catalog extends Container {
             .each((index, element) => {
                 const source = String($(element).val() || "").trim();
                 if (source) {
-                    interfaces.push({source: source, model: "virtio"});
+                    interfaces.push({network: element.selectedOptions[0].dataset.network, source,
+                        model: $(element).data("model") || "virtio"});
                 }
             });
-        if (interfaces.length > 0) {
-            body.interfaces = interfaces;
+        if (!interfaces.length || interfaces.length !== $(this.id("#catalog-add-template-networks")).find("select").length) {
+            this.addError("template", I18N.i("choose virtual network"));
+            return;
         }
+        body.interfaces = interfaces;
         this.addBusy = true;
         $(this.id("#catalog-add-template-submit")).prop("disabled", true);
         this.api.postJSON(this.proxyPath(node, "api/v1/template"), body, () => {
@@ -2567,7 +2633,7 @@ export class Catalog extends Container {
     baseColumns() {
         switch (this.tab) {
         case "images":
-            return ["node", "name", "owner", "visibility", "arch", "datastore", "file", "format", "size"];
+            return ["node", "name", "owner", "visibility", "arch", "datastore", "file", "format", "size", "protected"];
         case "secrets":
             return ["node", "name", "owner", "visibility", "type", "fingerprint", "created"];
         case "tasks":
@@ -2581,7 +2647,8 @@ export class Catalog extends Container {
         const visibility = I18N.i(item.public ? "public" : "private");
         switch (this.tab) {
         case "images":
-            return [item.node, item.name, item.owner || "—", visibility, item.arch || "—", item.datastore, item.file, item.format, this.bytes(item.size)];
+            return [item.node, item.name, item.owner || "—", visibility, item.arch || "—", item.datastore, item.file, item.format, this.bytes(item.size),
+                item.protected ? I18N.i("yes") : I18N.i("no")];
         case "secrets":
             return [item.node, item.name, item.owner || "—", visibility, item.type, item.fingerprint, this.timestamp(item.createdAt)];
         case "tasks":
@@ -2663,6 +2730,7 @@ export class Catalog extends Container {
         if (this.selectable() && this.tab === "templates") {
             identities.push(` data-image="${escapeAttr(item && item.image)}"`);
         }
+        if (item?.protected) identities.push(" data-protected");
         const attrs = identities.join("");
         if (!this.selectable()) {
             return `<tr${attrs}>${cellsHtml}${this.actionable()
@@ -2806,6 +2874,10 @@ export class Catalog extends Container {
                             <span class="font-weight-bold" id="catalog-remove-name"></span>?
                         </p>
                         <p class="text-center text-muted small mb-0" id="catalog-remove-hint"></p>
+                        <div class="custom-control custom-checkbox mt-3 d-none" id="catalog-remove-force-group">
+                            <input type="checkbox" class="custom-control-input" id="catalog-remove-force">
+                            <label class="custom-control-label text-danger" for="catalog-remove-force">{{'catalog force checkbox' | i}}</label>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <button id="catalog-remove-cancel" type="button"
@@ -2952,7 +3024,7 @@ export class Catalog extends Container {
                             <div class="form-group col-md-6">
                                 <label for="catalog-add-template-mindisk">{{'min disk' | i}}</label>
                                 <div class="input-group">
-                                    <input id="catalog-add-template-mindisk" type="number" min="1" step="1"
+                                    <input id="catalog-add-template-mindisk" type="number" min="0" step="any"
                                            class="form-control form-control-sm" autocomplete="off"
                                            placeholder="10">
                                     <select id="catalog-add-template-mindisk-unit" class="select-twice-md"
@@ -2960,6 +3032,8 @@ export class Catalog extends Container {
                                         <option value="GiB" selected>GiB</option>
                                         <option value="MiB">MiB</option>
                                         <option value="TiB">TiB</option>
+                                        <option value="KiB">KiB</option>
+                                        <option value="B">B</option>
                                     </select>
                                 </div>
                             </div>

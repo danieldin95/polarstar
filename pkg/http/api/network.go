@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"sort"
@@ -233,63 +234,76 @@ func (net Network) Put(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	hyper, err := network.GetHyper()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	netVir, err := hyper.LookupNetwork(id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-	defer netVir.Free()
-	desc, err := netVir.GetXMLDesc(0)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	current := &network.NetworkXML{}
-	if err := libstar.XML.Decode(current, desc); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if current.Forward != nil && current.Forward.Mode == "bridge" {
-		http.Error(w, "a bridge network has no address to configure", http.StatusBadRequest)
-		return
-	}
-	next, err := updateNetworkXML(desc, conf)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	active, _ := netVir.IsActive()
-	if _, err := hyper.NetworkDefineXML(next); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if active {
-		if err := netVir.Destroy(); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+	status, err := editLocalNetwork(id, func(desc string) (string, error) {
+		current := &network.NetworkXML{}
+		if err := libstar.XML.Decode(current, desc); err != nil {
+			return "", err
 		}
-		if err := netVir.Create(); err != nil {
-			// The new definition did not start: put the old one back so the
-			// network is not left down with a definition nobody verified.
-			if _, restoreErr := hyper.NetworkDefineXML(desc); restoreErr == nil {
-				if restored, lookupErr := hyper.LookupNetwork(id); lookupErr == nil {
-					_ = restored.Create()
-					_ = restored.Free()
-				}
-			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		if current.Forward != nil && current.Forward.Mode == "bridge" {
+			return "", errors.New("a bridge network has no address to configure")
 		}
+		return updateNetworkXML(desc, conf)
+	})
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
 	}
 	ResponseMsg(w, 0, "success")
 }
 
-func (net Network) execute(w http.ResponseWriter, uuid, action string) {
+// Both dashboards edit the persistent definition. A no-op must not disrupt
+// guests, and a failed restart must restore the previous definition.
+func editLocalNetwork(id string, edit func(string) (string, error)) (int, error) {
+	hyper, err := network.GetHyper()
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	netVir, err := hyper.LookupNetwork(id)
+	if err != nil {
+		return http.StatusNotFound, err
+	}
+	defer netVir.Free()
+	desc, err := netVir.PersistentXML()
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	next, err := edit(desc)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
+	if next == desc {
+		return http.StatusOK, nil
+	}
+	active, err := netVir.IsActive()
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if _, err := hyper.NetworkDefineXML(next); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if !active {
+		return http.StatusOK, nil
+	}
+	stopErr := netVir.Destroy()
+	if stopErr == nil {
+		err = netVir.Create()
+		if err == nil {
+			return http.StatusOK, nil
+		}
+	} else {
+		err = stopErr
+	}
+	restored, restoreErr := hyper.NetworkDefineXML(desc)
+	if restoreErr == nil && stopErr == nil {
+		restoreErr = restored.Create()
+	}
+	if restoreErr != nil {
+		err = fmt.Errorf("%w (network rollback failed: %v)", err, restoreErr)
+	}
+	return http.StatusInternalServerError, err
+}
+
+func (net Network) execute(w http.ResponseWriter, r *http.Request, uuid, action string) {
 	hyper, err := network.GetHyper()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -302,7 +316,10 @@ func (net Network) execute(w http.ResponseWriter, uuid, action string) {
 	}
 	defer netvir.Free()
 
-	if err := applyNetworkAction(netvir, action); err != nil {
+	if err := applyNetworkAction(netvir, action, queryBool(r, "force")); err != nil {
+		if writeNetworkConflict(w, r, err) {
+			return
+		}
 		status := http.StatusInternalServerError
 		if errors.Is(err, errUnsupportedAction) {
 			status = http.StatusBadRequest
@@ -315,12 +332,12 @@ func (net Network) execute(w http.ResponseWriter, uuid, action string) {
 
 func (net Network) Start(w http.ResponseWriter, r *http.Request) {
 	uuid, _ := GetArg(r, "id")
-	net.execute(w, uuid, "start")
+	net.execute(w, r, uuid, "start")
 }
 
 func (net Network) Destroy(w http.ResponseWriter, r *http.Request) {
 	uuid, _ := GetArg(r, "id")
-	net.execute(w, uuid, "destroy")
+	net.execute(w, r, uuid, "destroy")
 }
 
 func (net Network) Autostart(w http.ResponseWriter, r *http.Request) {
@@ -347,28 +364,9 @@ func (net Network) Autostart(w http.ResponseWriter, r *http.Request) {
 
 func (net Network) Remove(w http.ResponseWriter, r *http.Request) {
 	uuid, _ := GetArg(r, "id")
-	net.execute(w, uuid, "remove")
+	net.execute(w, r, uuid, "remove")
 }
 
 func (net Network) Delete(w http.ResponseWriter, r *http.Request) {
-	uuid, _ := GetArg(r, "id")
-	hyper, err := network.GetHyper()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	netvir, err := hyper.LookupNetwork(uuid)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	defer netvir.Free()
-	if err := netvir.Destroy(); err != nil {
-		libstar.Warn("Network.Delete %s", err)
-	}
-	if err := netvir.Undefine(); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	ResponseMsg(w, 0, "success")
+	net.Remove(w, r)
 }

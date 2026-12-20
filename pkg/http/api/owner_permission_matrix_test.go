@@ -144,6 +144,8 @@ func TestOwnerAdminPermissionMatrix(t *testing.T) {
 				}
 			}
 			http.NotFound(w, r)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/node/networks/net-bob/dns":
+			statusReply(http.StatusOK, "{}")(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/node/networks":
 			statusReply(http.StatusCreated, "{}")(w, r)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/action"):
@@ -339,6 +341,9 @@ func TestOwnerAdminPermissionMatrix(t *testing.T) {
 	call(guestOnly.Token, http.MethodDelete, "nodes/node-a/proxy/api/v1/template/tpl-bob", "", http.StatusForbidden)
 	call(guestOnly.Token, http.MethodPost, "cluster/networks/net-bob/action",
 		`{"node":"node-a","action":"start"}`, http.StatusForbidden)
+	call(guestOnly.Token, http.MethodPut, "cluster/networks/net-bob/dns?node=node-a", `{"dns":[]}`, http.StatusForbidden)
+	call(networkOnly.Token, http.MethodPut, "cluster/networks/net-public/dns?node=node-a", `{"dns":[]}`, http.StatusNotFound)
+	call(networkOnly.Token, http.MethodPut, "cluster/networks/net-bob/dns?node=node-a", `{"dns":[]}`, http.StatusOK)
 	call(networkOnly.Token, http.MethodPost, "cluster/networks/net-bob/action",
 		`{"node":"node-a","action":"start"}`, http.StatusOK)
 	call(networkOnly.Token, http.MethodPost, "cluster/instances/uuid-bob/action",

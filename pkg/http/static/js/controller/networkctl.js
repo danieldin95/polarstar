@@ -51,7 +51,7 @@ export class NetworkCtl extends Controller {
                 name: this.name,
                 message: "remove",
             }).onsubmit(() => {
-                api.removeAction(this.uuid);
+                api.remove(this.uuid, this.confirm, {action: true});
             });
             $(this.confirm).modal("show");
         });

@@ -10,6 +10,7 @@ import {Location} from "../../lib/location.js";
 import {Utils} from "../../lib/utils.js";
 
 const maxTemplateInterfaces = 8;
+const templateNetworkLabel = (nic) => [nic.network, nic.source].filter(Boolean).join(" · ");
 
 class TemplateCreateWid extends FormModalWid {
     constructor(props) {
@@ -27,28 +28,55 @@ class TemplateCreateWid extends FormModalWid {
             this.updateNetworkActions();
             nextRow.find("select").focus();
         });
-        this.addNetwork();
     }
 
-    reset(images, bridges) {
-        this.bridges = Array.isArray(bridges) ? bridges : [];
+    reset(images, bridges, source = null) {
+        this.bridges = bridges;
+        this.view.find("form")[0].reset();
+        this.view.find(".page-head-title").text(I18N.i(source ? "clone template" : "new guest template"));
+        this.view.find("[data-source-os]").remove();
         this.networkRows.empty();
-        this.addNetwork();
+        for (const nic of source?.interfaces?.length ? source.interfaces : [{}]) {
+            this.addNetwork(nic);
+        }
         const selector = this.view.find("select[name='image']");
         selector.empty();
-        for (const image of Array.isArray(images) ? images : []) {
+        for (const image of images) {
             selector.append(new window.Option(architectureLabel(image.name, image.arch), image.name));
         }
-        const form = this.view.find("form")[0];
-        if (form && typeof form.reset === "function") {
-            form.reset();
-        }
-        if (selector.find("option").length === 0) {
+        if (!images.length) {
             selector.append(Option(I18N.i("no registered images"), ""));
+        } else if (source) {
+            this.selectSource(selector, source.image, "choose template image");
+        }
+        if (!source) return;
+
+        // A source can be protected just because guests reference it.
+        // Leave the new template's manual protection at its unchecked default.
+        const disk = Utils.templateDiskFields(source.minDisk);
+        this.view.find("#templateName").val(source.name.slice(0, 59) + "-copy");
+        this.view.find("#templateVersion").val(source.version || "v1");
+        this.view.find("#templateCpu").val(source.defaultCpu || 2);
+        this.view.find("#templateMem").val((source.defaultMem || 2048) / 1024);
+        this.view.find("#templateUser").val(source.defaultUser || "");
+        this.view.find("#templateMinDisk").val(disk.value);
+        this.view.find("[name=minDiskUnit]").val(disk.unit);
+        const family = this.view.find("#templateFamily");
+        const os = source.osFamily || "";
+        family.val(os);
+        if (family.val() === null) {
+            family.append($("<option data-source-os>").val(os).text(os)).val(os);
         }
     }
 
-    addNetwork() {
+    selectSource(selector, value, prompt) {
+        selector.val(value);
+        if (!selector.val()) {
+            selector.prepend(Option(I18N.i(prompt), "")).val("");
+        }
+    }
+
+    addNetwork(nic = {}) {
         const row = $(this.compile(`
             <div class="col-12 col-md-6 mb-2" data-network-row>
                 <div class="input-group input-group-sm">
@@ -61,11 +89,24 @@ class TemplateCreateWid extends FormModalWid {
                     </div>
                 </div>
             </div>`));
-        const selector = row.find("select");
-        const bridges = this.bridges.length ? this.bridges : [{name: "virbr0"}];
+        const selector = row.find("select").data("model", nic.model || "virtio");
+        // The bridge list is admin-only. Preserve the source for writers who
+        // cannot enumerate bridges, instead of changing every NIC to virbr0.
+        const bridges = this.bridges.length ? this.bridges : [{name: nic.source || "virbr0", network: nic.network}];
         for (const bridge of bridges) {
-            const label = bridge.network ? `${bridge.network} #${bridge.name}` : bridge.name;
-            selector.append($("<option>").val(bridge.name).text(label));
+            const network = bridge.network || (bridge.name === nic.source && /^vr-\d+$/.test(bridge.name) && nic.network);
+            const label = network ? `${network} #${bridge.name}` : bridge.name;
+            selector.append($("<option>").val(bridge.name).text(label).attr("data-network", network || ""));
+        }
+        if (nic.network) {
+            const matches = selector.find("option").filter((_, option) => option.dataset.network === nic.network);
+            if (matches.length === 1) {
+                matches.prop("selected", true);
+            } else {
+                selector.prepend(Option(I18N.i("choose virtual network"), "")).val("");
+            }
+        } else if (nic.source) {
+            this.selectSource(selector, nic.source, "choose virtual network");
         }
         this.networkRows.append(row);
         this.updateNetworkActions();
@@ -79,20 +120,16 @@ class TemplateCreateWid extends FormModalWid {
     }
 
     data() {
-        const values = {};
-        const interfaces = [];
-        this.view.find("form").serializeArray().forEach((item) => {
-            if (item.name === "network") {
-                interfaces.push({source: item.value, model: "virtio"});
-            } else {
-                values[item.name] = item.value;
-            }
-        });
+        const values = Object.fromEntries(new FormData(this.view.find("form")[0]));
+        const interfaces = this.networkRows.find("select").toArray().map((field) => ({
+            network: field.selectedOptions[0]?.dataset.network || undefined,
+            source: field.value, model: $(field).data("model"),
+        }));
         // The form asks for GB; the API stores memory in MiB and the minimum
         // disk as a "<n><unit>" string whose unit defaults to GiB.
         const memG = parseFloat(values.defaultMem);
         const diskValue = parseFloat(values.minDisk);
-        const diskUnit = ["GiB", "MiB", "TiB"].includes(values.minDiskUnit) ? values.minDiskUnit : "GiB";
+        const diskUnit = values.minDiskUnit || "GiB";
         return {
             name: (values.name || "").trim(),
             image: values.image || "",
@@ -153,7 +190,7 @@ class TemplateCreateWid extends FormModalWid {
                     </div>
                     <div class="form-group col-12 col-md-4">
                         <label for="templateMem" class="col-form-label-sm">{{'memory' | i}} (G)</label>
-                        <input type="number" min="1" step="1" class="form-control form-control-sm" id="templateMem"
+                        <input type="number" min="0" step="any" class="form-control form-control-sm" id="templateMem"
                                name="defaultMem" value="2"/>
                     </div>
                     <div class="form-group col-12 col-md-4">
@@ -175,12 +212,14 @@ class TemplateCreateWid extends FormModalWid {
                     <div class="form-group col-12 col-md-4">
                         <label for="templateMinDisk" class="col-form-label-sm">{{'minimum disk' | i}}</label>
                         <div class="input-group">
-                            <input type="number" min="1" step="1" class="form-control form-control-sm" id="templateMinDisk"
+                            <input type="number" min="0" step="any" class="form-control form-control-sm" id="templateMinDisk"
                                    name="minDisk" value="10" placeholder="10"/>
                             <select class="select-twice-md" name="minDiskUnit" aria-label="{{'disk unit' | i}}">
                                 <option value="GiB" selected>GiB</option>
                                 <option value="MiB">MiB</option>
                                 <option value="TiB">TiB</option>
+                                <option value="KiB">KiB</option>
+                                <option value="B">B</option>
                             </select>
                         </div>
                     </div>
@@ -228,6 +267,7 @@ export class TemplatesPage extends AutomationPage {
         this.columns = 9;
         this.api = new TemplateCatalogApi();
         this.images = [];
+        this.bridges = [];
         this.items = [];
         this.render();
         this.loading();
@@ -264,6 +304,12 @@ export class TemplatesPage extends AutomationPage {
             });
         }
         if (this.can("template:rw")) {
+            actions.push({
+                label: "clone template",
+                icon: "bi-copy",
+                enabled: (items) => items.length === 1,
+                run: ([item]) => this.cloneTemplate(item),
+            });
             actions.push(this.removalAction({success: "template deleted", canForce: true, divider: true}));
         }
         return actions;
@@ -271,55 +317,63 @@ export class TemplatesPage extends AutomationPage {
 
     loading() {
         this.createWid = new TemplateCreateWid({id: this.createModal});
+        this.q("#create").on("click", () => this.createWid.reset(this.images, this.bridges));
         this.createWid.onsubmit(() => {
             const data = this.createWid.data();
             if (!data.name) {
                 this.fail(null, I18N.i("template name required"));
-                return;
+                return false;
             }
             if (!data.image) {
                 this.fail(null, I18N.i("image required"));
-                return;
+                return false;
             }
+            if (data.interfaces.some((nic) => !nic.source)) {
+                this.fail(null, I18N.i("choose virtual network"));
+                return false;
+            }
+            const submit = this.createWid.view.find("[name=finish-btn]");
+            submit.prop("disabled", true);
             this.api.create(data, () => {
+                submit.prop("disabled", false);
                 this.createWid.hide();
                 this.done(I18N.i("template created"));
                 this.refresh();
-            }, (e, reason) => this.fail(e, reason));
+            }, (e, reason) => {
+                submit.prop("disabled", false);
+                this.fail(e, reason);
+            });
+            return false;
         });
         this.q("#refresh").on("click", () => this.refresh());
         this.refresh();
     }
 
-    refresh() {
+    cloneTemplate(item) {
+        this.createWid.reset(this.images, this.bridges, item);
+        this.q("#createDialogModal").modal("show");
+    }
+
+    async refresh() {
         this.renderRows(this.loadingRow(this.columns));
-        new ImageCatalogApi().list((resp) => {
-            this.images = (resp && resp.items) || [];
-            // Only template writers need the bridge list for the create dialog;
-            // read-only automation identities must not probe the admin-only
-            // /api/bridge endpoint (the failed request would surface a toast).
-            this.createWid.reset(this.images, []);
-            if (this.can("template:rw")) {
-                new BridgeApi({silent: true}).list((bridges) => {
-                    this.bridges = (bridges && bridges.resp) || [];
-                    this.createWid.reset(this.images, this.bridges);
-                }, () => this.createWid.reset(this.images, []));
-            }
-            this.api.list((list) => {
-                this.items = (list && list.items) || [];
-                this.renderTable();
-            }, (e, reason) => {
-                this.renderRows(this.emptyRow(this.columns, I18N.i("load templates failed")));
-                this.fail(e, reason);
-            });
-        }, () => {
-            this.api.list((list) => {
-                this.items = (list && list.items) || [];
-                this.renderTable();
-            }, (e, reason) => {
-                this.renderRows(this.emptyRow(this.columns, I18N.i("load templates failed")));
-                this.fail(e, reason);
-            });
+        // Load choices before enabling the form. A late bridge response must
+        // never reset a clone the user is already editing.
+        if (this.can("template:rw")) {
+            this.q("#create").prop("disabled", true);
+            [this.images, this.bridges] = await Promise.all([
+                new Promise((resolve) => new ImageCatalogApi().list(
+                    (list) => resolve(list?.items || []), () => resolve([]))),
+                new Promise((resolve) => new BridgeApi({silent: true}).list(
+                    (list) => resolve(list?.resp || []), () => resolve([]))),
+            ]);
+            this.q("#create").prop("disabled", false);
+        }
+        this.api.list((list) => {
+            this.items = (list && list.items) || [];
+            this.renderTable();
+        }, (e, reason) => {
+            this.renderRows(this.emptyRow(this.columns, I18N.i("load templates failed")));
+            this.fail(e, reason);
         });
     }
 
@@ -327,25 +381,28 @@ export class TemplatesPage extends AutomationPage {
         return I18N.i("template details");
     }
 
-    // Offer the same flow as Actions → Instantiate Template directly from the
-    // detail dialog, so a template can be instantiated without closing it first.
-    // Read-only automation identities still get the plain detail dialog.
     detailActions(item) {
-        if (!this.can("instance:rw")) {
-            return [];
-        }
-        return [
-            {
+        const actions = [];
+        if (this.can("instance:rw")) {
+            actions.push({
                 label: "create a instance",
                 icon: "bi-plus-lg",
                 tone: "success",
                 run: () => this.instantiate(item.name),
-            },
-        ];
+            });
+        }
+        if (this.can("template:rw")) {
+            actions.push({
+                label: "clone template",
+                icon: "bi-copy",
+                run: () => this.cloneTemplate(item),
+            });
+        }
+        return actions;
     }
 
     detailFields(item) {
-        const networks = (item.interfaces || []).map((nic) => nic.source).filter(Boolean);
+        const networks = (item.interfaces || []).map(templateNetworkLabel).filter(Boolean);
         return [
             ["name", this.esc(item.name)],
             ["version", this.esc(item.version || "v1")],
@@ -371,7 +428,7 @@ export class TemplatesPage extends AutomationPage {
         }
         let html = "";
         for (const [index, item] of this.items.entries()) {
-            const networkSources = (item.interfaces || []).map((nic) => nic.source).filter(Boolean).join(", ");
+            const networkSources = (item.interfaces || []).map(templateNetworkLabel).filter(Boolean).join(", ");
             html += `
             <tr data-detail="${index}">
                 ${this.rowSelection(index, item.name)}

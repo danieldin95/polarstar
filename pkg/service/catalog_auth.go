@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -55,6 +56,8 @@ type CatalogAuthOptions struct {
 // CatalogAuthTestConfig is the fully resolved configuration a backend probe
 // should use. Overrides are not persisted.
 type CatalogAuthTestConfig struct {
+	ChatGPT         bool
+	AccountID       string
 	Provider        string
 	APIKey          string
 	BaseURL         string
@@ -810,6 +813,72 @@ func (c *CatalogAuths) SnapshotFor(owner string) (schema.CatalogAuthExport, erro
 		out.CodexAuth = codex
 	}
 	return out, nil
+}
+
+// ResolveCodexJSONTestFor reads only the selected account's Codex credential.
+// Never send a session credential to a user-supplied API-key endpoint.
+func (c *CatalogAuths) ResolveCodexJSONTestFor(owner, content, model, effort string) (CatalogAuthTestConfig, error) {
+	c.Lock.RLock()
+	defer c.Lock.RUnlock()
+	target := c.viewLocked(owner).Codex
+	content = strings.TrimSpace(content)
+	if content == "" {
+		if effectiveCodexAuthMode(target) != schema.CodexAuthModeAuthJSON || target.Payload == "" {
+			return CatalogAuthTestConfig{}, errors.New("codex auth.json is required")
+		}
+		stored, _, err := c.openValueLocked(target)
+		if err != nil {
+			return CatalogAuthTestConfig{}, err
+		}
+		content = stored
+	}
+	if err := validateCodexAuthJSON(content); err != nil {
+		return CatalogAuthTestConfig{}, err
+	}
+	var doc struct {
+		Mode   string `json:"auth_mode"`
+		Key    string `json:"OPENAI_API_KEY"`
+		Tokens struct {
+			Access  string `json:"access_token"`
+			Account string `json:"account_id"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal([]byte(content), &doc); err != nil {
+		return CatalogAuthTestConfig{}, errors.New("invalid codex auth.json credential")
+	}
+	model, err := validateModel(schema.AuthProviderCodex, model)
+	if err != nil {
+		return CatalogAuthTestConfig{}, err
+	}
+	effort, err = validateReasoningEffort(schema.AuthProviderCodex, effort)
+	if err != nil {
+		return CatalogAuthTestConfig{}, err
+	}
+	if effort == "" {
+		effort = target.ReasoningEffort
+	}
+	cfg := CatalogAuthTestConfig{Provider: schema.AuthProviderCodex,
+		Model:           effectiveModel(model, effectiveModel(target.Model, schema.DefaultCodexModel)),
+		ReasoningEffort: effectiveReasoningEffort(effort)}
+	switch {
+	case doc.Mode == "chatgpt" || doc.Mode == "chatgptAuthTokens" || (doc.Mode == "" && doc.Tokens.Access != ""):
+		cfg.ChatGPT = true
+		cfg.BaseURL = "https://chatgpt.com/backend-api/codex"
+		cfg.APIKey = strings.TrimSpace(doc.Tokens.Access)
+		cfg.AccountID = strings.TrimSpace(doc.Tokens.Account)
+		if cfg.APIKey == "" || strings.ContainsAny(cfg.APIKey+cfg.AccountID, "\r\n") {
+			return CatalogAuthTestConfig{}, errors.New("codex auth.json requires a valid tokens.access_token")
+		}
+	case doc.Mode == "" || doc.Mode == "apikey":
+		cfg.BaseURL = schema.DefaultCodexBaseURL
+		cfg.APIKey, err = validateProviderKey(schema.AuthProviderCodex, strings.TrimSpace(doc.Key))
+		if err != nil || cfg.APIKey == "" {
+			return CatalogAuthTestConfig{}, errors.New("codex auth.json requires OPENAI_API_KEY or tokens.access_token")
+		}
+	default:
+		return CatalogAuthTestConfig{}, errors.New("unsupported codex auth.json authentication mode")
+	}
+	return cfg, nil
 }
 
 // ResolveForTestFor returns the configuration a provider test should use for

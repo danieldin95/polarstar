@@ -155,7 +155,8 @@ func TestNodeAutomationEnvironmentCreate(t *testing.T) {
 
 	// A manager-supplied owner wins over the default.
 	w = serveAPI(router, nodeAutomationRequest("POST", nodeAutomationBase, rw.Token,
-		`{"name":"cluster-db","owner":"team-a","template":"ubuntu","project":{"url":"https://github.com/acme/db.git"}}`))
+		`{"name":"cluster-db","clusterName":"cluster","owner":"team-a","template":"ubuntu",
+			"labels":{"worker":"true","nodes":"3"},"project":{"url":"https://github.com/acme/db.git"}}`))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create with owner = %d: %s", w.Code, w.Body.String())
 	}
@@ -164,6 +165,15 @@ func TestNodeAutomationEnvironmentCreate(t *testing.T) {
 	}
 	if result.Environment.Owner != "team-a" {
 		t.Fatalf("owner = %q, want team-a", result.Environment.Owner)
+	}
+	for _, label := range []string{"worker=true", "nodes=3", "lightstar.io/cluster-environment=cluster"} {
+		if !strings.Contains(created[1].CloudInit.UserData, label) {
+			t.Fatalf("missing guest label %q", label)
+		}
+	}
+	saved, exists := service.SERVICE.Environments.Get("cluster-db")
+	if !exists || saved.Labels[clusterEnvironmentLabel] != "cluster" || saved.Labels["nodes"] != "3" {
+		t.Fatalf("missing labels for rerun: %v", saved.Labels)
 	}
 
 	// An existing environment name is a conflict, matching the user API.

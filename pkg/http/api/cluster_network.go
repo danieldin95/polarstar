@@ -268,9 +268,22 @@ func createClusterVXLANNetwork(w http.ResponseWriter, body schema.ClusterNetwork
 			remotes = append(remotes, local)
 		}
 	}
+	// Release the reservation lock before making any node requests.
+	clusterVNIReservation.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			clusterVNIReservation.Unlock()
+		}
+	}()
 	prefix := strings.TrimSpace(body.Subnet)
 	if prefix == "" {
-		prefix = "10.77.0.0/24"
+		available := suggestedVXLANSubnets(nil)
+		if len(available) == 0 {
+			ErrorJson(w, http.StatusConflict, "subnet_exhausted", "no automatic VXLAN subnet available, specify a subnet")
+			return
+		}
+		prefix = available[0]
 	}
 	mtu := body.MTU
 	if mtu == 0 {
@@ -280,14 +293,6 @@ func createClusterVXLANNetwork(w http.ResponseWriter, body schema.ClusterNetwork
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_topology", err.Error())
 		return
 	}
-	// Release the reservation lock before making any node requests.
-	clusterVNIReservation.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			clusterVNIReservation.Unlock()
-		}
-	}()
 	vni, err := allocateClusterVXLANVNI(body.VNI)
 	if err != nil {
 		code := "vni_exhausted"
@@ -423,28 +428,23 @@ func removeClusterNetworkSegments(record schema.ClusterNetworkRecord) error {
 	return errors.Join(failures...)
 }
 
-func clusterNetworkTemplateReference(record schema.ClusterNetworkRecord) (string, bool) {
-	for _, node := range service.SERVICE.Cluster.List() {
-		if node.Disabled || node.Status.State == schema.NodeStateQuarantined ||
-			node.Status.State == schema.NodeStateUnreachable {
-			continue
-		}
-		var list schema.ListTemplate
-		if err := nodeGetJSON(node, "/api/v1/node/templates", &list); err != nil {
-			continue
-		}
-		for _, template := range list.Items {
-			for _, nic := range template.Interfaces {
-				if strings.TrimSpace(nic.Source) == record.Bridge() {
-					return node.Name + "/" + template.Name, true
-				}
-			}
-		}
+func clusterNetworkTemplateReferences(record schema.ClusterNetworkRecord, nodeName string) ([]string, error) {
+	node, ok := service.SERVICE.Cluster.Get(nodeName)
+	if !ok || node.Disabled || node.Status.Quarantined || node.Status.State == schema.NodeStateQuarantined {
+		return nil, fmt.Errorf("cannot check templates on node %s", nodeName)
 	}
-	return "", false
+	var list schema.ListTemplate
+	if err := nodeGetJSON(node, "/api/v1/node/templates", &list); err != nil {
+		return nil, fmt.Errorf("check templates on node %s: %w", nodeName, err)
+	}
+	refs := networkTemplateReferences(list.Items, record.Name, record.Bridge())
+	for i := range refs {
+		refs[i] = nodeName + "/" + refs[i]
+	}
+	return refs, nil
 }
 
-func deleteClusterVXLANNetwork(name string) error {
+func deleteClusterVXLANNetwork(name string, force bool) error {
 	record, ok := clusterNetworkStore().Get(name)
 	if !ok {
 		return os.ErrNotExist
@@ -454,8 +454,21 @@ func deleteClusterVXLANNetwork(name string) error {
 			return fmt.Errorf("%w: %s", errClusterNetworkInUse, environment.Name)
 		}
 	}
-	if reference, used := clusterNetworkTemplateReference(record); used {
-		return fmt.Errorf("%w: template %s", errClusterNetworkInUse, reference)
+	if !force {
+		var refs []string
+		for _, segment := range record.Segments {
+			if segment.State == "deleted" || segment.State == "pending" || segment.State == "failed" {
+				continue
+			}
+			names, err := clusterNetworkTemplateReferences(record, segment.Node)
+			if err != nil {
+				return err
+			}
+			refs = append(refs, names...)
+		}
+		if len(refs) > 0 {
+			return &networkTemplateConflict{Network: name, Templates: refs}
+		}
 	}
 	if err := removeClusterNetworkSegments(record); err != nil {
 		_ = clusterNetworkStore().Update(name, func(rec *schema.ClusterNetworkRecord) {
@@ -629,25 +642,6 @@ func clusterNetworkSegmentIndex(segments []schema.EnvironmentSegment, node strin
 	return -1
 }
 
-func clusterNetworkTemplateReferenceOnNode(record schema.ClusterNetworkRecord, nodeName string) (string, bool) {
-	node, ok := service.SERVICE.Cluster.Get(nodeName)
-	if !ok {
-		return "", false
-	}
-	var list schema.ListTemplate
-	if err := nodeGetJSON(node, "/api/v1/node/templates", &list); err != nil {
-		return "", false
-	}
-	for _, template := range list.Items {
-		for _, nic := range template.Interfaces {
-			if strings.TrimSpace(nic.Source) == record.Bridge() {
-				return nodeName + "/" + template.Name, true
-			}
-		}
-	}
-	return "", false
-}
-
 // updateClusterVXLANNetwork edits the participating nodes (and optional extra
 // remotes). Existing nodes get their explicit peer FDB list updated through the
 // node PUT segment endpoint; added nodes get a new segment and removed nodes
@@ -734,9 +728,13 @@ func updateClusterVXLANNetwork(name string, body schema.ClusterNetworkUpdate) (s
 		if newSet[segment.Node] {
 			continue
 		}
-		if reference, used := clusterNetworkTemplateReferenceOnNode(record, segment.Node); used {
+		refs, err := clusterNetworkTemplateReferences(record, segment.Node)
+		if err != nil {
+			return schema.ClusterNetwork{}, http.StatusBadGateway, "template_check_failed", err
+		}
+		if len(refs) > 0 {
 			return schema.ClusterNetwork{}, http.StatusConflict, "network_in_use",
-				fmt.Errorf("%w: template %s", errClusterNetworkInUse, reference)
+				fmt.Errorf("VXLAN network is used by templates: %s", strings.Join(refs, ", "))
 		}
 	}
 	currentSegments := append([]schema.EnvironmentSegment(nil), record.Segments...)
