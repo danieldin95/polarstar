@@ -720,8 +720,8 @@ export class Environments extends EnvironmentPage {
     loading() {
         super.loading();
         $(this.id("#table-body"))
-            .off("click.polarstar", ".js-environment-detail, [data-environment-bundles]")
-            .on("click.polarstar", ".js-environment-detail, [data-environment-bundles]", (e) => {
+            .off("click.polarstar", ".js-environment-detail")
+            .on("click.polarstar", ".js-environment-detail", (e) => {
                 const trigger = $(e.currentTarget);
                 // Managed environments use the same dedicated detail page as
                 // guests and datastores; only node-local rows (no manager
@@ -732,9 +732,7 @@ export class Environments extends EnvironmentPage {
                 const row = trigger.closest("tr");
                 const item = this.items.find((item) =>
                     item.node === row.attr("data-node") && item.name === row.attr("data-name"));
-                if (trigger.is("[data-environment-bundles]")) {
-                    this.openBundles(item, e.currentTarget);
-                } else if (item) {
+                if (item) {
                     this.openDetail(item, trigger);
                 }
             });
@@ -854,12 +852,6 @@ export class Environments extends EnvironmentPage {
                     <a class="js-environment-detail" href="{{v.detailHref}}">{{v.name}}</a>
                     {{else}}
                     <button type="button" class="btn btn-link btn-sm p-0 js-environment-detail">{{v.name}}</button>
-                    {{/if}}
-                    {{if v.canCapture}}
-                    <button type="button" class="btn btn-link btn-sm d-block p-0" data-environment-bundles
-                            aria-haspopup="dialog" aria-label="{{'capture evidence' | i}} · {{v.name}}">
-                        <i class="bi bi-camera" aria-hidden="true"></i>{{'capture evidence' | i}}
-                    </button>
                     {{/if}}
                     {{/if}}
                 </td>

@@ -1160,7 +1160,7 @@ starts a new `ct-` task, and requires the environment write permission for the
 owner (or an administrator). Other states return 409 `environment_not_retryable`;
 a `partial` record with cleanup residue must be deleted or repaired first.
 
-Choose **Capture evidence** in the environment list or details. On a managed
+Open the environment details and choose **Capture evidence**. On a managed
 environment's detail page, it sits beside **Renew** when both actions are available. A node-local
 environment targets its single instance. For managed environments, all deployed
 members are selected by default. Review the selection, optionally enter a reason

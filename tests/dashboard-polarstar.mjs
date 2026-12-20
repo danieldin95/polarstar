@@ -2608,17 +2608,9 @@ try {
         $('#table-body .js-environment-detail').length === 2 &&
         $('#table-body tr[data-name="env-1"] a.js-environment-detail').attr('href') === '#/environments/env-1' &&
         $('#table-body tr[data-name="env-2"] button.js-environment-detail').length === 1`);
-    await check("only a deployed environment exposes Capture evidence", `
-        $('#table-body tr[data-name="env-1"] [data-environment-bundles]').text().includes("Capture evidence") &&
-        !$('#table-body tr[data-name="env-2"] [data-environment-bundles]').length`);
-    {
-        const start = requests.length;
-        await click('#table-body tr[data-name="env-1"] [data-environment-bundles]');
-        await waitFor("$('#env-bundles-modal.show [data-bundle-target]:checked:enabled').length === 2");
-        assert.equal(requests.slice(start).filter(r => r.method === "POST").length, 0);
-        await click("#env-bundles-modal [data-diag-close]");
-        await waitFor("$('.modal-backdrop').length === 0");
-    }
+    await check("environment names have no capture action", `
+        !$('#table-body [data-environment-bundles]').length &&
+        $('#table-body tr[data-name="env-1"] .js-environment-detail').closest('td').text().trim() === 'env-1'`);
     const failedBootstrap = environments[0];
     const runningStatus = {state: "bootstrapping", bootstrap: {stage: "post-create", state: "running"}};
     environments[0] = {...beforeBootstrap, ...runningStatus, members: [
@@ -2789,7 +2781,9 @@ try {
         const local = environments[1];
         Object.assign(local, {instance: "g-local", instanceName: "local-app"});
         await click("#refresh");
-        await waitFor("$('#table-body tr[data-name=env-2] [data-environment-bundles]').length === 1");
+        await waitFor("$('#table-body tr[data-name=env-2]').text().includes('local-app')");
+        await check("node-local capture stays in the details dialog",
+            "!$('#table-body [data-environment-bundles]').length");
         await click("#table-body tr[data-name=env-2] .js-environment-detail");
         await waitFor("$('#environment-detail-modal.show [data-detail-action=bundles]').length === 1");
         await click("#environment-detail-modal [data-detail-action=bundles]");
