@@ -102,6 +102,9 @@ POST /api/v1/cluster/networks
 - VNI 范围：`10000–16383`；
 - 显式 VNI 必须未占用，否则 `vni_conflict`；
 - 自动分配找不到空闲 VNI 返回 `vni_exhausted`；
+- 共享 VXLAN 网络（`cluster/networks.json`）与环境私有网络（`cluster/environments.json`）共用占用集合：
+  环境创建时同时检查两个账本，自动分配跳过共享网络已占用的 VNI，显式冲突在创建前返回
+  `vni_conflict`；失败环境重试时若原私有 VNI 已被其他记录或共享网络占用，会改派空闲 VNI。
 - 网络记录持久化在 `cluster/networks.json`；
 - 静态 IP 分配键：`<environment>/<member>`；
 - 网段第一个可用地址 `.1` 保留，广播地址不分配；

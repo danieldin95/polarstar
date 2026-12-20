@@ -276,7 +276,7 @@ starctl --url https://polarstar.example.com:10011 token create env-ci --group en
 | GET | `/api/v1/cluster/environments/{name}/log` | 读取成员的 bootstrap 日志 | 多成员必填 `?member=<成员名>`，返回 `bootstrap`、`log`、`checkedAt` 和可选的 `truncated`。未开始时为 `pending`，不返回完整串口日志 |
 | DELETE | `/api/v1/cluster/environments/{name}` | 删除托管环境并回收成员/网段 | 创建中返回 409 `environment_busy`；先调节点 automation 删除成员（带 `?segmentId=` 防误删新分配），再删除各节点拓扑段，最后删 manager 记录；段回收失败保留记录并标 `partial`/`cleanup_failed` |
 | POST | `/api/v1/cluster/environments/{name}/clone` | 克隆已托管环境 | 202 + `ct-`；`{name}` 必填；沿用源环境的节点/模板/项目/SSH key；有网段时复制网段定义但重置 VNI/段并重新分配 VNI/IP；同名 409 |
-| POST | `/api/v1/cluster/environments/{name}/retry` | 重试失败的托管环境创建 | 仅 `failed` 可重试（其他状态 409 `environment_not_retryable`）；沿用原记录的节点/模板/成员/网段/项目与 owner，清空成员的实例引用和错误，共享 VXLAN 重新分配实例 IP，记录回到 `creating` 并返回 202 `{taskId:"ct-…",name,state:"pending"}`；新 `ct-` 任务与创建使用同一执行/清理路径 |
+| POST | `/api/v1/cluster/environments/{name}/retry` | 重试失败的托管环境创建 | 仅 `failed` 可重试（其他状态 409 `environment_not_retryable`）；沿用原记录的节点/模板/成员/网段/项目与 owner，清空成员的实例引用和错误，共享 VXLAN 重新分配实例 IP，记录回到 `creating` 并返回 202 `{taskId:"ct-…",name,state:"pending"}`；若环境私有网络的 VNI 已被其他记录或共享网络占用，先分配新的空闲 VNI 再建段；新 `ct-` 任务与创建使用同一执行/清理路径 |
 | GET | `/api/v1/cluster/tasks`、`/api/v1/cluster/tasks/{ct-id}` | 集群任务列表/详情 | 只返回 `ct-` 任务；非管理员只能看自己的任务；`t-` 或不存在 404 |
 
 Phase A **没有** `POST /cluster/environments/preflight`（仓库预检由节点创建时执行）。Phase C 的推荐流程是在 PolarStar **Create Network** 创建 VXLAN 网络，然后在 Catalog 创建模板时选择该网络；环境请求不再需要声明 `networks[]`。`POST /api/v1/cluster/environments` 仍兼容环境私有 `networks[0]`（`links[]` 非空或多个网络返回 422 `invalid_topology`），但 UI 已改用 Create Network + Template select。
@@ -336,7 +336,7 @@ Phase C 网络与模板语义（2026-12-17 改造）：
 
 - **Create Network**：`POST /api/v1/cluster/networks` 支持 `provider:"vxlan-mesh"`（或 `mode:"vxlan"`）。请求字段为 `name`、`dhcp`（必须显式 `false`，VXLAN 不提供 DHCP，使用静态 IPAM）、`nodes[]`、`subnet`（IPv4 CIDR，默认 `10.77.0.0/24`）、`mtu`（默认 `1450`）、`vni`（0 自动，范围 `10000–16383`）和可选的 `remotes[]`。**选中多个节点时，manager 自动把每个节点的 underlay 地址加入 remotes，使选中节点互相成为远端**；`remotes[]` 里额外填写的 IP 也会保留。
 - **underlay**：参与节点优先通过 `labels["vxlan-under"]` 提供 IPv4（旧 `labels["vxlan-ip"]` 作为兼容别名）；**没有配置 `vxlan-under` 时使用管理地址，即节点 URL 的 IPv4 hostname 作为 underlay IP**。若 URL 是 hostname 且没有标签则返回 `invalid_topology`。每节点 segment 的 peer 列表 = 合并后的 `remotes - 本节点 local`，因此选中节点互相为 peer，额外 remote 也会各自加入。
-- **VNI/IPAM**：VNI 与静态 IP 分配记录在 `cluster/networks.json`；环境成员按 `<env>/<member>` 键分配 IP，释放由环境删除/失败回收触发；模板仍引用网络时删除网络返回 409 `network_in_use`。
+- **VNI/IPAM**：VNI 与静态 IP 分配记录在 `cluster/networks.json`；环境成员按 `<env>/<member>` 键分配 IP，释放由环境删除/失败回收触发；模板仍引用网络时删除网络返回 409 `network_in_use`。共享 VXLAN 网络与环境私有网络共用同一个 VNI 占用集合：创建环境时先同时检查 `networks.json` 与 `environments.json` 再预留私有网络 VNI（自动分配跳过已占用值，显式冲突同步返回 409 `vni_conflict`），失败环境重试时若原 VNI 已被占用则改分配空闲 VNI。
 - **编辑成员**：`PUT /api/v1/cluster/networks/{name}` 可修改 VXLAN 网络的参与节点（以及可选额外 remotes）；新节点创建 segment，保留节点通过节点 `PUT /api/v1/node/topology/segments/{vni}` 更新 peers，移除节点删除 segment；环境/模板仍引用被移除节点时返回 409 `network_in_use`。
 - **模板选择**：PolarStar Catalog 的 Add template 网络接口改为下拉框，列出所选节点上的本地 libvirt 网络和该节点参与的 manager VXLAN 网络；选择 VXLAN 时模板 `interfaces[].source` 保存节点 bridge 名 `vr-<VNI>`。
 - **环境创建**：manager 通过节点 `/api/v1/node/templates` 解析成员模板，若模板选中 VXLAN 网络则自动为成员分配静态 IP，并向节点传 `attachment{id:cn-…,vni,ip}`；节点把模板中已有的 `vr-<VNI>` NIC 作为 overlay 网卡处理（不重复追加），管理网卡保持 DHCP 并下发 cloud-init network-config。成员显式 `node` 可跨节点；未声明网络且模板未选网络时仍要求所有成员同节点。

@@ -305,6 +305,21 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 	if err != nil {
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_topology", err
 	}
+	// The environment record and manager VXLAN networks are separate ledgers.
+	// Reserve the private environment network's VNI against both so a create
+	// cannot pick a VNI already owned by a shared network (the node would
+	// reject the segment later).
+	for i := range networks {
+		vni, err := allocateClusterVXLANVNI(networks[i].VNI)
+		if err != nil {
+			code := "vni_conflict"
+			if errors.Is(err, service.ErrClusterNetworkVNIExhausted) {
+				code = "vni_exhausted"
+			}
+			return schema.ClusterEnvironmentRecord{}, http.StatusConflict, code, err
+		}
+		networks[i].VNI = vni
+	}
 	for i := range networks {
 		networks[i].Owner = user.Name
 		if existing, ok := clusterNetworkStore().Get(networks[i].Name); ok && !clusterResourceVisible(user, clusterResourceOwner(clusterResourceNetwork, schema.ClusterManagerNode, existing.Name, existing.Owner)) {
@@ -801,6 +816,27 @@ func (Cluster) DeleteClusterEnvironment(w http.ResponseWriter, r *http.Request) 
 	ResponseMsg(w, 0, "success")
 }
 
+// clusterEnvironmentVNIInUse reports whether a VNI is held by another
+// environment record or a manager-owned shared VXLAN network.
+func clusterEnvironmentVNIInUse(name string, vni int) bool {
+	for _, record := range clusterEnvironmentStore().List("") {
+		if record.Name == name {
+			continue
+		}
+		for _, network := range record.Networks {
+			if network.VNI == vni {
+				return true
+			}
+		}
+	}
+	for _, network := range clusterNetworkStore().List() {
+		if network.VNI == vni {
+			return true
+		}
+	}
+	return false
+}
+
 // RetryClusterEnvironment re-runs a failed managed environment creation from
 // its stored definition. The failed attempt already released its members and
 // network allocation, so the same record goes back to creating under a new
@@ -833,6 +869,23 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	members := append([]schema.ClusterEnvironmentMember(nil), current.Members...)
+	// A failed private network may still carry the VNI it picked before a
+	// shared VXLAN network appeared (or another record now owns it). Move it
+	// to a free VNI so the node segment can be created on retry.
+	newVNI := 0
+	if len(current.Networks) > 0 &&
+		(current.Networks[0].VNI == 0 || clusterEnvironmentVNIInUse(current.Name, current.Networks[0].VNI)) {
+		vni, err := allocateClusterVXLANVNI(0)
+		if err != nil {
+			code := "vni_conflict"
+			if errors.Is(err, service.ErrClusterNetworkVNIExhausted) {
+				code = "vni_exhausted"
+			}
+			ErrorJson(w, http.StatusConflict, code, err.Error())
+			return
+		}
+		newVNI = vni
+	}
 	// A shared VXLAN network releases the member addresses together with the
 	// failed members, so reserve them again before the create task starts.
 	if current.SharedNetwork != "" {
@@ -855,6 +908,9 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	err := clusterEnvironmentStore().Update(current.Name, func(rec *schema.ClusterEnvironmentRecord) {
 		rec.State, rec.Error, rec.TaskID = "creating", "", created.Id
 		rec.Members = members
+		if newVNI != 0 {
+			rec.Networks[0].VNI = newVNI
+		}
 		for i := range rec.Networks {
 			for j := range rec.Networks[i].Segments {
 				rec.Networks[i].Segments[j].State, rec.Networks[i].Segments[j].Error = "pending", ""

@@ -474,6 +474,92 @@ func TestClusterEnvironmentVXLANLifecycle(t *testing.T) {
 	}
 }
 
+func TestClusterEnvironmentPrivateNetworkVNIAllocation(t *testing.T) {
+	store, nodeA, _, _, _, _, password := vxlanManagerFixture(t)
+	networkStore := clusterNetworkFixture(t)
+	router := federationRouter()
+	call := func(method, target, body string) *httptest.ResponseRecorder {
+		return serveAPI(router, basicRequest(method, "http://lightstar"+target, "admin", password, body))
+	}
+	// A shared network claims the lowest VNI; an environment-private network
+	// must skip it instead of waiting for the node to reject the segment.
+	w := call(http.MethodPost, "/api/v1/cluster/networks",
+		`{"name":"v1","provider":"vxlan-mesh","dhcp":false,"nodes":["node-a","node-b"],"subnet":"10.77.0.0/24"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create shared network = %d %s", w.Code, w.Body.String())
+	}
+	shared, _ := networkStore.Get("v1")
+	w = call(http.MethodPost, "/api/v1/cluster/environments",
+		`{"name":"k8s-1","node":"node-a","template":"ubuntu",
+		  "project":{"url":"git@example.com:acme/app.git"},
+		  "networks":[{"name":"k8s-n1","prefix":"10.77.0.0/24"}]}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create private-network environment = %d %s", w.Code, w.Body.String())
+	}
+	record := waitClusterEnvironment(t, store, "k8s-1", func(record schema.ClusterEnvironmentRecord) bool {
+		return record.State == "ready"
+	})
+	privateVNI := record.Networks[0].VNI
+	if privateVNI == shared.VNI || !schema.ValidEnvironmentVNI(privateVNI) {
+		t.Fatalf("private environment VNI = %d, shared network VNI = %d", privateVNI, shared.VNI)
+	}
+	if _, ok := nodeA.segment(privateVNI); !ok {
+		t.Fatalf("node-a missing private segment %d", privateVNI)
+	}
+
+	// An explicit conflicting VNI is rejected before any node work starts.
+	w = call(http.MethodPost, "/api/v1/cluster/environments",
+		`{"name":"k8s-2","node":"node-a","template":"ubuntu",
+		  "project":{"url":"git@example.com:acme/app.git"},
+		  "networks":[{"name":"k8s-n2","prefix":"10.78.0.0/24","vni":`+strconv.Itoa(shared.VNI)+`}]}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "vni_conflict") {
+		t.Fatalf("create conflicting private network = %d %s", w.Code, w.Body.String())
+	}
+
+	// A record that failed on the old allocator still holds the conflicting
+	// VNI. Retrying it moves the private network to a free VNI and succeeds.
+	if err := store.Add(schema.ClusterEnvironmentRecord{
+		Name: "k8s-old", Owner: "admin", State: "failed", Error: "segment allocation differs",
+		Spec: schema.Environment{Name: "k8s-old", Template: "ubuntu", Clone: "linked",
+			Project: schema.EnvironmentProject{Url: "git@example.com:acme/app.git"}},
+		Members: []schema.ClusterEnvironmentMember{{Name: "k8s-old", Node: "node-a",
+			Template: "ubuntu", Clone: "linked", Owner: "admin", State: "failed",
+			IP: "10.78.0.2", Networks: []string{"k8s-old-net"}}},
+		Networks: []schema.EnvironmentNetwork{{Name: "k8s-old-net", Owner: "admin",
+			Provider: "vxlan-mesh", Prefix: "10.78.0.0/24", MTU: 1450, VNI: shared.VNI,
+			Segments: []schema.EnvironmentSegment{{Node: "node-a", State: "failed"}}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w = call(http.MethodPost, "/api/v1/cluster/environments/k8s-old/retry", "")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("retry old environment = %d %s", w.Code, w.Body.String())
+	}
+	var accepted struct {
+		TaskID string `json:"taskId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	record = waitClusterEnvironment(t, store, "k8s-old", func(record schema.ClusterEnvironmentRecord) bool {
+		return record.State == "ready"
+	})
+	if record.Networks[0].VNI == shared.VNI || record.Networks[0].VNI == privateVNI ||
+		!schema.ValidEnvironmentVNI(record.Networks[0].VNI) {
+		t.Fatalf("retried old environment network = %+v", record.Networks[0])
+	}
+	moved := record.Networks[0].VNI
+	if spec, ok := nodeA.segment(moved); !ok || spec.ID != accepted.TaskID {
+		t.Fatalf("node-a retried segment = %+v (found %v), want id %s", spec, ok, accepted.TaskID)
+	}
+	if spec, ok := nodeA.segment(shared.VNI); !ok || spec.ID != shared.ID {
+		t.Fatalf("shared segment changed on retry: %+v (found %v)", spec, ok)
+	}
+	if len(record.Members) != 1 || record.Members[0].IP != "10.78.0.2" || record.Members[0].State != "ready" {
+		t.Fatalf("retried old members = %+v", record.Members)
+	}
+}
+
 func TestClusterEnvironmentVXLANFailureCleanup(t *testing.T) {
 	store, nodeA, nodeB, _, _, _, password := vxlanManagerFixture(t)
 	router := federationRouter()
