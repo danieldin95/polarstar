@@ -359,6 +359,7 @@ func (EnvV1) EnvironmentClone(w http.ResponseWriter, r *http.Request) {
 		Image:     source.Image,
 		Clone:     source.Clone,
 		Resources: source.Resources,
+		DataDisks: source.DataDisks,
 		Project:   cloneEnvironmentProject(source.Project),
 		SSHKeys:   append([]string(nil), source.SSHKeys...),
 	}
@@ -388,6 +389,9 @@ func cloneEnvironmentProject(project schema.EnvironmentProject) schema.Environme
 // reports the same status and error codes. It returns an HTTP status and error
 // code plus the error when the request is invalid.
 func prepareEnvironmentPlan(req schema.Environment) (environmentPlan, int, string, error) {
+	if err := schema.ValidateEnvironmentDataDisks(req.DataDisks); err != nil {
+		return environmentPlan{}, http.StatusUnprocessableEntity, "invalid_data_disks", err
+	}
 	labels, labelErr := environmentLabels(req.Labels, 1)
 	if labelErr != nil {
 		return environmentPlan{}, 422, "invalid_labels", labelErr
@@ -938,6 +942,14 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 			Bus:    "virtio",
 			Clone:  clone,
 		}}
+	}
+	// Only the system disk is cloned. Blank images live in the guest directory
+	// and share the existing create rollback, deletion and TTL cleanup paths.
+	for i, disk := range req.DataDisks {
+		conf.Disks = append(conf.Disks, schema.Disk{
+			Size: strconv.Itoa(disk.SizeGiB), SizeUnit: "GiB", Bus: "virtio", Format: "qcow2",
+			Serial: fmt.Sprintf("polar-data-%d", i+1),
+		})
 	}
 	if len(plan.Overlays) > 0 {
 		if err := attachEnvironmentNetworks(conf, plan.Overlays); err != nil {

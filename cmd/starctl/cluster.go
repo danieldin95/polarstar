@@ -604,6 +604,7 @@ func (t clusterEnvironmentTask) id() string {
 // ready node that owns the template.
 func (c *commands) clusterEnvironmentCreate(args []string) int {
 	fs := flag.NewFlagSet("cluster environment create", flag.ContinueOnError)
+	dataDisks := environmentDiskFlags(fs)
 	fs.SetOutput(os.Stderr)
 	name := fs.String("name", "", "environment name")
 	node := fs.String("node", "", "target node (default: manager placement)")
@@ -710,6 +711,9 @@ func (c *commands) clusterEnvironmentCreate(args []string) int {
 	}
 	if len(resources) > 0 {
 		body["resources"] = resources
+	}
+	if len(*dataDisks) > 0 {
+		body["dataDisks"] = *dataDisks
 	}
 	raw, err := c.client.Post("/api/v1/cluster/environments", body)
 	if err != nil {

@@ -95,10 +95,10 @@ const environments = [
         networks: [{name: "k8s-net", provider: "vxlan-mesh", prefix: "10.77.0.0/24",
             mtu: 1450, vni: 10001}],
         members: [{name: "env-1", node: "node-a", template: "ubuntu-24.04",
-            clone: "linked", state: "shutoff", instance: "g-1", instanceName: "db-1",
+            clone: "linked", state: "shutoff", instance: "g-1", instanceName: "db-1", dataDisks: [{sizeGiB: 24}],
             networks: ["k8s-net"]},
         {name: "env-1-b", node: "node-a", template: "ubuntu-24.04",
-            clone: "linked", state: "running", instance: "g-4", instanceName: "db-2",
+            clone: "linked", state: "running", instance: "g-4", instanceName: "db-2", dataDisks: [{sizeGiB: 30}],
             networks: ["k8s-net"]}]},
     {node: "node-b", name: "env-2", owner: "bob", template: "rocky-9",
         project: {url: "git@github.com:acme/repo.git"}, instance: "", instanceName: "",
@@ -2865,6 +2865,12 @@ try {
     await check("choosing a node narrows the template list to that node", `
         $('#create-env-template option').first().val() === 'ubuntu-24.04'`);
     await evaluate("$('#create-env-name').val('env-new'); $('#create-env-clone').val('full')");
+    await click("#create-env-disks [data-add-disk]");
+    await evaluate("$('#create-env-disks input').val(0)");
+    await click("#env-wizard-next");
+    await check("a zero capacity data disk blocks the next step",
+        "$('[data-environment-error]').text().includes('GiB') && $('#create-env-steps a').first().hasClass('active')");
+    await evaluate("$('#create-env-disks input').val(16)");
     await click("#env-wizard-next");
     await waitFor("$('#create-env-steps a').eq(1).hasClass('active') && " +
         "!$('#create-env-pane-repository').hasClass('d-none')");
@@ -2941,7 +2947,7 @@ try {
         const post = tally.find((item) => item.method === "POST" &&
             item.path === "/api/v1/cluster/environments");
         assert.deepEqual(JSON.parse(post.body), {
-            name: "env-new", node: "node-a", template: "ubuntu-24.04", clone: "full",
+            name: "env-new", node: "node-a", template: "ubuntu-24.04", clone: "full", dataDisks: [{sizeGiB: 16}],
             project: {url: "ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs", ref: "refs/changes/18/98518/1",
                 path: "/home/ubuntu/app", postCreate: "make setup",
                 auth: {type: "ssh_deploy_key", secretRef: "ci-key"},
@@ -3004,6 +3010,13 @@ try {
                 host.scrollWidth <= host.clientWidth + 1;
         })()`);
     await click("#create-env-add-network");
+    await check("new requests start without data disks", "$('#create-modal [data-disk-row]').length === 0");
+    await click("#create-env-disks [data-add-disk]");
+    await click("#create-env-members [data-add-disk]");
+    await click("#create-env-members [data-add-disk]");
+    await click("#create-env-members [data-add-disk]");
+    await click("#create-env-members [data-remove-disk]");
+    await evaluate("$('#create-env-members [data-disk-row] input').last().val(32)");
     await check("the default environment lifetime is 365 days", "$('#create-env-ttl').val() === '365'");
     await evaluate("$('#create-env-ttl').val(366)");
     await click("#env-wizard-next");
@@ -3061,8 +3074,8 @@ try {
             name: "env-multi", ttl: "45d", node: "node-a", template: "ubuntu-24.04", clone: "linked",
             project: {url: "https://github.com/acme/app.git"},
             members: [
-                {name: "env-multi", template: "ubuntu-24.04", clone: "linked", networks: ["k8s-net", "lab3"]},
-                {name: "vm2", image: "ubuntu", clone: "linked", networks: ["k8s-net", "lab2"]},
+                {name: "env-multi", template: "ubuntu-24.04", clone: "linked", dataDisks: [{sizeGiB: 8}], networks: ["k8s-net", "lab3"]},
+                {name: "vm2", image: "ubuntu", clone: "linked", dataDisks: [{sizeGiB: 8}, {sizeGiB: 32}], networks: ["k8s-net", "lab2"]},
             ],
             networks: [
                 {name: "k8s-net", provider: "vxlan-mesh", prefix: "10.77.0.0/24", mtu: 1450},
@@ -3213,6 +3226,9 @@ try {
         "$('#create-env-ref').val() === 'main' && " +
         "$('#create-env-path').val() === '/srv/app' && " +
         "$('#create-env-networks [data-env-network-row]').length === 1");
+    await check("cloning restores independent disk sizes", `
+        $('#create-env-disks input').val() === '24' && $('#create-env-members [data-disk-row] input').val() === '30'`);
+    await evaluate("$('#create-env-members [data-disk-row] input').val(48)");
     await check("cloning opens the environment wizard pre-filled and editable", `
         $('#environment-detail-modal').length === 0 &&
         $('#create-modal').hasClass('show') &&
@@ -3265,8 +3281,8 @@ try {
             project: {url: "https://github.com/acme/repo2", ref: "main", path: "/srv/app2",
                 auth: {type: "ssh_deploy_key", secretRef: "ci-key"}},
             members: [
-                {name: "env-1-copy2", template: "ubuntu-24.04", clone: "full"},
-                {name: "env-1-b", template: "ubuntu-24.04", clone: "linked", node: "node-a"},
+                {name: "env-1-copy2", template: "ubuntu-24.04", clone: "full", dataDisks: [{sizeGiB: 24}]},
+                {name: "env-1-b", template: "ubuntu-24.04", clone: "linked", node: "node-a", dataDisks: [{sizeGiB: 48}]},
             ],
             networks: [
                 {name: "k8s-copy-net", provider: "vxlan-mesh", prefix: "10.88.0.0/24", mtu: 1450},

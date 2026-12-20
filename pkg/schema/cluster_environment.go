@@ -4,22 +4,23 @@ package schema
 // A member is materialised as its own single-VM environment on the node, named
 // <environment>-<member> (or just <environment> for the legacy single member).
 type ClusterEnvironmentMember struct {
-	Bootstrap    *BootstrapStatus     `json:"bootstrap,omitempty"` // Live response only.
-	Name         string               `json:"name"`
-	Labels       map[string]string    `json:"labels,omitempty"`
-	IP           string               `json:"ip,omitempty"`
-	IPs          []string             `json:"ips,omitempty"` // Same order as Networks. IP stays the primary address.
-	Networks     []string             `json:"networks,omitempty"`
-	Node         string               `json:"node,omitempty"`
-	Template     string               `json:"template,omitempty"`
-	Image        string               `json:"image,omitempty"`
-	Clone        string               `json:"clone,omitempty"`
-	Resources    EnvironmentResources `json:"resources,omitempty"`
-	Instance     string               `json:"instance,omitempty"`
-	InstanceName string               `json:"instanceName,omitempty"`
-	Owner        string               `json:"owner,omitempty"`
-	State        string               `json:"state,omitempty"`
-	Error        string               `json:"error,omitempty"`
+	Bootstrap    *BootstrapStatus      `json:"bootstrap,omitempty"` // Live response only.
+	Name         string                `json:"name"`
+	Labels       map[string]string     `json:"labels,omitempty"`
+	IP           string                `json:"ip,omitempty"`
+	IPs          []string              `json:"ips,omitempty"` // Same order as Networks. IP stays the primary address.
+	Networks     []string              `json:"networks,omitempty"`
+	Node         string                `json:"node,omitempty"`
+	Template     string                `json:"template,omitempty"`
+	Image        string                `json:"image,omitempty"`
+	Clone        string                `json:"clone,omitempty"`
+	Resources    EnvironmentResources  `json:"resources,omitempty"`
+	DataDisks    []EnvironmentDataDisk `json:"dataDisks,omitempty"`
+	Instance     string                `json:"instance,omitempty"`
+	InstanceName string                `json:"instanceName,omitempty"`
+	Owner        string                `json:"owner,omitempty"`
+	State        string                `json:"state,omitempty"`
+	Error        string                `json:"error,omitempty"`
 }
 
 // ClusterEnvironmentRecord is the manager-owned record of one cluster
@@ -57,6 +58,7 @@ type ClusterEnvironmentCreate struct {
 	Project   EnvironmentProject         `json:"project"`
 	SSHKeys   []string                   `json:"sshKeys,omitempty"`
 	Resources EnvironmentResources       `json:"resources,omitempty"`
+	DataDisks []EnvironmentDataDisk      `json:"dataDisks,omitempty"`
 	Members   []ClusterEnvironmentMember `json:"members,omitempty"`
 	Networks  []EnvironmentNetwork       `json:"networks,omitempty"`
 	// TTL ("2h") or an absolute ExpiresAt bounds the environment; setting both

@@ -153,7 +153,9 @@ func NewFileXML(disk *schema.Disk, dir, bus string, seq *diskSeq, created *[]str
 			}
 		}
 	}
-	return NewDiskXML("qcow2", file, bus, seq), nil
+	xml := NewDiskXML("qcow2", file, bus, seq)
+	xml.Serial = disk.Serial
+	return xml, nil
 }
 
 func Instance2XML(conf *schema.Instance, guestDir string, created *[]string) (compute.DomainXML, error) {
@@ -255,7 +257,11 @@ func buildInstanceXML(conf *schema.Instance, guestDir string, created *[]string)
 			obj = seq.cdrom(compute.DiskSourceXML{File: source}, cdBus)
 		} else {
 			var err error
-			if obj, err = NewFileXML(&disk, guestDir, diskBus, seq, created); err != nil {
+			bus := diskBus
+			if disk.Serial != "" {
+				bus = "virtio"
+			}
+			if obj, err = NewFileXML(&disk, guestDir, bus, seq, created); err != nil {
 				return dom, err
 			}
 		}

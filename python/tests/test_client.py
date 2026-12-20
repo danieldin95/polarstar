@@ -223,8 +223,9 @@ class ClientTests(unittest.TestCase):
                 ref="main", secret="project-key",
                 auto_url="git@github.com:acme/star-auto.git", auto_ref="auto-main",
                 auto_path="/home/ubuntu/star-auto", auto_dir=".star/auto",
-                auto_secret="auto-key")
+                auto_secret="auto-key", data_disks=[{"sizeGiB": 8}, {"sizeGiB": 32}])
             body = json.loads(srv.last()["body"])
+            self.assertEqual(body["dataDisks"], [{"sizeGiB": 8}, {"sizeGiB": 32}])
             project = body["project"]
             self.assertEqual(project["url"], "git@github.com:acme/app.git")
             self.assertEqual(project["auth"]["secretRef"], "project-key")
@@ -327,7 +328,7 @@ class ClientTests(unittest.TestCase):
             srv.route("POST", inst + "/action", (200, {}))
             srv.route("DELETE", inst, (200, {}))
             ls = LightStar(srv.url, token="lst_test")
-            spec = {"name": "lab", "template": "ubuntu"}
+            spec = {"name": "lab", "template": "ubuntu", "dataDisks": [{"sizeGiB": 8}]}
             self.assertEqual(ls.cluster_environment_create(spec)["taskId"], "ct-1")
             self.assertEqual(json.loads(srv.last()["body"]), spec)
             guest = ls.cluster_environment("lab")["members"][0]

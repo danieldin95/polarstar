@@ -200,6 +200,9 @@ guest = polar.cluster_guest(member["instance"], member["node"])
 print(guest["uuid"], guest["state"])
 ```
 
+单机环境可传 `data_disks=[{"sizeGiB": 8}, {"sizeGiB": 32}]` 添加两块空白数据盘。
+托管环境在 `spec` 或成员中填写 `dataDisks`，按顺序给每台对应实例独立建盘。
+
 用 `polar.cluster_environment_create(spec)` 提交[环境创建请求](../docs/automation-multi-node.md)。
 建机任务完成后，环境在 `bootstrapping` 期间仍在初始化。所有成员引导成功后才会变为 `ready`。
 出现 `bootstrap_failed` 或 `bootstrap_unknown` 时，检查成员的 `bootstrap` 字段，
@@ -333,7 +336,7 @@ except LightStarTimeout as err:
 | `secrets()` / `secret_create(name, type="ssh_deploy_key", public_key=None)` / `secret_delete(name, force=False)` | `/api/v1/secret*` | 需要 `secret:r`/`secret:rw` |
 | `secret_public_key(name)` | `GET /api/v1/secret/{name}/public-key` | 返回文本公钥 |
 | `environments()` / `environment(name)` / `environment_delete(name)` | `/api/v1/environment*` | 列表/详情/删除 |
-| `environment_create(name, project_url, template=None, image=None, ref=None, secret=None, ssh_keys=None, path=None, post_create=None, cpu=None, mem=None, wait=False, timeout=300, async_=False, auto_url=None, auto_ref=None, auto_path=None, auto_dir=None, auto_secret=None)` | `POST /api/v1/environment[?async=true]` | 建环境；`auto_*` 指定独立自动化仓库 |
+| `environment_create(name, project_url, template=None, image=None, ref=None, secret=None, ssh_keys=None, path=None, post_create=None, cpu=None, mem=None, wait=False, timeout=300, async_=False, auto_url=None, auto_ref=None, auto_path=None, auto_dir=None, auto_secret=None, data_disks=None)` | `POST /api/v1/environment[?async=true]` | 建环境；`auto_*` 指定独立自动化仓库 |
 | `environment_preflight(url, ref=None, secret_ref=None, auto_url=None, auto_ref=None, auto_secret_ref=None)` | `POST /api/v1/environment/preflight` | 单独探测项目仓库（及可选自动化仓库） |
 | `environment_ssh(name)` / `environment_wait(name, timeout=300)` | `GET .../ssh` | 环境 SSH 与就绪等待 |
 | `environment_log(name)` / `environment_log_follow(name, timeout=600)` | `GET .../log` | 引导日志/跟到结束 |

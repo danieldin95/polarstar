@@ -197,6 +197,9 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_ttl", err
 	}
 
+	if err := schema.ValidateEnvironmentDataDisks(req.DataDisks); err != nil {
+		return schema.ClusterEnvironmentRecord{}, 422, "invalid_data_disks", err
+	}
 	members := append([]schema.ClusterEnvironmentMember(nil), req.Members...)
 	if len(members) == 0 {
 		members = []schema.ClusterEnvironmentMember{{Name: req.Name, Labels: req.Labels}}
@@ -266,6 +269,13 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		if member.Resources == (schema.EnvironmentResources{}) {
 			member.Resources = req.Resources
 		}
+		// Omission inherits the defaults. An explicit [] opts out.
+		if member.DataDisks == nil {
+			member.DataDisks = slices.Clone(req.DataDisks)
+		}
+		if err := schema.ValidateEnvironmentDataDisks(member.DataDisks); err != nil {
+			return schema.ClusterEnvironmentRecord{}, 422, "invalid_data_disks", fmt.Errorf("instance %q: %w", member.Name, err)
+		}
 		member.Owner = user.Name
 		member.State = "creating"
 		member.Bootstrap = nil
@@ -319,9 +329,12 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_topology", err
 	}
 	for _, member := range members {
-		if len(member.Networks) > 1 {
+		if len(member.DataDisks) > 0 || len(member.Networks) > 1 {
 			node, _ := service.SERVICE.Cluster.Get(member.Node)
-			if !slices.Contains(node.Capabilities, schema.MultiNetworkCapability) {
+			if len(member.DataDisks) > 0 && !slices.Contains(node.Capabilities, schema.EnvironmentDataDisksCapability) {
+				return schema.ClusterEnvironmentRecord{}, http.StatusConflict, "unsupported_data_disks", fmt.Errorf("node %q does not support environment data disks", member.Node)
+			}
+			if len(member.Networks) > 1 && !slices.Contains(node.Capabilities, schema.MultiNetworkCapability) {
 				return schema.ClusterEnvironmentRecord{}, http.StatusConflict, "unsupported_topology", fmt.Errorf("node %q does not advertise multi-network environments", member.Node)
 			}
 		}
@@ -467,6 +480,11 @@ func pickClusterEnvironmentNode(members []schema.ClusterEnvironmentMember) (stri
 }
 
 func environmentPlacement(node schema.ClusterNode, members []schema.ClusterEnvironmentMember) int {
+	for _, member := range members {
+		if len(member.DataDisks) > 0 && !slices.Contains(node.Capabilities, schema.EnvironmentDataDisksCapability) {
+			return placementIncompatible
+		}
+	}
 	facts := schema.NodeFacts{}
 	ctx, cancel := context.WithTimeout(context.Background(), clusterReadTimeout)
 	defer cancel()
@@ -617,6 +635,11 @@ func runClusterEnvironmentCreate(taskID, name, owner string) {
 		body.Image = member.Image
 		body.Clone = member.Clone
 		body.Resources = member.Resources
+		body.DataDisks = member.DataDisks
+		if len(member.DataDisks) > 0 && !slices.Contains(node.Capabilities, schema.EnvironmentDataDisksCapability) {
+			fail("unsupported_data_disks", fmt.Errorf("node %q does not support environment data disks", member.Node))
+			return
+		}
 		attachments, err := clusterEnvironmentAttachments(record, taskID, member)
 		if err != nil {
 			fail("network_not_found", err)
@@ -658,7 +681,8 @@ func runClusterEnvironmentCreate(taskID, name, owner string) {
 		}
 		if index == 0 {
 			firstCreated = created
-			firstCreated.Labels = nil // Labels belong to each member, not to the shared spec.
+			firstCreated.DataDisks = nil // Members retain their own resolved disk lists.
+			firstCreated.Labels = nil    // Labels belong to each member, not to the shared spec.
 			firstCreated.Name, firstCreated.SegmentID = name, ""
 		}
 		createdMembers = append(createdMembers, member)
@@ -1016,6 +1040,8 @@ func (Cluster) CloneClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(source.Members) > 0 {
 		req.Node = source.Members[0].Node
+	} else {
+		req.DataDisks = source.Spec.DataDisks
 	}
 	for i, member := range source.Members {
 		// Only the implicit first name follows the environment on clone.

@@ -237,6 +237,7 @@ type GraphicsXML struct {
 }
 
 type DiskXML struct {
+	Serial  string        `xml:"serial,omitempty" json:"serial,omitempty"`
 	XMLName xml.Name      `xml:"disk" json:"-"`
 	Type    string        `xml:"type,attr" json:"type"`
 	Device  string        `xml:"device,attr" json:"device"`

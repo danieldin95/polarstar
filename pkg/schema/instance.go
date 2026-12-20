@@ -129,6 +129,8 @@ type ListInstance struct {
 }
 
 type Disk struct {
+	// Serial is assigned by the environment builder, never from client disk paths.
+	Serial     string   `json:"-"`
 	Domain     Instance `json:"domain"`
 	Seq        string   `json:"seq,omitempty"`       // configure
 	Name       string   `json:"name,omitempty"`      // disk name

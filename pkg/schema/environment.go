@@ -72,15 +72,16 @@ type EnvironmentResources struct {
 // source of the image, CPU, memory and initial user; the clone mode is chosen
 // per environment (linked unless the request asks for full).
 type Environment struct {
-	Labels    map[string]string    `json:"labels,omitempty"`
-	SegmentID string               `json:"segmentId,omitempty"` // node-owned identity for federated cleanup
-	Name      string               `json:"name"`
-	Template  string               `json:"template,omitempty"`
-	Image     string               `json:"image,omitempty"`
-	Clone     string               `json:"clone,omitempty"` // linked (default) or full
-	Resources EnvironmentResources `json:"resources,omitempty"`
-	Project   EnvironmentProject   `json:"project"`
-	SSHKeys   []string             `json:"sshKeys,omitempty"`
+	Labels    map[string]string     `json:"labels,omitempty"`
+	SegmentID string                `json:"segmentId,omitempty"` // node-owned identity for federated cleanup
+	Name      string                `json:"name"`
+	Template  string                `json:"template,omitempty"`
+	Image     string                `json:"image,omitempty"`
+	Clone     string                `json:"clone,omitempty"` // linked (default) or full
+	Resources EnvironmentResources  `json:"resources,omitempty"`
+	DataDisks []EnvironmentDataDisk `json:"dataDisks,omitempty"`
+	Project   EnvironmentProject    `json:"project"`
+	SSHKeys   []string              `json:"sshKeys,omitempty"`
 	// LoginUser is the guest user the bootstrap and postCreate run as. A rerun
 	// uses it instead of re-deriving it from a template that may have changed.
 	LoginUser    string `json:"loginUser,omitempty"`

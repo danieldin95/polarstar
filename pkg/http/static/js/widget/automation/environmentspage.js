@@ -1,3 +1,4 @@
+import {readDataDisks, renderDataDisks} from "./environmentdisks.js";
 import {architectureLabel} from "../../lib/architecture.js";
 import {AutomationPage} from "./page.js";
 import {I18N} from "../../lib/i18n.js";
@@ -120,6 +121,10 @@ class EnvironmentCreateWid extends FormModalWid {
                 this.showError(I18N.i("template required"));
                 return false;
             }
+            if (!readDataDisks(this.view)) {
+                this.showError(I18N.i("environment disks hint"));
+                return false;
+            }
         } else if (pos === 1 && value("projectUrl") === "") {
             this.showError(I18N.i("project url required"));
             this.view.find("[name='projectUrl']").focus();
@@ -169,6 +174,7 @@ class EnvironmentCreateWid extends FormModalWid {
         if (form && typeof form.reset === "function") {
             form.reset();
         }
+        renderDataDisks(this.view.find("[data-env-disks]"));
         this.resetBranchSelect(this.view.find("select[name='ref']"));
         this.resetBranchSelect(this.view.find("select[name='autoRef']"));
         this.renderSummary();
@@ -518,7 +524,9 @@ class EnvironmentCreateWid extends FormModalWid {
             }
             project.auto = auto;
         }
+        const disks = readDataDisks(this.view);
         return {
+            ...(disks?.length ? {dataDisks: disks} : {}),
             name: (values.name || "").trim(),
             template: values.template || "",
             clone: values.clone || "linked",
@@ -581,6 +589,8 @@ class EnvironmentCreateWid extends FormModalWid {
                                         <option value="full">{{'full clone' | i}}</option>
                                     </select>
                                 </div>
+                                <div class="col-12" data-env-disks></div>
+                                <small class="col-12 form-text text-muted">{{'environment disks hint' | i}}</small>
                                 <div id="envTemplateSummary" class="col-12 form-text text-muted mt-0 mb-0"></div>
                             </div>
                         </div>
@@ -1025,6 +1035,7 @@ export class EnvironmentsPage extends AutomationPage {
 
     create() {
         if (this.createWid.pending) return;
+        if (!this.createWid.validateStep(0)) return;
         const data = this.createWid.data();
         if (!data.name) {
             this.createWid.showError(I18N.i("environment name required"));

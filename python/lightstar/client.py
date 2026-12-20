@@ -582,7 +582,7 @@ class LightStar:
                            post_create=None, cpu=None, mem=None, clone=None,
                            wait=False, timeout=300, async_=False,
                            auto_url=None, auto_ref=None, auto_path=None,
-                           auto_dir=None, auto_secret=None):
+                           auto_dir=None, auto_secret=None, data_disks=None):
         """Create a project environment (guest + clone + optional postCreate).
 
         With ``wait=True`` the call blocks until the environment guest is
@@ -625,6 +625,8 @@ class LightStar:
                 body["resources"] = resources
         if ssh_keys:
             body["sshKeys"] = list(ssh_keys)
+        if data_disks:
+            body["dataDisks"] = list(data_disks)
         path_query = "?async=true" if async_ else ""
         created = self.request("POST", "/api/v1/environment" + path_query, body)
         if wait and not async_:

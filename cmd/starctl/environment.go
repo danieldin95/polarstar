@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/danieldin95/lightstar/pkg/schema"
 )
 
 // secret manages deploy keys used by project environments.
@@ -286,12 +289,26 @@ func (c *commands) environment(args []string) int {
 	}
 }
 
+func environmentDiskFlags(fs *flag.FlagSet) *[]schema.EnvironmentDataDisk {
+	var disks []schema.EnvironmentDataDisk
+	fs.Func("data-disk-gib", "blank data disk size in GiB per instance (repeatable)", func(value string) error {
+		size, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("expected a whole number of GiB")
+		}
+		disks = append(disks, schema.EnvironmentDataDisk{SizeGiB: size})
+		return schema.ValidateEnvironmentDataDisks(disks)
+	})
+	return &disks
+}
+
 func (c *commands) environmentCreate(args []string) int {
 	if len(args) == 0 {
 		return c.missing("environment create <name> --image <image> --project-url <url>")
 	}
 	name := args[0]
 	fs := flag.NewFlagSet("environment create", flag.ContinueOnError)
+	dataDisks := environmentDiskFlags(fs)
 	fs.SetOutput(os.Stderr)
 	image := fs.String("image", "", "")
 	templateName := fs.String("template", "", "")
@@ -364,6 +381,9 @@ func (c *commands) environmentCreate(args []string) int {
 	}
 	if len(keys) > 0 {
 		body["sshKeys"] = keys
+	}
+	if len(*dataDisks) > 0 {
+		body["dataDisks"] = *dataDisks
 	}
 	raw, err := c.client.Post("/api/v1/environment", body)
 	if err != nil {

@@ -212,7 +212,15 @@ P1 的 `pkg/http/api/cluster.go` 的 `Cluster.Environments` 只做 fan-out 聚�
 实现要点（与代码一致）：
 
 - manager 记录 `schema.ClusterEnvironmentRecord`（`{name,owner,state,taskId,error,spec,members,createdAt,updatedAt}`），API 返回时把 `spec`（`schema.Environment`）展平为 `ClusterEnvironment` 并附加 `node/managed/state/taskId/error/members`；`updatedAt` 只在 manager 落盘记录里，不在列表/详情响应中。
-- Phase B1 支持 `members[]` 多成员（字段为 `name/node/template/image/clone/resources`），每个成员映射为一个单 VM 节点环境，环境名为 `<环境>-<成员>`（单成员隐式成员仍为环境名）；不传 `members` 时继续用扁平 `template/image/clone` 生成隐式成员。成员名重复/非法返回 422 `invalid_member`，成员指定不同节点返回 422 `unsupported_topology`。
+- `dataDisks` 按顺序声明空白数据盘，适用于 `POST /api/v1/environment` 和
+  `POST /api/v1/cluster/environments`。例如 `"dataDisks":[{"sizeGiB":8},{"sizeGiB":32}]`。
+  每台实例在原系统盘外独立创建两块 qcow2 盘，virtio 序列号依次是 `polar-data-1`、
+  `polar-data-2`。请求中只需指定容量。每台最多 8 块，每块 1–16384 GiB，容量取整数。
+  成员省略该字段时继承顶层列表，显式列表完整替换默认值，`[]` 仅保留系统盘。
+  托管环境在 `members[].dataDisks` 返回各自的配置。克隆按配置创建空白盘，删除或 TTL 回收时
+  随实例清理。目标节点需上报 `environment-data-disks`。两种 `starctl` 创建命令都可追加
+  `--data-disk-gib 8 --data-disk-gib 32`。省略时沿用原来的单盘行为。
+- Phase B1 支持 `members[]` 多成员（字段为 `name/node/template/image/clone/resources/dataDisks`），每个成员映射为一个单 VM 节点环境，环境名为 `<环境>-<成员>`（单成员隐式成员仍为环境名）；不传 `members` 时继续用扁平 `template/image/clone` 生成隐式成员。成员名重复/非法返回 422 `invalid_member`，成员指定不同节点返回 422 `unsupported_topology`。
 - manager 账本记录资源创建状态。托管环境列表和详情还会查询成员本轮的引导进度，返回顶层 `bootstrap` 和 `members[].bootstrap`。顶层按失败、未知、运行中、等待、完成的优先级展示一个成员的状态，逐台排查时看成员的 `stage`、`state`、`exitCode`、`at`。
 - 建机完成后，等待引导或正在运行时环境为 `bootstrapping`，任一成员引导失败为 `bootstrap_failed`，无法核实身份、超时或无法读取日志时为 `bootstrap_unknown`。只有全部成员本轮引导成功并收到结束标记，环境才为 `ready`。成员已删除的环境仍为 `degraded`。
 - `bootstrap_failed` 保留客户机和日志，可以排查后重新引导。创建重试只适用于建机失败的 `failed` 环境。业务用例结果仍需单独检查。

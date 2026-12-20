@@ -1,3 +1,4 @@
+import {readDataDisks, renderDataDisks} from "../widget/automation/environmentdisks.js";
 import {architectureLabel} from "../lib/architecture.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {ClusterApi} from "../api/clusterapi.js";
@@ -133,6 +134,8 @@ function environmentMember(member, canReadGuest) {
         template: member.template ? String(member.template) : "",
         image: member.image ? String(member.image) : "",
         clone: member.clone ? String(member.clone) : "",
+        dataDisks: member.dataDisks || [],
+        dataDisksText: (member.dataDisks || []).map((d) => d.sizeGiB + " GiB").join(", "),
         resources: member.resources && typeof member.resources === "object" ? {...member.resources} : null,
         networksText: Array.isArray(member.networks) ? member.networks.map((net) => String(net)).join(", ") : "",
         instance,
@@ -233,6 +236,7 @@ function normalizeEnvironment(item) {
         template: template || "—",
         image: item.image ? String(item.image) : "",
         clone: item.clone ? String(item.clone) : "",
+        dataDisks: item.dataDisks || [],
         resources: item.resources && typeof item.resources === "object" ? {...item.resources} : null,
         sshKeys: Array.isArray(item.sshKeys) ? item.sshKeys.map((key) => String(key)) : [],
         projectURL,
@@ -318,7 +322,9 @@ const ENVIRONMENT_MEMBERS_TEMPLATE = `
                     <td class="cell-node-name text-nowrap">
                         <span class="node-name">{{member.node}}</span>
                     </td>
-                    <td>{{member.template !== '' ? member.template : (member.image !== '' ? member.image : '—')}}</td>
+                    <td>{{member.template !== '' ? member.template : (member.image !== '' ? member.image : '—')}}
+                        {{if member.dataDisksText}}<div class="small text-muted">{{'data disk' | i}} · {{member.dataDisksText}}</div>{{/if}}
+                    </td>
                     <td>{{member.clone !== '' ? member.clone : '—'}}</td>
                     <td>
                         {{if member.state}}
@@ -1257,6 +1263,8 @@ export class Environments extends EnvironmentPage {
                                         </div>
                                         <small id="env-labels-hint" class="form-text text-muted">{{'environment labels hint' | i}}</small>
                                     </div>
+                                    <div id="create-env-disks" data-env-disks></div>
+                                    <small class="form-text text-muted">{{'environment disks hint' | i}}</small>
                                     <div class="form-group mb-0 mt-3">
                                         <div class="d-flex align-items-center justify-content-between mb-1">
                                             <label id="create-env-instances-label" class="mb-0">{{'environment instances' | i}}</label>
@@ -1703,7 +1711,9 @@ export class Environments extends EnvironmentPage {
                               aria-label="${I18N.i("labels")}" aria-describedby="env-labels-hint" placeholder="worker=true, zone=west"></textarea>
                     <div class="input-group-append"><span class="input-group-text" data-node-count></span></div>
                 </div>
+                <div data-env-disks></div>
             </div>`);
+        renderDataDisks(row.find("[data-env-disks]"), member?.dataDisks);
         row.find("select[name=memberClone]").val(String(modal.find("select[name=clone]").val() || "linked"));
         if (member) {
             row.find("input[name=memberName]").val(String(member.name || ""));
@@ -1769,6 +1779,10 @@ export class Environments extends EnvironmentPage {
             }
             members.push(member);
         });
+        modal.find("[data-env-disks]").each((index, el) => {
+            const disks = readDataDisks($(el));
+            if (disks === null || disks.length) members[index].dataDisks = disks;
+        });
         modal.find("[name=firstMemberLabels], [name=memberLabels]").each((index, field) => {
             const labels = readInstanceLabels(field.value);
             if (labels === null || Object.keys(labels).length) members[index].labels = labels;
@@ -1801,6 +1815,9 @@ export class Environments extends EnvironmentPage {
         }
         const seen = new Set();
         for (const member of members) {
+            if (member.dataDisks === null) {
+                return (member.name || I18N.i("instance name")) + " · " + I18N.i("environment disks hint");
+            }
             if (member.labels === null) {
                 return (member.name || I18N.i("instance name")) + " · " + I18N.i("invalid instance labels");
             }
@@ -1886,6 +1903,7 @@ export class Environments extends EnvironmentPage {
         if (this.sshKeyPicker) {
             this.sshKeyPicker.setItems([]);
         }
+        renderDataDisks(modal.find("#create-env-disks"), source?.members?.[0]?.dataDisks ?? source?.dataDisks);
         this.pendingClone = source || null;
         this.cloneResources = source && source.resources && typeof source.resources === "object" &&
             Object.keys(source.resources).length > 0 ? {...source.resources} : null;
@@ -2364,8 +2382,9 @@ export class Environments extends EnvironmentPage {
         }
         if (members.length > 1 || members[0].name !== name) {
             body.members = members;
-        } else if (members[0].labels) {
-            body.labels = members[0].labels;
+        } else {
+            if (members[0].labels) body.labels = members[0].labels;
+            if (members[0].dataDisks) body.dataDisks = members[0].dataDisks;
         }
         if (node !== "") {
             body.node = node;

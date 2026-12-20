@@ -1019,6 +1019,13 @@ returns its ID, so creation continues in the background; the list shows the
 task ID under the state, and the detail page/dialog shows the task's state,
 stage, progress and error.
 
+Use **Add data disk** below each instance's labels to add blank disks. Each
+starts at 8 GiB. Edit the sizes or remove disks before creation. Each instance
+supports up to eight data disks of 1–16384 whole GiB each. The template or image
+still supplies the system disk. Cloning creates fresh blank disks of the same
+sizes. Deleting a VM removes its disks. Upgrade the manager and ensure target
+nodes advertise `environment-data-disks` before requesting disks.
+
 Separate optional **instance labels** with commas or newlines, for example
 `worker=true, zone=east`. Use `\,` for a literal comma in a value.
 Bootstrap writes them to `/etc/polar` along with the total instance count
