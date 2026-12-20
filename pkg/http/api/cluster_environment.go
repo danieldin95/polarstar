@@ -268,6 +268,7 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		}
 		member.Owner = user.Name
 		member.State = "creating"
+		member.Bootstrap = nil
 		member.Error = ""
 		member.Instance = ""
 		member.InstanceName = ""
@@ -730,7 +731,9 @@ func (Cluster) ClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ResponseJson(w, managedClusterEnvironmentItem(record))
+	items := []schema.ClusterEnvironment{managedClusterEnvironmentItem(record)}
+	enrichEnvironmentBootstrap(r.Context(), items, clusterReadTimeout)
+	ResponseJson(w, items[0])
 }
 
 // errEnvironmentBusy and errEnvironmentNodeMissing let the delete handler map
@@ -1154,7 +1157,7 @@ func managedClusterEnvironmentItem(record schema.ClusterEnvironmentRecord) schem
 		State:       record.State,
 		TaskID:      record.TaskID,
 		Error:       record.Error,
-		Members:     record.Members,
+		Members:     slices.Clone(record.Members),
 		Networks:    networks,
 	}
 }

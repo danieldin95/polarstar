@@ -74,7 +74,7 @@ OVN 方案还会在每台 VM 安装 OVS，并在 Kubernetes 的 `openstack` 命�
 
 ## 验证 Kubernetes 和 OVN
 
-在环境详情逐台打开 **Bootstrap Log**。ENV 的 `ready` 表示虚拟机已启动。
+在环境详情逐台打开 **Bootstrap Log**。所有实例引导成功后，ENV 才会显示 `ready`。
 检查每个实例的创建后命令已成功完成，且日志中各有一行 `automation_RESULT rc=0`。
 登录 master 后执行以下命令。
 

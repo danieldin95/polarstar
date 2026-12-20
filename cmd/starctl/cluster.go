@@ -529,16 +529,17 @@ type clusterEnvironmentProject struct {
 
 // clusterEnvironmentMember is one placed member of a managed environment.
 type clusterEnvironmentMember struct {
-	IP           string `json:"ip"`
-	Name         string `json:"name"`
-	Node         string `json:"node"`
-	Template     string `json:"template"`
-	Image        string `json:"image"`
-	Clone        string `json:"clone"`
-	Instance     string `json:"instance"`
-	InstanceName string `json:"instanceName"`
-	State        string `json:"state"`
-	Error        string `json:"error"`
+	Bootstrap    *schema.BootstrapStatus `json:"bootstrap"`
+	IP           string                  `json:"ip"`
+	Name         string                  `json:"name"`
+	Node         string                  `json:"node"`
+	Template     string                  `json:"template"`
+	Image        string                  `json:"image"`
+	Clone        string                  `json:"clone"`
+	Instance     string                  `json:"instance"`
+	InstanceName string                  `json:"instanceName"`
+	State        string                  `json:"state"`
+	Error        string                  `json:"error"`
 }
 
 // clusterEnvironmentItem is the managed record returned by
@@ -966,12 +967,19 @@ func (c *commands) renderClusterEnvironment(item clusterEnvironmentItem) {
 	}
 	fmt.Println()
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "INSTANCE\tNODE\tTEMPLATE\tSTATE\tGUEST\tPRIVATE-IP")
+	fmt.Fprintln(w, "INSTANCE\tNODE\tTEMPLATE\tSTATE\tGUEST\tPRIVATE-IP\tBOOTSTRAP")
 	for _, member := range item.Members {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+		progress := ""
+		if b := member.Bootstrap; b != nil {
+			progress = strings.TrimSpace(b.Stage + " " + b.State)
+			if b.State == "failed" {
+				progress += fmt.Sprintf(" (rc=%d)", b.ExitCode)
+			}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			dash(member.Name), dash(member.Node),
 			dash(firstNonEmpty(member.Template, member.Image)),
-			dash(member.State), dash(environmentMemberInstance(member)), dash(member.IP))
+			dash(member.State), dash(environmentMemberInstance(member)), dash(member.IP), dash(progress))
 	}
 	_ = w.Flush()
 	for _, member := range item.Members {

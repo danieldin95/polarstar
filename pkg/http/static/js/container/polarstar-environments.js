@@ -37,16 +37,17 @@ function readInstanceLabels(text) {
     return Object.fromEntries(entries);
 }
 
-// Environment states are manager task phases; map them onto the shared status
-// classes so the list and the detail badge scan like the guest/network tables.
+// Map provisioning and bootstrap states onto the shared guest status classes.
 function environmentStateClass(state) {
     const value = String(state || "").toLowerCase();
     switch (value) {
     case "ready":
         return "st-active";
+    case "bootstrap_failed":
     case "failed":
     case "error":
         return "st-crashed";
+    case "bootstrapping":
     case "creating":
     case "pending":
     case "deleting":
@@ -75,6 +76,17 @@ function taskStateLabel(state) {
     const key = `task state ${value}`;
     const text = I18N.i(key);
     return text === key ? String(state || "") : text;
+}
+
+function bootstrapProgress(bootstrap) {
+    if (!bootstrap) return "";
+    if (bootstrap.state === "pending") return I18N.i("bootstrap not started");
+    if (bootstrap.state === "unknown") return "";
+    const parts = [bootstrap.stage, taskStateLabel(bootstrap.state)];
+    if (bootstrap.state === "failed") {
+        parts.push(I18N.i("bootstrap exit code") + " " + bootstrap.exitCode);
+    }
+    return parts.filter(Boolean).join(" · ");
 }
 
 // Unique non-empty values in their original order (member node names).
@@ -133,6 +145,7 @@ function environmentMember(member, canReadGuest) {
         state,
         stateClass: environmentStateClass(state),
         stateLabel: environmentStateLabel(state),
+        bootstrapText: bootstrapProgress(member.bootstrap),
         error: member.error ? String(member.error) : "",
     };
 }
@@ -245,6 +258,7 @@ function normalizeEnvironment(item) {
         state,
         stateClass: environmentStateClass(state),
         stateLabel: state ? environmentStateLabel(state) : "—",
+        bootstrapText: bootstrapProgress(item.bootstrap),
         taskID,
         error,
         expiresAt: Number.isFinite(expiry) ? new Date(expiry).toLocaleString() : "",
@@ -310,6 +324,9 @@ const ENVIRONMENT_MEMBERS_TEMPLATE = `
                         {{if member.state}}
                         <span class="{{member.stateClass}}" data-state="{{member.state}}">{{member.stateLabel}}</span>
                         {{else if !member.error}}—{{/if}}
+                        {{if member.bootstrapText}}
+                        <div class="small text-muted mt-1" data-member-bootstrap>{{member.bootstrapText}}</div>
+                        {{/if}}
                         {{if member.error}}
                         <div class="text-danger small text-break mt-1" data-member-error>{{member.error}}</div>
                         {{/if}}
@@ -844,6 +861,9 @@ export class Environments extends EnvironmentPage {
                     {{if v.state}}
                     <span class="{{v.stateClass}}" data-state="{{v.state}}"
                           {{if v.error}}title="{{v.error}}"{{/if}}>{{v.stateLabel}}</span>
+                    {{if v.bootstrapText && v.state !== 'ready'}}
+                    <div class="small text-muted" data-environment-bootstrap>{{v.bootstrapText}}</div>
+                    {{/if}}
                     {{if v.managed && v.writable && v.state === 'failed'}}
                     <button type="button" class="btn btn-outline-warning btn-sm ml-2"
                             data-environment-retry="{{v.name}}" title="{{'retry environment' | i}}"
@@ -2478,7 +2498,34 @@ export class EnvironmentDetail extends EnvironmentPage {
         </div>`, {name: this.name, node: ""});
     }
 
+    destroy() {
+        window.clearTimeout(this.bootstrapTimer);
+        super.destroy();
+    }
+
+    // Follow provisioning and guest initialization without replacing an open
+    // renewal form or the button that will regain focus after a log dialog.
+    trackBootstrap(seq) {
+        if (!this.alive || seq !== this.seq || !this.view?.managed) return;
+        if (!["creating", "bootstrapping", "bootstrap_unknown"].includes(this.view.state) &&
+            !this.view.members.some((m) => m.state === "bootstrapping")) return;
+        const busy = () => document.hidden || $(".modal.show").length ||
+            $(this.id("#env-renew")).is(":visible");
+        this.bootstrapTimer = window.setTimeout(() => {
+            if (busy()) return this.trackBootstrap(seq);
+            this.api.environment(this.name, (resp) => {
+                if (!this.alive || seq !== this.seq) return;
+                if (!busy()) {
+                    this.view = normalizeEnvironment(resp);
+                    this.apply(this.view);
+                }
+                this.trackBootstrap(seq);
+            }, () => this.trackBootstrap(seq));
+        }, 5000);
+    }
+
     refresh() {
+        window.clearTimeout(this.bootstrapTimer);
         const seq = ++this.seq;
         this.view = null;
         $(this.id("#env-state")).attr("class", "res-state st-unknown").text("—");
@@ -2491,6 +2538,7 @@ export class EnvironmentDetail extends EnvironmentPage {
             }
             this.view = normalizeEnvironment(resp);
             this.apply(this.view);
+            this.trackBootstrap(seq);
         }, (err) => {
             if (!this.alive || seq !== this.seq) {
                 return;

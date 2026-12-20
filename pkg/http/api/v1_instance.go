@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/bootstrap"
 	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/event"
 	"github.com/danieldin95/lightstar/pkg/libstar"
@@ -788,6 +790,32 @@ func validSSHPublicKey(key string) bool {
 	return false
 }
 
+// PolarStar can request bootstrap progress along with the identity it verifies.
+// Keep the transcript on the node unless the caller explicitly requests logs.
+type instanceBootstrapView struct {
+	UUID      string                  `json:"uuid"`
+	Name      string                  `json:"name"`
+	Owner     string                  `json:"owner"`
+	Labels    map[string]string       `json:"labels"`
+	Bootstrap *schema.BootstrapStatus `json:"bootstrap,omitempty"`
+}
+
+func guestBootstrapStatus(dom *compute.Domain) bootstrap.Status {
+	path, err := consoleLogFor(dom)
+	if err != nil {
+		return bootstrap.Status{State: "unknown"}
+	}
+	text, _, err := readConsoleLog(path, environmentLogLimit)
+	if os.IsNotExist(err) {
+		return bootstrap.Status{State: "pending"}
+	}
+	if err != nil {
+		return bootstrap.Status{State: "unknown"}
+	}
+	status, _, _ := bootstrap.ParseConsole(text)
+	return status
+}
+
 // Get returns one guest by UUID or name, with its automation metadata applied.
 // Automation clients poll it after an action to read the resulting state.
 func (InstanceV1) Get(w http.ResponseWriter, r *http.Request) {
@@ -805,6 +833,15 @@ func (InstanceV1) Get(w http.ResponseWriter, r *http.Request) {
 	defer dom.Free()
 	if !CanAccessInstance(&user, dom.UUID, dom.Name) {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "access to instance denied")
+		return
+	}
+	if GetQueryOne(r, "view") == "bootstrap" {
+		// A status poll needs neither disk inspection nor DHCP lease discovery.
+		inst := schema.Instance{UUID: dom.UUID, Name: dom.Name}
+		loadInstanceMeta(&inst)
+		status := guestBootstrapStatus(dom)
+		ResponseJson(w, instanceBootstrapView{UUID: inst.UUID, Name: inst.Name,
+			Owner: inst.Owner, Labels: inst.Labels, Bootstrap: &status})
 		return
 	}
 	inst := compute.NewInstance(*dom)

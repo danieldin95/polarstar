@@ -44,7 +44,8 @@ python3 "$RUN" check
 ## 结果与交付
 
 - `run`、`clone`、`follow` 默认等待 6 小时，可用 `--timeout 秒数` 调整。
-  `ct-` 任务 `done` 和环境 `ready` 表示建机完成。继续等每个成员的 bootstrap 结束。
+  `ct-` 任务 `done` 表示建机完成。托管环境在全部成员引导成功后才进入 `ready`。
+  继续核对每个成员的日志和用例结果。
 - 仅当成员的 `post-create` 阶段 `done` 且收到唯一的 `automation_RESULT rc=0`
   时判该成员通过。自定义摘要如 `API_TEST_RESULT rc=0` 使用 `--job API_TEST`。
   非零为用例失败，bootstrap 失败单独报告。仅完成 clone、缺少摘要或摘要重复均为

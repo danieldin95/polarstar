@@ -145,7 +145,9 @@ func TestClusterEnvironmentLifecycle(t *testing.T) {
 			managed = &list.Items[index]
 		}
 	}
-	if managed == nil || !managed.Managed || managed.State != "ready" || managed.Node != "node-a" {
+	// This node confirms creation but exposes no guest or bootstrap evidence.
+	if managed == nil || !managed.Managed || managed.State != "bootstrap_unknown" || managed.Node != "node-a" ||
+		managed.Bootstrap == nil || managed.Bootstrap.State != "unknown" {
 		t.Fatalf("managed item = %+v", managed)
 	}
 

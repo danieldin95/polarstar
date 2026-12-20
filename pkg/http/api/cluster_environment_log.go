@@ -1,10 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/bootstrap"
@@ -47,25 +47,29 @@ func (Cluster) ClusterEnvironmentLog(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "environment member not found")
 		return
 	}
-	target, ok := verifyEnvironmentGuest(w, r, record.Owner, record.Name, record.Members[index])
-	if !ok {
+	target, err := verifyEnvironmentGuest(r.Context(), record.Owner, record.Name, record.Members[index], false)
+	if err != nil {
+		writeEnvironmentGuestError(w, err)
 		return
 	}
-	path := "/api/v1/instance/" + url.PathEscape(target.guest.UUID) + "/logs/bootstrap"
-	raw, err := nodeRequestRawContext(r.Context(), target.node, http.MethodGet, path, nil, clusterReadTimeout)
+	payload.Status, payload.Log, payload.Truncated, err = readEnvironmentBootstrap(r.Context(), target)
 	if err != nil {
-		// Only the node's explicit missing-transcript response means pending.
-		if probe := asProbeError(err); probe.status != http.StatusNotFound || probe.nodeCode != "log_not_found" {
-			writeEnvironmentGuestError(w, err)
-			return
-		}
-	} else {
-		payload.Status, payload.Log, payload.Truncated = bootstrap.ParseConsole(string(raw))
-		// A completed clone can still be followed by post-create. Wait for
-		// the script's final marker before reporting success to pollers.
-		if payload.Status.State == "done" && !strings.Contains(payload.Log, bootstrap.ConsoleMarker+" end") {
-			payload.Status.State = "running"
-		}
+		writeEnvironmentGuestError(w, err)
+		return
 	}
 	ResponseJson(w, payload)
+}
+
+func readEnvironmentBootstrap(ctx context.Context, target *environmentGuest) (bootstrap.Status, string, bool, error) {
+	path := "/api/v1/instance/" + url.PathEscape(target.guest.UUID) + "/logs/bootstrap"
+	raw, err := nodeRequestRawContext(ctx, target.node, http.MethodGet, path, nil, clusterReadTimeout)
+	if err != nil {
+		// Only the node's explicit missing-transcript response means pending.
+		if probe := asProbeError(err); probe.status == http.StatusNotFound && probe.nodeCode == "log_not_found" {
+			return bootstrap.Status{State: "pending"}, "", false, nil
+		}
+		return bootstrap.Status{State: "unknown"}, "", false, err
+	}
+	status, log, truncated := bootstrap.ParseConsole(string(raw))
+	return status, log, truncated, nil
 }

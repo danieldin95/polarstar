@@ -4,6 +4,7 @@ package schema
 // A member is materialised as its own single-VM environment on the node, named
 // <environment>-<member> (or just <environment> for the legacy single member).
 type ClusterEnvironmentMember struct {
+	Bootstrap    *BootstrapStatus     `json:"bootstrap,omitempty"` // Live response only.
 	Name         string               `json:"name"`
 	Labels       map[string]string    `json:"labels,omitempty"`
 	IP           string               `json:"ip,omitempty"`

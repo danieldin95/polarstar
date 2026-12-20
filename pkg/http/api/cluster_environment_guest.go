@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,7 +12,7 @@ import (
 
 type environmentGuest struct {
 	node  schema.ClusterNode
-	guest schema.Instance
+	guest instanceBootstrapView
 }
 
 func guestNotFound(w http.ResponseWriter) {
@@ -20,47 +21,48 @@ func guestNotFound(w http.ResponseWriter) {
 
 // Check both the manager's placement and the node's live automation identity.
 // Neither a matching name nor an assignment in the guest ledger grants access.
-func verifyEnvironmentGuest(w http.ResponseWriter, r *http.Request, owner, environment string, member schema.ClusterEnvironmentMember) (*environmentGuest, bool) {
+func verifyEnvironmentGuest(ctx context.Context, owner, environment string, member schema.ClusterEnvironmentMember, includeBootstrap bool) (*environmentGuest, error) {
+	missing := &clusterTargetError{http.StatusNotFound, "instance_not_found", "environment guest not found"}
 	owner = normalizeResourceOwner(owner)
 	if environment == "" || normalizeResourceOwner(member.Owner) != owner || member.State != "ready" ||
 		!service.ValidCatalogName(member.Instance) || member.InstanceName == "" ||
 		strings.TrimSpace(member.Node) == "" || member.Node == schema.LocalNodeName {
-		guestNotFound(w)
-		return nil, false
+		return nil, missing
 	}
 	if assigned := clusterOwnerFor(member.Node, member.Instance); assigned != "" && assigned != owner {
-		guestNotFound(w)
-		return nil, false
+		return nil, missing
 	}
-	node, ok := clusterTargetNode(w, r, member.Node)
-	if !ok {
-		return nil, false
+	node, failure := remoteTargetNode(member.Node, http.MethodGet)
+	if failure != nil {
+		return nil, failure
 	}
 	if node.AuthType == schema.NodeAuthLegacyBasic || node.Status.State == schema.NodeStateLegacy {
-		ErrorJson(w, http.StatusConflict, "capability_missing", "node does not support environment guests")
-		return nil, false
+		return nil, &clusterTargetError{http.StatusConflict, "capability_missing", "node does not support environment guests"}
 	}
 	// The v1 instance view includes the automation owner and environment label.
 	// The cluster guest view replaces that owner with a separate ledger.
-	var guest schema.Instance
+	var guest instanceBootstrapView
 	path := "/api/v1/instance/" + url.PathEscape(member.Instance)
-	if err := nodeRequestJSONContext(r.Context(), node, http.MethodGet, path, nil, &guest, clusterReadTimeout); err != nil {
-		writeEnvironmentGuestError(w, err)
-		return nil, false
+	if includeBootstrap {
+		path += "?view=bootstrap"
+	}
+	if err := nodeRequestJSONContext(ctx, node, http.MethodGet, path, nil, &guest, clusterReadTimeout); err != nil {
+		return nil, err
 	}
 	if guest.UUID != member.Instance || guest.Name != member.InstanceName ||
 		normalizeResourceOwner(guest.Owner) != owner ||
 		guest.Labels[EnvironmentLabel] != clusterMemberEnvironmentName(environment, member.Name) {
-		guestNotFound(w)
-		return nil, false
+		return nil, missing
 	}
-	guest.CloudInit = nil
-	guest.Graphics = nil
-	return &environmentGuest{node: node, guest: guest}, true
+	return &environmentGuest{node: node, guest: guest}, nil
 }
 
 // Do not relay node error bodies, which can include local paths or credentials.
 func writeEnvironmentGuestError(w http.ResponseWriter, err error) {
+	if failure, ok := err.(*clusterTargetError); ok {
+		ErrorJson(w, failure.status, failure.code, failure.message)
+		return
+	}
 	probe := asProbeError(err)
 	switch {
 	case probe.status == http.StatusNotFound && (probe.nodeCode == "not_found" || probe.nodeCode == "instance_not_found"):

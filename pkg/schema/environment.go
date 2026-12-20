@@ -1,5 +1,15 @@
 package schema
 
+// BootstrapStatus is the last bootstrap stage seen in the console transcript. State is
+// "running" while a stage executes, "done" once the whole bootstrap finished
+// and "failed" when a stage exited non-zero.
+type BootstrapStatus struct {
+	Stage    string `json:"stage,omitempty"`
+	State    string `json:"state"`
+	ExitCode int    `json:"exitCode"`
+	At       string `json:"at,omitempty"`
+}
+
 // Secret is an encrypted credential used to bootstrap a project inside a
 // guest. Generated deploy keys include an encrypted private key; imported
 // login public keys contain no private credential. APIs return public data.

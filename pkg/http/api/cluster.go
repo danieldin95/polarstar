@@ -1836,25 +1836,37 @@ func clusterTargetNode(w http.ResponseWriter, r *http.Request, name string) (sch
 		}
 		return schema.ClusterNode{Name: schema.LocalNodeName}, true
 	}
-	node, ok := service.SERVICE.Cluster.Get(name)
-	if !ok {
-		ErrorJson(w, http.StatusNotFound, "node_not_found", "node not found")
-		return schema.ClusterNode{}, false
-	}
-	if node.Disabled {
-		ErrorJson(w, http.StatusConflict, "node_disabled", "node is disabled")
-		return schema.ClusterNode{}, false
-	}
-	if node.Status.Quarantined || node.Status.State == schema.NodeStateQuarantined {
-		ErrorJson(w, http.StatusConflict, "node_quarantined", "node is quarantined")
-		return schema.ClusterNode{}, false
-	}
-	if (node.Status.Maintenance || node.Status.State == schema.NodeStateMaintenance) && r.Method != http.MethodGet && r.Method != http.MethodHead {
-		ErrorJson(w, http.StatusConflict, "node_maintenance",
-			"node is in maintenance; only lifecycle operations are allowed")
+	node, err := remoteTargetNode(name, r.Method)
+	if err != nil {
+		ErrorJson(w, err.status, err.code, err.message)
 		return schema.ClusterNode{}, false
 	}
 	return node, true
+}
+
+type clusterTargetError struct {
+	status        int
+	code, message string
+}
+
+func (e *clusterTargetError) Error() string { return e.message }
+
+func remoteTargetNode(name, method string) (schema.ClusterNode, *clusterTargetError) {
+	node, ok := service.SERVICE.Cluster.Get(name)
+	if !ok {
+		return schema.ClusterNode{}, &clusterTargetError{http.StatusNotFound, "node_not_found", "node not found"}
+	}
+	if node.Disabled {
+		return schema.ClusterNode{}, &clusterTargetError{http.StatusConflict, "node_disabled", "node is disabled"}
+	}
+	if node.Status.Quarantined || node.Status.State == schema.NodeStateQuarantined {
+		return schema.ClusterNode{}, &clusterTargetError{http.StatusConflict, "node_quarantined", "node is quarantined"}
+	}
+	if (node.Status.Maintenance || node.Status.State == schema.NodeStateMaintenance) && method != http.MethodGet && method != http.MethodHead {
+		return schema.ClusterNode{}, &clusterTargetError{http.StatusConflict, "node_maintenance",
+			"node is in maintenance; only lifecycle operations are allowed"}
+	}
+	return node, nil
 }
 
 // DisableNode parks a node: it stays registered but is skipped by the probe
@@ -2790,7 +2802,7 @@ func (Cluster) Environments(w http.ResponseWriter, r *http.Request) {
 			item := managedClusterEnvironmentItem(record)
 			items = append(items, item)
 		}
-		writeClusterEnvironments(w, q, items, nil, nil)
+		writeClusterEnvironments(w, r, q, items, nil, nil)
 		return
 	}
 	var itemsLock sync.Mutex
@@ -2833,10 +2845,10 @@ func (Cluster) Environments(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items = owned
-	writeClusterEnvironments(w, q, items, results, errs)
+	writeClusterEnvironments(w, r, q, items, results, errs)
 }
 
-func writeClusterEnvironments(w http.ResponseWriter, q clusterQuery, items []schema.ClusterEnvironment,
+func writeClusterEnvironments(w http.ResponseWriter, r *http.Request, q clusterQuery, items []schema.ClusterEnvironment,
 	results []schema.ClusterNodeResult, errs []schema.ClusterError) {
 	if len(q.nodes) != 0 {
 		filtered := items[:0]
@@ -2857,6 +2869,7 @@ func writeClusterEnvironments(w http.ResponseWriter, q clusterQuery, items []sch
 		func(item schema.ClusterEnvironment) string { return item.CreatedAt })
 	total := len(items)
 	page := pageSlice(items, q.offset, q.limit)
+	enrichEnvironmentBootstrap(r.Context(), page, q.timeout)
 	ResponseJson(w, schema.ListClusterEnvironment{
 		SuggestedSubnets: suggestedVXLANSubnets(nil),
 		Items:            page,

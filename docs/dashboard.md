@@ -1094,7 +1094,8 @@ This example uses two VMs. For multiple workers, OVN or PostgreSQL, see the
    The master runs `kubeadm init`, installs Flannel and waits for both nodes to
    be ready. The worker retrieves the join information and runs `kubeadm join`.
 4. Check placement and both bootstrap logs in the environment detail view.
-   Environment state `ready` only confirms VM startup. Look for
+   The environment reaches `ready` when every member completes bootstrap.
+   If bootstrap fails, the instance table shows the stage and exit code. Look for
    `automation_RESULT rc=0` in each log. Connect to `k8s-dev-master` through
    the guest link and run `kubectl get nodes -o wide`. Check both nodes are
    `Ready` with the private IPs above. Run `kubectl get pods -A -o wide` to

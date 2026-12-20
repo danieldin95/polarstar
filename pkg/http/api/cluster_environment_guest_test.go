@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,6 +46,7 @@ func TestClusterEnvironmentLog(t *testing.T) {
 		state, text string
 	}{
 		{"pending", "booting"},
+		{"running", consoleTranscript("clone", "done", 0, "old") + "== star-bootstrap start new-run\n"},
 		{"running", strings.TrimSuffix(consoleTranscript("clone", "running", 0, "fetching"), "== star-bootstrap end 2026-12-08T06:00:40Z\n")},
 		{"running", strings.TrimSuffix(consoleTranscript("clone", "done", 0, "cloned"), "== star-bootstrap end 2026-12-08T06:00:40Z\n")},
 		{"failed", consoleTranscript("clone", "failed", 128, "clone failed")},
@@ -56,6 +58,34 @@ func TestClusterEnvironmentLog(t *testing.T) {
 			w := serveAPI(manager, bearerTokenRequest("GET", path, runner.Token, ""))
 			if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("log = %d %s", w.Code, w.Body.String())
+			}
+			expected := map[string]string{"pending": "bootstrapping", "running": "bootstrapping", "failed": "bootstrap_failed", "done": "ready"}
+			for _, endpoint := range []string{"/api/v1/cluster/environments/lab", "/api/v1/cluster/environments"} {
+				resp := serveAPI(manager, bearerTokenRequest("GET", endpoint, runner.Token, ""))
+				var env schema.ClusterEnvironment
+				if strings.HasSuffix(endpoint, "/lab") {
+					if err := json.Unmarshal(resp.Body.Bytes(), &env); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					var list schema.ListClusterEnvironment
+					if err := json.Unmarshal(resp.Body.Bytes(), &list); err != nil || len(list.Items) != 1 {
+						t.Fatalf("list = %s", resp.Body)
+					}
+					env = list.Items[0]
+				}
+				if resp.Code != 200 || env.State != expected[tc.state] || env.Bootstrap == nil ||
+					env.Bootstrap.State != tc.state || len(env.Members) != 1 || env.Members[0].State != env.State ||
+					env.Members[0].Bootstrap == nil || *env.Members[0].Bootstrap != *env.Bootstrap ||
+					strings.Contains(resp.Body.String(), "== star-bootstrap") || strings.Contains(resp.Body.String(), "clone failed") {
+					t.Fatalf("%s = %d %s", endpoint, resp.Code, resp.Body)
+				}
+				if tc.state == "failed" && (env.Bootstrap.Stage != "clone" || env.Bootstrap.ExitCode != 128) {
+					t.Fatalf("failure missing: %+v", env.Bootstrap)
+				}
+			}
+			if record, _ := store.Get("lab"); record.Members[0].Bootstrap != nil || record.Members[0].State != "ready" {
+				t.Fatal("live status overwrote the provisioning ledger")
 			}
 			got := decodeLog(t, w.Body.Bytes())
 			if got.Name != "lab" || got.Bootstrap.State != tc.state || strings.Contains(got.Log, "Linux version") ||
@@ -306,4 +336,76 @@ func TestClusterEnvironmentGuestNameReuse(t *testing.T) {
 		}
 	}
 	expectNoCapturedRequest(t, calls)
+}
+
+func TestClusterEnvironmentBootstrapAcrossMembers(t *testing.T) {
+	password := v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	store, _, _, _ := clusterEnvironmentFixture(t)
+	record := environmentTestRecord()
+	record.Members = append(record.Members, schema.ClusterEnvironmentMember{
+		Node: "a", Name: "db", Instance: "uuid-db", InstanceName: "lab-db", Owner: "bob", State: "ready"})
+	if err := store.Add(record); err != nil {
+		t.Fatal(err)
+	}
+	router := tokenRoleRouter(true)
+	Cluster{}.Router(router)
+	token := createTokenAsAdmin(t, router, password, `{"name":"owner","user":"bob","scopes":["env:rw"]}`).Token
+	// Simulate a node that ignores ?view=bootstrap during a rolling upgrade.
+	guest := func(name, uuid string) schema.Instance {
+		return schema.Instance{UUID: uuid, Name: name, Owner: "bob", Labels: map[string]string{EnvironmentLabel: name}}
+	}
+	db := guest("lab-db", "uuid-db")
+	dbLog := consoleTranscript("post-create", "failed", 42, "private output")
+	const base = "/api/v1/instance/"
+	node, _ := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET " + base + "uuid-1":                jsonReply(guest("lab-worker", "uuid-1")),
+		"GET " + base + "uuid-1/logs/bootstrap": statusReply(200, consoleTranscript("clone", "done", 0, "ok")),
+		"GET " + base + "uuid-db":               jsonReply(&db),
+		"GET " + base + "uuid-db/logs/bootstrap": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(dbLog))
+		},
+	})
+	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: node.URL, Token: "node-secret"})
+	check := func(want string) {
+		t.Helper()
+		resp := serveAPI(router, bearerTokenRequest("GET", "/api/v1/cluster/environments/lab", token, ""))
+		var env schema.ClusterEnvironment
+		if err := json.Unmarshal(resp.Body.Bytes(), &env); err != nil || resp.Code != 200 ||
+			env.State != want || len(env.Members) != 2 || env.Members[0].State != "ready" ||
+			env.Members[1].State != want || strings.Contains(resp.Body.String(), "private output") {
+			t.Fatalf("want %s, got %d %s", want, resp.Code, resp.Body)
+		}
+	}
+	check("bootstrap_failed")
+	dbLog += "== star-bootstrap start rerun\n"
+	check("bootstrapping")
+	dbLog += consoleTranscript("post-create", "done", 0, "ok")
+	check("ready")
+	db.Owner = "someone-else"
+	check("bootstrap_unknown")
+}
+
+func TestEnvironmentBootstrapRequiresAllExpectedStages(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		project schema.EnvironmentProject
+		status  schema.BootstrapStatus
+		want    string
+	}{
+		{"plain clone", schema.EnvironmentProject{}, schema.BootstrapStatus{Stage: "clone", State: "done"}, "ready"},
+		{"missing hook", schema.EnvironmentProject{PostCreate: "install"}, schema.BootstrapStatus{Stage: "clone", State: "done"}, "bootstrap_unknown"},
+		{"auto checkout only", schema.EnvironmentProject{Auto: &schema.EnvironmentAuto{}}, schema.BootstrapStatus{Stage: "clone-auto", State: "done"}, "bootstrap_unknown"},
+		{"nonzero exit", schema.EnvironmentProject{}, schema.BootstrapStatus{Stage: "post-create", State: "done", ExitCode: 1}, "bootstrap_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := managedClusterEnvironmentItem(environmentTestRecord())
+			env.Project = tc.project
+			env.Members[0].Bootstrap = &tc.status
+			aggregateEnvironmentBootstrap(&env)
+			if env.State != tc.want || env.Members[0].State != tc.want {
+				t.Fatalf("environment = %s, member = %s, want %s", env.State, env.Members[0].State, tc.want)
+			}
+		})
+	}
 }

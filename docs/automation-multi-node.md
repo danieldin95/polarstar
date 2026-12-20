@@ -213,7 +213,9 @@ P1 的 `pkg/http/api/cluster.go` 的 `Cluster.Environments` 只做 fan-out 聚�
 
 - manager 记录 `schema.ClusterEnvironmentRecord`（`{name,owner,state,taskId,error,spec,members,createdAt,updatedAt}`），API 返回时把 `spec`（`schema.Environment`）展平为 `ClusterEnvironment` 并附加 `node/managed/state/taskId/error/members`；`updatedAt` 只在 manager 落盘记录里，不在列表/详情响应中。
 - Phase B1 支持 `members[]` 多成员（字段为 `name/node/template/image/clone/resources`），每个成员映射为一个单 VM 节点环境，环境名为 `<环境>-<成员>`（单成员隐式成员仍为环境名）；不传 `members` 时继续用扁平 `template/image/clone` 生成隐式成员。成员名重复/非法返回 422 `invalid_member`，成员指定不同节点返回 422 `unsupported_topology`。
-- 成员状态只有 `creating/ready/failed`；manager 记录状态只有 `creating/ready/failed`（`deleting` 为后续阶段预留）。
+- manager 账本记录资源创建状态。托管环境列表和详情还会查询成员本轮的引导进度，返回顶层 `bootstrap` 和 `members[].bootstrap`。顶层按失败、未知、运行中、等待、完成的优先级展示一个成员的状态，逐台排查时看成员的 `stage`、`state`、`exitCode`、`at`。
+- 建机完成后，等待引导或正在运行时环境为 `bootstrapping`，任一成员引导失败为 `bootstrap_failed`，无法核实身份、超时或无法读取日志时为 `bootstrap_unknown`。只有全部成员本轮引导成功并收到结束标记，环境才为 `ready`。成员已删除的环境仍为 `degraded`。
+- `bootstrap_failed` 保留客户机和日志，可以排查后重新引导。创建重试只适用于建机失败的 `failed` 环境。业务用例结果仍需单独检查。
 - 没有 `networks[]`/`links[]`/`cleanupPolicy`/`status` 嵌套；这些是 Phase B/C 的增量字段，Phase A 请求里出现会被忽略。
 - `managed:true` 只表示 manager 托管记录；节点本地未托管环境在列表里 `managed:false` 并保留 `node` 字段。
 
@@ -274,7 +276,7 @@ starctl --url https://polarstar.example.com:10011 token create env-ci --group en
 | --- | --- | --- | --- |
 | POST | `/api/v1/cluster/environments` | 创建托管环境（单成员/多成员；成员模板可选 VXLAN 网络） | **同步校验/放置后**返回 202 `{taskId:"ct-…",name,state:"pending"}`；未声明网络且模板未选 VXLAN 时多成员必须共享一个节点，否则 422 `unsupported_topology`；模板选中 VXLAN 网络（或声明环境私有 `networks[]`）时成员可跨节点；同名 409 `already_exists` |
 | GET | `/api/v1/cluster/environments` | 聚合列表：托管环境 + 节点本地未托管环境 | 复用聚合读参数（`nodes`/`node`、`label`、`state`、`tenant`、`sort`、`limit`、`offset`、`partial`、`fresh`、`timeoutMs`）；托管记录 `managed:true`，同名节点本地项被隐藏 |
-| GET | `/api/v1/cluster/environments/{name}` | 托管环境详情（成员/状态/任务） | 只查 manager 账本；未托管（仅节点本地）返回 404 `not_found` |
+| GET | `/api/v1/cluster/environments/{name}` | 托管环境详情（成员/状态/任务） | 按 manager 账本核对成员并查询引导进度，未托管（仅节点本地）返回 404 `not_found` |
 | GET | `/api/v1/cluster/environments/{name}/log` | 读取成员的 bootstrap 日志 | 多成员必填 `?member=<成员名>`，返回 `bootstrap`、`log`、`checkedAt` 和可选的 `truncated`。未开始时为 `pending`，不返回完整串口日志 |
 | DELETE | `/api/v1/cluster/environments/{name}` | 删除托管环境并回收成员/网段 | 创建中返回 409 `environment_busy`；先调节点 automation 删除成员（带 `?segmentId=` 防误删新分配），再删除各节点拓扑段，最后删 manager 记录；段回收失败保留记录并标 `partial`/`cleanup_failed` |
 | POST | `/api/v1/cluster/environments/{name}/renew` | 续约 | 提交 `{"ttl":"90d"}` 或 `expiresAt`，最长从续约起 365 天，须延长原期限 |
@@ -379,7 +381,7 @@ Phase C 网络与模板语义（2026-12-17 改造）：
 - Phase A 的 `ct-` 任务就是 manager `pkg/task` 的任务，只是 ID 前缀由 `t-` 变为 `ct-`（`task.CreatePrefix("ct-", …)`）。响应字段为现有任务形状：`{id,op,target,user,state,stage,progress,error,errorCode,items,createdAt,startedAt,finishedAt}`，**没有** `node`/`members[]` 字段；成员信息在环境记录里。
 - 任务列表/详情只过滤 `ct-` 前缀：`GET /api/v1/cluster/tasks`、`GET /api/v1/cluster/tasks/{ct-id}`；非管理员只能看到自己的任务，`t-`/不存在返回 404。CLI 没有单独的 `cluster tasks` 子命令，`cluster environment create/clone` 会打印 `ct-`，可用 curl 查询任务进度。
 - Phase A 的任务 stage 只有 `create`（进行中）与 `done`；Phase C 带共享网段时为 `network`（建段）→ `create`（建成员）→ `done`；错误码取节点错误映射（`node_auth`/`node_unavailable`/`node_timeout`/`node_error`/`capability_missing` 等），段失败为 `segment_failed`，清理失败为 `cleanup_failed`。
-- 节点同步创建时，manager 的 `ct-` 任务完成表示客户机已创建。继续查询成员的 `/log`，以 `bootstrap.state` 的 `done` 或 `failed` 判断引导结果。PolarStar 使用已登记的节点凭据按 UUID 核对客户机并读取 `/api/v1/instance/{uuid}/logs/bootstrap`。节点凭据须能读取该实例和日志。
+- 节点同步创建时，manager 的 `ct-` 任务完成表示客户机已创建。等待环境详情的 `state` 变成 `ready` 再开始依赖引导的操作。PolarStar 使用节点凭据请求 `/api/v1/instance/{uuid}?view=bootstrap` 核对客户机身份并读取状态。旧节点未返回状态时，再读取 `/api/v1/instance/{uuid}/logs/bootstrap`。节点凭据须能读取该实例和日志。
 - `env:rw` 支持[本账号客户机读写及证据包采集](api-permissions.md#54-聚合读与-typed-写)。读取 SSH 连接信息不授予 WebSSH 或通用代理权限。
 - `GET /api/v1/cluster/events`（P2）把各节点 SSE 按 `ce-<seq>` 合并；Phase A 只轮询任务/环境详情，不依赖集群事件。
 
@@ -549,7 +551,7 @@ Phase A 已实现：
 - **`ct-` 任务**：manager 的 `pkg/task` 任务，ID 前缀由 `t-` 改为 `ct-`（`task.CreatePrefix`）；字段就是现有 `Task`：`{id,op,target,user,state,stage,progress,error,errorCode,items,createdAt,startedAt,finishedAt}`，没有额外的 `node/members/environment` 字段。
 - **阶段**：只有 `create`（进行中）与 `done`；`progress` 0 → 100。失败时 `state=failed` 并写 `errorCode/error`（节点错误映射）。
 - **持久化**：manager 的 `tasks.json`（`cmd/polarstar` 启动时 `task.Init`），与节点 `tasks.json` 分离；任务列表/详情只暴露 `ct-` 前缀，非管理员只看到自己的任务。
-- **子任务**：Phase A 节点侧同步创建，**没有**节点 `t-` 子任务，`members[]` 也不带 `taskId`；环境记录里的成员状态（`creating/ready/failed`）就是进度来源。
+- **子任务**：Phase A 节点侧同步创建，**没有**节点 `t-` 子任务，`members[]` 也不带 `taskId`；成员的 `state` 和 `bootstrap` 字段分别展示部署状态和引导进度。
 - **事件**：Phase A 没有单独的集群事件流（manager 任务状态变化不发布会话事件）；消费方轮询 `/api/v1/cluster/tasks/{ct-id}` 或环境详情。
 
 Phase B/C 目标：

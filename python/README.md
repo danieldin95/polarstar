@@ -201,8 +201,9 @@ print(guest["uuid"], guest["state"])
 ```
 
 用 `polar.cluster_environment_create(spec)` 提交[环境创建请求](../docs/automation-multi-node.md)。
-环境变为 `ready` 后，克隆和初始化脚本仍可能运行。只读当前进度时使用
-`polar.cluster_environment_log(name, member=...)`。引导失败时检查 `bootstrap` 和 `log`。
+建机任务完成后，环境在 `bootstrapping` 期间仍在初始化。所有成员引导成功后才会变为 `ready`。
+出现 `bootstrap_failed` 或 `bootstrap_unknown` 时，检查成员的 `bootstrap` 字段，
+用 `polar.cluster_environment_log(name, member=...)` 查看日志。用例结果仍需单独核对。
 
 电源操作使用 `polar.cluster_guest_action(uuid, node, "start")`。
 `polar.cluster_guest_delete(uuid, node)` 只删除已关机的成员，环境随后标记为 `degraded`。

@@ -47,6 +47,19 @@ class PolarStarEnvTests(unittest.TestCase):
                 payload = {"bootstrap": {"stage": stage, "state": state}, "log": log}
                 self.assertEqual(self.runner["verdict"](payload, "automation"), expected)
 
+    def test_follow_reads_bootstrap_after_provisioning(self):
+        for state, result in (("bootstrapping", 0), ("bootstrap_failed", 1), ("bootstrap_unknown", 0)):
+            with self.subTest(state=state):
+                polar = Mock()
+                polar.cluster_environment.return_value = {"state": state, "members": [{"name": "db"}]}
+                polar.cluster_environment_log_follow.return_value = {
+                    "bootstrap": {"stage": "post-create", "state": "failed" if result else "done"},
+                    "log": "automation_RESULT rc=0"}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = self.runner["follow"](polar, "demo", None, Mock(timeout=30, job="automation"))
+                self.assertEqual(rc, result)
+                polar.cluster_environment_log_follow.assert_called_once()
+
     def test_failed_cluster_task_stops_before_reading_logs(self):
         polar = Mock()
         polar.request.return_value = {"state": "failed", "target": "demo"}

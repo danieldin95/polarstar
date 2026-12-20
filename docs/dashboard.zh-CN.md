@@ -839,7 +839,8 @@ SSH 公钥。管理面在同一个 `ct-` 任务中按顺序创建各实例，后
    如果是脚本，客户机操作系统会调用脚本首行声明的解释器，例如 `#!/bin/bash` 或 `#!/usr/bin/env python3`。
    两台客户机执行同一脚本。master 执行 `kubeadm init`、安装
    Flannel 并等待两个节点就绪，worker 获取加入信息后执行 `kubeadm join`。
-4. 打开环境详情，核对实例所在节点并分别查看引导日志。环境 `ready` 只表示虚拟机已启动。
+4. 打开环境详情，核对实例所在节点并分别查看引导日志。环境在所有成员引导成功后才会显示 `ready`。
+   若显示引导失败，可在实例表查看失败阶段和退出码。
    两份日志均应有 `automation_RESULT rc=0`。通过客户机链接登录 `k8s-dev-master`，
    执行 `kubectl get nodes -o wide`，确认两个节点均为 `Ready`，且 INTERNAL-IP 与上面的
    私网地址一致。用 `kubectl get pods -A -o wide` 检查系统组件。

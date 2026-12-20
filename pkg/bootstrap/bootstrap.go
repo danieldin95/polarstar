@@ -1062,15 +1062,8 @@ else console=; fi`,
 	return strings.Join(script, "\n"), writeFiles, nil
 }
 
-// Status is the last bootstrap stage seen in the console transcript. State is
-// "running" while a stage executes, "done" once the whole bootstrap finished
-// and "failed" when a stage exited non-zero.
-type Status struct {
-	Stage    string `json:"stage,omitempty"`
-	State    string `json:"state"`
-	ExitCode int    `json:"exitCode"`
-	At       string `json:"at,omitempty"`
-}
+// Status is the bootstrap progress exposed by the environment APIs.
+type Status = schema.BootstrapStatus
 
 // ParseConsole extracts the bootstrap transcript and its current stage from the
 // host-side serial console log. The console also carries kernel and cloud-init
@@ -1099,6 +1092,7 @@ func ParseConsole(text string) (Status, string, bool) {
 		}
 		start, truncated = firstStage, true
 	}
+	status.State = "running"
 	stop := len(lines)
 	if end > start {
 		// Everything after the end marker is cloud-init's own output.
@@ -1108,6 +1102,13 @@ func ParseConsole(text string) (Status, string, bool) {
 		if strings.Contains(lines[i], ConsoleMarker+" stage=") {
 			status = parseMarkers(lines[i])
 		}
+	}
+	// A successful stage can be followed by clone-auto or post-create.
+	// Only the end of this run confirms that all stages finished.
+	if status.ExitCode != 0 {
+		status.State = "failed"
+	} else if status.State == "done" && end <= start {
+		status.State = "running"
 	}
 	transcript := strings.TrimRight(strings.Join(lines[start:stop], "\n"), "\n")
 	return status, transcript, truncated

@@ -2593,8 +2593,16 @@ try {
     // A managed environment is an asynchronous ct- task: the create dialog
     // posts the definition and the detail page shows the task, the project and
     // the member guest the manager placed.
+    const beforeBootstrap = environments[0];
+    const failureStatus = {state: "bootstrap_failed", bootstrap: {stage: "post-create", state: "failed", exitCode: 42}};
+    environments[0] = {...beforeBootstrap, ...failureStatus, members: [
+        beforeBootstrap.members[0], {...beforeBootstrap.members[1], ...failureStatus},
+    ]};
     await evaluate("location.hash = '#/environments'");
     await waitFor("$('#table-body .js-row').length === 2 && $('#create').length === 1");
+    await check("environment list exposes a failed bootstrap", `
+        $('#table-body tr[data-name="env-1"]').attr('data-state') === 'bootstrap_failed' &&
+        $('#table-body [data-environment-bootstrap]').text().includes('post-create · Failed · Exit code 42')`);
     await check("environment names link to the dedicated detail page", `
         $('#create').text().includes('Create environment') &&
         $('#table-body .js-environment-detail').length === 2 &&
@@ -2611,9 +2619,24 @@ try {
         await click("#env-bundles-modal [data-diag-close]");
         await waitFor("$('.modal-backdrop').length === 0");
     }
+    const failedBootstrap = environments[0];
+    const runningStatus = {state: "bootstrapping", bootstrap: {stage: "post-create", state: "running"}};
+    environments[0] = {...beforeBootstrap, ...runningStatus, members: [
+        beforeBootstrap.members[0], {...beforeBootstrap.members[1], ...runningStatus},
+    ]};
     await click('#table-body tr[data-name="env-1"] .js-environment-detail');
     await waitFor("location.hash === '#/environments/env-1' && $('#env-title').text() === 'env-1' && " +
         "$('#env-task-state').text() === 'Completed (100%)'");
+    await check("a completed create task can still be bootstrapping", `
+        $('#env-state').text() === 'Bootstrapping' &&
+        $('#env-body table [data-member-bootstrap]').text().includes('post-create · Running')`);
+    environments[0] = failedBootstrap;
+    await waitFor("$('#env-state').attr('data-state') === 'bootstrap_failed' && $('#env-task-state').text() === 'Completed (100%)'");
+    await check("bootstrap failure identifies the stage without offering a create retry", `
+        $('#env-state').text() === 'Bootstrap failed' &&
+        $('#env-body table [data-member-bootstrap]').text().includes('post-create · Failed · Exit code 42') &&
+        !$('#env-actions [data-action=retry]').length`);
+    environments[0] = beforeBootstrap;
     await check("managed environment detail page shows overview-style facts and instances", `
         document.title.includes('env-1 · node-a') &&
         $('#env-node').text().trim() === 'node-a' &&

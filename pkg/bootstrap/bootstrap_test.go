@@ -598,6 +598,9 @@ func TestParseConsole(t *testing.T) {
 	status, transcript, cut = ParseConsole(ConsoleMarker + " start 2026-12-08T06:00:00Z\n" +
 		"(Reading database ... 5%\r(Reading database ... 50%)\r\n" +
 		ConsoleMarker + " stage=clone state=done rc=0 at=2026-12-08T06:00:40Z\n")
+	if status.State != "running" || status.Stage != "clone" {
+		t.Fatalf("stage completion before end marker = %+v", status)
+	}
 	if strings.Contains(transcript, "\r") || !strings.Contains(transcript, "(Reading database ... 50%)") {
 		t.Fatalf("transcript kept carriage returns: %q", transcript)
 	}

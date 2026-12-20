@@ -142,7 +142,8 @@ def follow(polar, name, task_id, args):
             raise ValueError("同名环境的任务 ID 已变化，停止跟踪")
     emit(name=name, taskId=env.get("taskId"), environment=env["state"],
          expiresAt=env.get("expiresAt"), error=env.get("error"))
-    if env["state"] != "ready" or not env.get("members"):
+    # Bootstrap can still be running, or have failed with useful member logs.
+    if env["state"] not in ("ready", "bootstrapping", "bootstrap_failed", "bootstrap_unknown") or not env.get("members"):
         return 1
     passed = True
     for member in env["members"]:
