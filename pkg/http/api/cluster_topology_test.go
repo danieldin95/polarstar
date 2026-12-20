@@ -41,6 +41,7 @@ type vxlanTestNode struct {
 	log            *vxlanCallLog
 	envs           map[string]schema.Environment
 	segments       map[int]schema.TopologySegment
+	multi          []schema.EnvironmentAttachment
 	attachments    map[string]schema.EnvironmentAttachment
 	templates      map[string]schema.Template
 	failSegment    bool
@@ -148,6 +149,15 @@ func (n *vxlanTestNode) serve(t *testing.T, w http.ResponseWriter, r *http.Reque
 			return
 		}
 		env := req.Environment
+		if len(req.Attachments) > 0 {
+			for _, a := range req.Attachments {
+				if spec, ok := n.segments[a.VNI]; !ok || spec.ID != a.ID || a.IP == "" {
+					t.Errorf("unverified segment: %+v", a)
+				}
+			}
+			n.multi = req.Attachments
+			env.SegmentID = req.Attachments[0].ID
+		}
 		if req.Attachment != nil {
 			env.SegmentID = req.Attachment.ID
 			n.attachments[env.Name] = *req.Attachment
@@ -249,12 +259,12 @@ func vxlanManagerFixture(t *testing.T) (*service.ClusterEnvironments, *vxlanTest
 	nodeB, serverB := newVXLANTestNode(t, "node-b", log)
 	injectNode(t, cluster, schema.ClusterNode{
 		Name: "node-a", URL: serverA.URL, Token: "tok",
-		Labels: map[string]string{"vxlan-ip": "192.0.2.1"},
+		Labels: map[string]string{"vxlan-ip": "192.0.2.1"}, Capabilities: []string{schema.MultiNetworkCapability},
 		Status: schema.NodeStatus{State: schema.NodeStateReady},
 	})
 	injectNode(t, cluster, schema.ClusterNode{
 		Name: "node-b", URL: serverB.URL, Token: "tok",
-		Labels: map[string]string{"vxlan-ip": "192.0.2.2"},
+		Labels: map[string]string{"vxlan-ip": "192.0.2.2"}, Capabilities: []string{schema.MultiNetworkCapability},
 		Status: schema.NodeStatus{State: schema.NodeStateReady},
 	})
 	return store, nodeA, nodeB, serverA, serverB, log, password
@@ -325,7 +335,9 @@ func TestPrepareEnvironmentNetwork(t *testing.T) {
 		members []schema.ClusterEnvironmentMember
 	}{
 		{"links", schema.ClusterEnvironmentCreate{Networks: req.Networks, Links: []interface{}{map[string]string{"from": "a"}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
-		{"multiple networks", schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{Name: "a"}, {Name: "b"}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
+		{"too many networks", schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{}, {}, {}, {}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
+		{"overlap", schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{Prefix: "10.77.0.0/24"}, {Prefix: "10.77.0.0/25"}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
+		{"duplicate network", schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{Name: "a"}, {Name: "a"}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
 		{"unknown provider", schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{Provider: "openlan"}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
 		{"dhcp", schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{DHCP: true}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
 		{"bad network name", schema.ClusterEnvironmentCreate{Networks: []schema.EnvironmentNetwork{{Name: "../lab"}}}, []schema.ClusterEnvironmentMember{{Node: "node-a"}}},
@@ -355,6 +367,53 @@ func TestPrepareEnvironmentNetwork(t *testing.T) {
 			t.Fatal("duplicate underlay accepted")
 		}
 	})
+}
+
+func TestClusterEnvironmentThreeNetworks(t *testing.T) {
+	store, a, b, _, _, _, password := vxlanManagerFixture(t)
+	router := federationRouter()
+	base := "http://lightstar/api/v1/cluster/environments"
+	call := func(method, path, body string) {
+		w := serveAPI(router, basicRequest(method, base+path, "admin", password, body))
+		if w.Code < 200 || w.Code >= 300 {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
+		}
+	}
+	call("POST", "", `{"name":"multi","project":{"url":"https://example.com/app.git"},"template":"ubuntu",
+		"members":[{"name":"first","node":"node-a"},{"name":"second","node":"node-b","image":"rocky","networks":["lab","storage"]}],
+		"networks":[{"name":"lab"},{"name":"data","vni":10000},{"name":"storage"}]}`)
+	for _, name := range []string{"multi", "copy"} {
+		record := waitClusterEnvironment(t, store, name, func(r schema.ClusterEnvironmentRecord) bool { return r.State != "creating" })
+		if record.State != "ready" || len(record.Networks) != 3 || len(record.Members[0].IPs) != 3 || record.Members[1].Image != "rocky" ||
+			len(record.Members[1].IPs) != 2 || record.Members[1].IPs[1] != "10.79.0.3" || len(record.Networks[1].Segments) != 1 {
+			t.Fatalf("unexpected multi-network state: %+v", record)
+		}
+		expiry, err := time.Parse(time.RFC3339, record.ExpiresAt)
+		if err != nil || time.Until(expiry) < 364*24*time.Hour || time.Until(expiry) > schema.MaxEnvironmentTTL {
+			t.Fatal(record.ExpiresAt)
+		}
+		for i, node := range []*vxlanTestNode{a, b} {
+			node.mu.Lock()
+			if len(node.multi) != 3-i || node.multi[0].IP != record.Members[i].IP {
+				t.Errorf("attachments: %+v", node.multi)
+			}
+			node.mu.Unlock()
+		}
+		if name == "multi" {
+			if record.Networks[0].VNI == 10000 || record.Networks[1].VNI != 10000 {
+				t.Fatalf("VNI allocation: %+v", record.Networks)
+			}
+			call("POST", "/multi/clone", `{"name":"copy"}`)
+		}
+	}
+	for _, name := range []string{"multi", "copy"} {
+		call("DELETE", "/"+name, "")
+	}
+	for _, node := range []*vxlanTestNode{a, b} {
+		if guests, segments := node.counts(); guests+segments != 0 {
+			t.Fatalf("leaks: %d guests %d segments", guests, segments)
+		}
+	}
 }
 
 func TestClusterEnvironmentVXLANLifecycle(t *testing.T) {
@@ -471,6 +530,48 @@ func TestClusterEnvironmentVXLANLifecycle(t *testing.T) {
 	}
 	if lastMemberDelete > firstSegmentDelete {
 		t.Fatalf("members must be deleted before segments: %v", events)
+	}
+}
+
+func TestClusterEnvironmentCrossNodeKubernetes(t *testing.T) {
+	store, nodeA, nodeB, _, _, _, password := vxlanManagerFixture(t)
+	// Match the wizard: the first member inherits the top-level node,
+	// the worker overrides placement, and both run the same project entry.
+	body := `{"name":"k8s-dev","node":"node-a","template":"ubuntu","clone":"linked",
+		"project":{"url":"https://example.org/k8s-env.git","postCreate":"bash k8s/postcreate.sh"},
+		"members":[{"name":"master","template":"ubuntu","clone":"linked"},
+		           {"name":"worker","node":"node-b","template":"ubuntu-b","clone":"linked"}],
+		"networks":[{"name":"lab","provider":"vxlan-mesh","prefix":"10.77.0.0/24","mtu":1450}]}`
+	w := serveAPI(federationRouter(), basicRequest(http.MethodPost,
+		"http://lightstar/api/v1/cluster/environments", "admin", password, body))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create = %d %s", w.Code, w.Body.String())
+	}
+	record := waitClusterEnvironment(t, store, "k8s-dev", func(record schema.ClusterEnvironmentRecord) bool {
+		return record.State == "ready"
+	})
+	if len(record.Networks) != 1 || len(record.Networks[0].Segments) != 2 {
+		t.Fatalf("expected a private segment on both nodes, got %+v", record.Networks)
+	}
+	for _, want := range []struct {
+		node                     *vxlanTestNode
+		host, template, ip, peer string
+	}{
+		{nodeA, "k8s-dev-master", "ubuntu", "10.77.0.2", "192.0.2.2"},
+		{nodeB, "k8s-dev-worker", "ubuntu-b", "10.77.0.3", "192.0.2.1"},
+	} {
+		env, ok := want.node.environment(want.host)
+		if !ok || env.Template != want.template || env.Project.PostCreate != "bash k8s/postcreate.sh" {
+			t.Fatalf("%s missing or wrong template/bootstrap command", want.host)
+		}
+		nic, ok := want.node.attachment(want.host)
+		if !ok || nic.IP != want.ip || nic.VNI != record.Networks[0].VNI {
+			t.Fatalf("%s attachment = %+v", want.host, nic)
+		}
+		seg, ok := want.node.segment(nic.VNI)
+		if !ok || len(seg.Peers) != 1 || seg.Peers[0] != want.peer {
+			t.Fatalf("%s segment = %+v", want.host, seg)
+		}
 	}
 }
 

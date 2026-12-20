@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/schema"
@@ -133,10 +134,16 @@ func newClusterNetworkID() (string, error) {
 	return "cn-" + hex.EncodeToString(raw[:]), nil
 }
 
+// Protect the read of both allocation ledgers until the new record is saved.
+var clusterVNIReservation sync.Mutex
+
 // allocateClusterVXLANVNI reserves a VNI against both manager-owned VXLAN
 // networks and the legacy environment-created networks.
-func allocateClusterVXLANVNI(requested int) (int, error) {
+func allocateClusterVXLANVNI(requested int, reserved ...int) (int, error) {
 	used := make(map[int]bool)
+	for _, id := range reserved {
+		used[id] = true
+	}
 	for _, record := range clusterEnvironmentStore().List("") {
 		for _, network := range record.Networks {
 			used[network.VNI] = true
@@ -273,6 +280,14 @@ func createClusterVXLANNetwork(w http.ResponseWriter, body schema.ClusterNetwork
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_topology", err.Error())
 		return
 	}
+	// Release the reservation lock before making any node requests.
+	clusterVNIReservation.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			clusterVNIReservation.Unlock()
+		}
+	}()
 	vni, err := allocateClusterVXLANVNI(body.VNI)
 	if err != nil {
 		code := "vni_exhausted"
@@ -317,6 +332,8 @@ func createClusterVXLANNetwork(w http.ResponseWriter, body schema.ClusterNetwork
 		ErrorJson(w, http.StatusInternalServerError, "network_create_failed", err.Error())
 		return
 	}
+	locked = false
+	clusterVNIReservation.Unlock()
 	for index := range record.Segments {
 		segment := record.Segments[index]
 		_ = clusterNetworkStore().Update(name, func(rec *schema.ClusterNetworkRecord) {
@@ -546,8 +563,8 @@ func clusterEnvironmentSegmentID(record schema.ClusterEnvironmentRecord) (string
 	return record.TaskID, nil
 }
 
-func clusterEnvironmentAttachment(record schema.ClusterEnvironmentRecord, taskID string,
-	member schema.ClusterEnvironmentMember) (*schema.EnvironmentAttachment, error) {
+func clusterEnvironmentAttachments(record schema.ClusterEnvironmentRecord, taskID string,
+	member schema.ClusterEnvironmentMember) ([]schema.EnvironmentAttachment, error) {
 	if record.SharedNetwork != "" {
 		network, ok := clusterNetworkStore().Get(record.SharedNetwork)
 		if !ok {
@@ -556,12 +573,23 @@ func clusterEnvironmentAttachment(record schema.ClusterEnvironmentRecord, taskID
 		if strings.TrimSpace(member.IP) == "" {
 			return nil, fmt.Errorf("member %q has no allocated private address", member.Name)
 		}
-		return &schema.EnvironmentAttachment{ID: network.ID, VNI: network.VNI, IP: member.IP}, nil
+		return []schema.EnvironmentAttachment{{ID: network.ID, VNI: network.VNI, IP: member.IP}}, nil
 	}
-	if len(record.Networks) > 0 {
-		return &schema.EnvironmentAttachment{ID: taskID, VNI: record.Networks[0].VNI, IP: member.IP}, nil
+	var out []schema.EnvironmentAttachment
+	for i, name := range member.Networks {
+		idx := slices.IndexFunc(record.Networks, func(n schema.EnvironmentNetwork) bool { return n.Name == name })
+		if idx < 0 {
+			return nil, fmt.Errorf("missing private network %q", name)
+		}
+		ip := member.IP // legacy records have only one address
+		if i < len(member.IPs) {
+			ip = member.IPs[i]
+		} else if i > 0 {
+			return nil, fmt.Errorf("missing address for %q", name)
+		}
+		out = append(out, schema.EnvironmentAttachment{ID: taskID, VNI: record.Networks[idx].VNI, IP: ip})
 	}
-	return nil, nil
+	return out, nil
 }
 
 // UpdateNetwork edits the member nodes (and optional extra remotes) of a

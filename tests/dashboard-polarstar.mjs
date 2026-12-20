@@ -84,6 +84,7 @@ const guestOwnedEnvironment = {
 };
 const environments = [
     {node: "node-a", name: "env-1", managed: true, owner: "alice", template: "ubuntu-24.04",
+        expiresAt: new Date(Date.now() + 2 * 86400000).toISOString(),
         state: "ready", taskId: "t-1", clone: "linked",
         project: {url: "https://github.com/acme/repo", ref: "main", path: "/srv/app",
             auth: {type: "ssh_deploy_key", secretRef: "ci-key"}},
@@ -231,6 +232,8 @@ function auditRows(params, records = auditRecords) {
 
 const chromeFlags = process.env.LIGHTSTAR_TEST_CHROME_NO_SANDBOX ? ["--no-sandbox"] : [];
 const requests = [];
+let memberLog = "booting\n".repeat(100);
+
 const preflightRequests = [];
 let preflightFailure = false;
 // Catalog distribute: one POST carries the whole selection (one group per
@@ -582,6 +585,12 @@ const server = createServer(async (req, res) => {
         reply(res, {message: "deleted"});
         return;
     }
+    if (req.method === "POST" && pathname === "/api/v1/cluster/environments/env-1/renew") {
+        assert.equal(JSON.parse(body).ttl, "90d");
+        environments[0].expiresAt = new Date(Date.now() + 90 * 86400000).toISOString();
+        reply(res, {expiresAt: environments[0].expiresAt});
+        return;
+    }
     // Cluster environments: the create dialog posts the definition and the
     // manager answers 202 with the ct- task that builds the member guest. The
     // detail page follows that task; a delete while it is still running is
@@ -811,6 +820,12 @@ const server = createServer(async (req, res) => {
             ]});
         return;
     }
+    case "/api/v1/cluster/environments/k8s-dev":
+        reply(res, {...environments[0], name: "k8s-dev", members: [
+            {name: "master", node: "node-a", template: "ubuntu-24.04"},
+            {name: "worker", node: "node-b", template: "rocky-9"},
+        ]});
+        return;
     case "/api/v1/cluster/environments/env-1":
         reply(res, environments[0]);
         return;
@@ -818,8 +833,13 @@ const server = createServer(async (req, res) => {
         reply(res, guestOwnedEnvironment);
         return;
     case "/api/v1/cluster/environments/env-1/log":
+        if (url.searchParams.get("member") === "env-1-b") {
+            reply(res, {name: "env-1", bootstrap: {stage: "post-create", state: "failed", exitCode: 42},
+                truncated: true, log: "worker bootstrap failed"});
+            return;
+        }
         reply(res, {name: "env-1", bootstrap: {stage: "clone", state: "done", exitCode: 0},
-            log: "\u001b[93mclone finished\u001b[0m <b>output</b>"});
+            log: "\u001b[93mclone finished\u001b[0m <b>output</b>\n" + memberLog});
         return;
     case "/api/v1/cluster/environments/env-busy":
         reply(res, {managed: true, name: "env-busy", node: "node-a", owner: "alice",
@@ -2256,6 +2276,23 @@ try {
         $('#env-body table [data-member-log="env-1-b"]').length === 1 &&
         $('#env-body table').text().includes('k8s-net') &&
         $('#env-actions [data-action=delete]').length === 1`);
+    await check("near expiry is highlighted on the environment", "$('#env-body .alert-warning').text().includes('Expires within 7 days')");
+    await click("#env-actions [data-action=renew]");
+    await evaluate("$('#env-renew-days').val(90)");
+    await click("#env-renew button");
+    await waitFor("$('#env-actions [data-action=renew]').length === 1 && !$('#env-body .alert-warning').length");
+    await waitFor("$('#env-task-state').text() === 'Completed (100%)'");
+    await click('#env-body table [data-member-log="env-1-b"]');
+    await waitFor("$('#envLogModal.show [data-log-output]').text() === 'worker bootstrap failed'");
+    await check("the selected instance opens its own log dialog outside the instance table", `
+        !$('#env-body [data-log-panel], #env-body [data-log-output]').length &&
+        $('#envLogModal[role=dialog]').attr('aria-labelledby') === 'envLogTitle' &&
+        $('#envLogTitle').text() === 'Bootstrap log · env-1-b' &&
+        $('#envLogModal [data-diag-status]').text().includes('Exit code 42') &&
+        $('#envLogModal [data-diag-status]').text().includes('Showing the most recent output only')`);
+    await click("#envLogModal .modal-footer [data-diag-close]");
+    await check("closing the worker log returns to its instance", `
+        !$('#envLogModal, .modal-backdrop').length && document.activeElement.dataset.memberLog === 'env-1-b'`);
     await evaluate("location.hash = '#/environments'");
     await waitFor("$('#table-body .js-row').length === 2");
     await evaluate("$('#filter').val('env-2').trigger('input')");
@@ -2284,7 +2321,7 @@ try {
     await click("#create");
     await waitFor("$('#create-modal').hasClass('show') && " +
         "$('#create-env-node option').length === 3 && " +
-        "$('#create-env-template option').length === 3 && " +
+        "$('#create-env-template option').length === 4 && " +
         "$('#create-env-secret option').length === 2 && " +
         "$('#create-env-auto-secret option').length === 2 && " +
         "$('#create-modal .saved-ssh-keys select option').length === 1");
@@ -2293,7 +2330,7 @@ try {
         $('#create-env-node option').first().text().includes('Auto-select node') &&
         $('#create-env-node option').map((i, el) => el.value).get().join(',') === ',node-a,node-b' &&
         $('#create-env-template option').map((i, el) => el.value).get().join(',') ===
-            'rocky-9,ubuntu-24.04,ubuntu-24.10' &&
+            'rocky-9,ubuntu-24.04,ubuntu-24.10,image:ubuntu' &&
         $('#create-env-template option').first().text().includes('node-b') &&
         $('#create-env-clone').val() === 'linked'`);
     await check("the create dialog is split into cards with key dropdowns", `
@@ -2309,6 +2346,15 @@ try {
     await check("post-create commands are collapsed by default", `
         !$('#create-env-post-collapse').hasClass('show') &&
         $('#create-modal [data-target="#create-env-post-collapse"]').attr('aria-expanded') === 'false'`);
+    await check("create environment marks each step with a labelled status icon", `
+        $('#create-env-steps .env-step-status[role=img]').length === 4 &&
+        [...document.querySelectorAll('#create-env-steps a')].every((link, i) => {
+            const icon = link.querySelector(i < 2 ? '.bi-asterisk' : '.bi-circle');
+            return icon && icon.title === (i < 2 ? 'Required' : 'Optional') &&
+                icon.getAttribute('aria-label') === icon.title && !link.textContent.includes(icon.title) &&
+                getComputedStyle(icon, '::before').content !== 'none';
+        }) &&
+        !$('#create-env-pane-basics').text().includes('bash k8s/postcreate.sh')`);
     await check("the environment create dialog is a four-step wizard", `
         $('#create-env-steps a').length === 4 &&
         $('#create-env-steps a').first().hasClass('active') &&
@@ -2325,7 +2371,7 @@ try {
         !$('[data-environment-error]').hasClass('d-none') &&
         $('[data-environment-error]').text().includes('name is required')`);
     await evaluate("$('#create-env-node').val('node-a').trigger('change')");
-    await waitFor("$('#create-env-template option').length === 2 && " +
+    await waitFor("$('#create-env-template option').length === 3 && " +
         "$('#create-env-template').val() === 'ubuntu-24.04' && " +
         "$('#create-env-secret option').length === 2 && " +
         "$('#create-modal .saved-ssh-keys select option').length === 1");
@@ -2427,10 +2473,10 @@ try {
     // one cluster environment can create several VMs on the same node.
     await click("#create");
     await waitFor("$('#create-modal').hasClass('show') && " +
-        "$('#create-env-template option').length === 3");
+        "$('#create-env-template option').length === 4");
     await evaluate(`$('#create-env-name').val('env-multi');
         $('#create-env-node').val('node-a').trigger('change')`);
-    await waitFor("$('#create-env-template option').length === 2 && " +
+    await waitFor("$('#create-env-template option').length === 3 && " +
         "$('#create-env-template').val() === 'ubuntu-24.04'");
     await check("environment create uses instance wording for additional rows", `
         $('#create-env-instances-label').text() === 'Instances' &&
@@ -2445,7 +2491,7 @@ try {
         $('#create-env-members [data-remove-member]').attr('title') === 'Remove instance' &&
         $('#create-env-members select[name=memberTemplate]').val() === 'ubuntu-24.04' &&
         $('#create-env-members select[name=memberTemplate] option').map((i, el) => el.value).get().join(',') ===
-            'ubuntu-24.04,ubuntu-24.10'`);
+            'ubuntu-24.04,ubuntu-24.10,image:ubuntu'`);
     await check("instance rows keep the name input and selects readable on one line", `
         (() => {
             const host = document.querySelector('#create-env-members');
@@ -2471,13 +2517,32 @@ try {
                 host.scrollWidth <= host.clientWidth + 1;
         })()`);
     await click("#create-env-add-network");
+    await check("the default environment lifetime is 365 days", "$('#create-env-ttl').val() === '365'");
+    await evaluate("$('#create-env-ttl').val(366)");
+    await click("#env-wizard-next");
+    await check("a lifetime over one year is rejected", "$('[data-environment-error]').text().includes('365')");
+    await evaluate("$('#create-env-ttl').val(45)");
+    await click("#create-env-add-network");
+    await click("#create-env-add-network");
+    await check("the wizard limits networks to three distinct subnets", `
+        $('#create-env-add-network').prop('disabled') &&
+        $('#create-env-networks [name=networkPrefix]').map((i,el) => el.value).get().join() ===
+            '10.77.0.0/24,10.78.0.0/24,10.79.0.0/24' &&
+        $('#create-env-networks [data-network-members] input:checked').length === 6`);
+    await evaluate(`$('#create-env-networks [data-network-members]').eq(1).find('input').first().prop('checked', false);
+        $('#create-env-networks [data-network-members]').eq(2).find('input').last().prop('checked', false);
+        $('#create-env-members [name=memberTemplate]').val('image:ubuntu')`);
+    await check("a registered image can be selected separately from the first template", `
+        $('#create-env-template').val() === 'ubuntu-24.04' &&
+        $('#create-env-members [name=memberTemplate]').val() === 'image:ubuntu'`);
+    await evaluate("$('#create-env-networks [data-remove-network]').slice(1).trigger('click')");
     await check("environment network row defaults and add limit", `
         $('#create-env-networks [data-env-network-row]').length === 1 &&
         $('#create-env-networks input[name=networkName]').val() === 'lab' &&
         $('#create-env-networks input[name=networkPrefix]').val() === '10.77.0.0/24' &&
         $('#create-env-networks input[name=networkMtu]').val() === '1450' &&
         $('#create-env-networks input[name=networkVni]').val() === '' &&
-        $('#create-env-add-network').prop('disabled') === true &&
+        $('#create-env-add-network').prop('disabled') === false &&
         $('#create-env-networks [data-remove-network]').attr('title') === 'Remove network'`);
     await click("#create-env-networks [data-remove-network]");
     await waitFor("$('#create-env-networks [data-env-network-row]').length === 0 && " +
@@ -2486,6 +2551,10 @@ try {
     await evaluate(`$('#create-env-networks input[name=networkName]').val('k8s-net');
         $('#create-env-networks input[name=networkPrefix]').val('10.77.0.0/24');
         $('#create-env-networks input[name=networkMtu]').val('1450')`);
+    await click("#create-env-add-network");
+    await click("#create-env-add-network");
+    await evaluate(`$('#create-env-networks [data-network-members]').eq(1).find('input').first().prop('checked', false);
+        $('#create-env-networks [data-network-members]').eq(2).find('input').last().prop('checked', false)`);
     await click("#env-wizard-next");
     await waitFor("!$('#create-env-pane-repository').hasClass('d-none')");
     await evaluate("$('#create-env-project').val('https://github.com/acme/app.git')");
@@ -2502,14 +2571,16 @@ try {
             item.path === "/api/v1/cluster/environments" &&
             JSON.parse(item.body).name === "env-multi");
         assert.deepEqual(JSON.parse(post.body), {
-            name: "env-multi", node: "node-a", template: "ubuntu-24.04", clone: "linked",
+            name: "env-multi", ttl: "45d", node: "node-a", template: "ubuntu-24.04", clone: "linked",
             project: {url: "https://github.com/acme/app.git"},
             members: [
-                {name: "env-multi", template: "ubuntu-24.04", clone: "linked"},
-                {name: "vm2", template: "ubuntu-24.04", clone: "linked"},
+                {name: "env-multi", template: "ubuntu-24.04", clone: "linked", networks: ["k8s-net", "lab3"]},
+                {name: "vm2", image: "ubuntu", clone: "linked", networks: ["k8s-net", "lab2"]},
             ],
             networks: [
                 {name: "k8s-net", provider: "vxlan-mesh", prefix: "10.77.0.0/24", mtu: 1450},
+                {name: "lab2", provider: "vxlan-mesh", prefix: "10.78.0.0/24", mtu: 1450},
+                {name: "lab3", provider: "vxlan-mesh", prefix: "10.79.0.0/24", mtu: 1450},
             ],
         });
     }
@@ -2517,7 +2588,7 @@ try {
     console.log("PASS create environment submits multiple members");
 
     await click("#create");
-    await waitFor("$('#create-env-template option').length === 3");
+    await waitFor("$('#create-env-template option').length === 4");
     await evaluate(`$('#create-env-name').val('env-mesh');
         $('#create-env-node').val('node-a').trigger('change')`);
     await waitFor("$('#create-env-template').val() === 'ubuntu-24.04'");
@@ -2540,6 +2611,71 @@ try {
     }
     await waitFor("$('#create-modal').hasClass('show') === false");
     console.log("PASS create environment places members on selected nodes without an environment network");
+
+    await click("#create");
+    await waitFor("$('#create-env-template option').length === 4");
+    await evaluate(`$('#create-env-name').val('k8s-dev').trigger('input');
+        $('#create-env-node').val('node-a').trigger('change')`);
+    await waitFor("$('#create-env-template').val() === 'ubuntu-24.04'");
+    await check("the first instance inherits the environment name", `
+        $('#create-env-first-name').val() === '' &&
+        $('#create-env-first-name').attr('placeholder') === 'k8s-dev' &&
+        $('#create-env-hostnames').text().endsWith('k8s-dev')`);
+    await click("#create-env-add-member");
+    await evaluate(`$('#create-env-first-name').val(' master ').trigger('input');
+        $('#create-env-members [name=memberName]').val('master').trigger('input');
+        $('#create-env-members [name=memberNode]').val('node-b').trigger('change')`);
+    await click("#env-wizard-next");
+    await check("the first name participates in duplicate validation", `
+        $('[data-environment-error]').text().includes('Instance names must be unique') &&
+        !$('#create-env-pane-basics').hasClass('d-none')`);
+    await evaluate("$('#create-env-members [name=memberName]').val('worker').trigger('input')");
+    await check("members can pick their own node and preview guest hostnames", `
+        $('#create-env-members [name=memberTemplate]').val() === 'rocky-9' &&
+        $('#create-env-hostnames').text().endsWith('k8s-dev-master, k8s-dev-worker')`);
+    await click("#create-env-add-network");
+    await evaluate(`$('#create-env-project').val('https://github.com/acme/k8s-env.git');
+        $('#create-env-post').val('bash k8s/postcreate.sh')`);
+    await click("#create-env-steps [data-step='3']");
+    await click("#create-modal [name=finish-btn]");
+    {
+        const mesh = (item) => item.method === "POST" && item.path === "/api/v1/cluster/environments" &&
+            JSON.parse(item.body).name === "k8s-dev";
+        const tally = await waitRequests((items) => items.some(mesh), "cross-node environment create");
+        const body = JSON.parse(tally.find(mesh).body);
+        assert.equal(body.node, "node-a");
+        assert.deepEqual(body.members, [
+            {name: "master", template: "ubuntu-24.04", clone: "linked"},
+            {name: "worker", node: "node-b", template: "rocky-9", clone: "linked"},
+        ]);
+        assert.deepEqual(body.networks, [
+            {name: "lab", provider: "vxlan-mesh", prefix: "10.77.0.0/24", mtu: 1450},
+        ]);
+        assert.equal(body.project.postCreate, "bash k8s/postcreate.sh");
+    }
+    await waitFor("$('#create-modal').hasClass('show') === false");
+    console.log("PASS cross-node Kubernetes environment includes role names, VXLAN and post-create");
+
+    await evaluate("location.hash = '#/environments/k8s-dev'");
+    await waitFor("$('#env-title').text() === 'k8s-dev' && $('#env-actions [data-action=clone]').length === 1");
+    await click("#env-actions [data-action=clone]");
+    await waitFor(`$('#create-modal').hasClass('show') && $('#create-env-first-name').val() === 'master' &&
+        $('#create-env-members [name=memberName]').val() === 'worker' &&
+        $('#create-env-hostnames').text().endsWith('k8s-dev-copy-master, k8s-dev-copy-worker')`);
+    await click("#create-env-members [data-remove-member]");
+    await check("a named single instance keeps its hostname after removing the worker",
+        "$('#create-env-hostnames').text().endsWith('k8s-dev-copy-master')");
+    await click("#create-env-steps [data-step='3']");
+    await click("#create-modal [name=finish-btn]");
+    {
+        const single = (item) => item.method === "POST" && item.path === "/api/v1/cluster/environments" &&
+            JSON.parse(item.body).name === "k8s-dev-copy";
+        const tally = await waitRequests((items) => items.some(single), "single named instance clone");
+        assert.deepEqual(JSON.parse(tally.find(single).body).members, [
+            {name: "master", template: "ubuntu-24.04", clone: "linked"},
+        ]);
+    }
+    await waitFor("!$('#create-modal').hasClass('show')");
 
     await evaluate("location.hash = '#/environments/env-1'");
     await waitFor("$('#env-title').text() === 'env-1' && " +
@@ -2589,7 +2725,7 @@ try {
         $('#create-env-networks input[name=networkPrefix]').val() === '10.77.0.0/24' &&
         $('#create-env-networks input[name=networkMtu]').val() === '1450' &&
         $('#create-env-networks input[name=networkVni]').val() === '' &&
-        $('#create-env-add-network').prop('disabled') === true &&
+        $('#create-env-add-network').prop('disabled') === false &&
         !$('#create-env-pane-basics').hasClass('d-none')`);
     await click("#create-env-networks [data-remove-network]");
     await waitFor("$('#create-env-networks [data-env-network-row]').length === 0 && " +
@@ -2602,7 +2738,7 @@ try {
         $('#create-env-networks [data-env-network-row]').length === 1 &&
         $('#create-env-networks input[name=networkName]').val() === 'k8s-copy-net' &&
         $('#create-env-networks input[name=networkVni]').val() === '' &&
-        $('#create-env-add-network').prop('disabled') === true`);
+        $('#create-env-add-network').prop('disabled') === false`);
     await evaluate(`$('#create-env-name').val('env-1-copy2');
         $('#create-env-clone').val('full');
         $('#create-env-project').val('https://github.com/acme/repo2');
@@ -4492,7 +4628,7 @@ try {
         $('#polarstar-readonly, #table-body a[href^="#/guests"]').length === 0 &&
         $('#create').length === 1`);
     await click("#create");
-    await waitFor("$('#create-env-template option').length === 3 && $('#create-env-secret option').length === 2");
+    await waitFor("$('#create-env-template option').length === 4 && $('#create-env-secret option').length === 2");
     await check("automation wizard uses catalog nodes and accepts a ref without proxy access", `
         $('#create-env-node option').length === 3 && $('#create-modal [data-test-project]').length === 0 &&
         $('#create-modal input[name=projectRef]').length === 1 && $('#create-modal input[name=autoRef]').length === 1`);
@@ -4550,15 +4686,53 @@ try {
     await click('#table-body tr[data-name="env-1"] .js-environment-detail');
     await waitFor("location.hash === '#/environments/env-1' && " +
         "$('#env-body table [data-member-log=\"env-1\"]').length === 1");
+    // Drive the 10s timer ourselves so the test can check each update independently.
+    await evaluate(`
+        window.__setInterval = window.setInterval;
+        window.__clearInterval = window.clearInterval;
+        window.setInterval = (fn, ms) => {
+            if (ms !== 10000) return window.__setInterval(fn, ms);
+            window.__memberPoll = fn;
+            return -1;
+        };
+        window.clearInterval = (id) => {
+            if (id === -1) window.__memberPoll = null;
+            else window.__clearInterval(id);
+        };`);
     await click('#env-body table [data-member-log="env-1"]');
     await waitFor("$('[data-log-output]').text().includes('clone finished')");
+    const logAtBottom = `(() => {
+        const log = document.querySelector('#envLogModal.show .diag-dialog [data-diag-log]');
+        return log && log.clientHeight > 0 && log.scrollTop > 0 &&
+            Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop) < 1;
+    })()`;
+    await check("member bootstrap opens in diagnostics at the last line with a 10s timer", `
+        typeof window.__memberPoll === 'function' && $('#envLogTitle').text().includes('env-1') &&
+        ${logAtBottom}`);
     await check("bootstrap log renders bright yellow on a dark background", `
         $('[data-log-output]').css('background-color') === 'rgb(13, 13, 13)' &&
         $('[data-log-output] span').css('color') === 'rgb(245, 245, 67)'`);
     await check("bootstrap log escapes guest markup", `
         $('[data-log-output]').text().includes('<b>output</b>') && $('[data-log-output] b').length === 0`);
+    memberLog += "new output\n".repeat(30);
+    await evaluate("$('[data-log-output]').scrollTop(0); window.__memberPoll()");
+    await waitFor("$('[data-log-output]').text().includes('new output')");
+    await check("member bootstrap follows new output to the bottom", logAtBottom);
+    memberLog += "manual update";
+    await click("#envLogModal [data-diag-refresh]");
+    await waitFor("$('[data-log-output]').text().includes('manual update')");
+    await check("manual refresh also follows the last line", logAtBottom);
+    await click("#envLogModal [data-diag-close]");
+    await check("closing the log clears its timer and restores focus", `
+        !$('#envLogModal').length && window.__memberPoll === null &&
+        document.activeElement.dataset.memberLog === 'env-1'`);
+    await click('#env-body table [data-member-log="env-1"]');
+    await waitFor("$('[data-log-output]').text().includes('manual update')");
     await click('#env-body table a[href="#/guests/node-a/g-1"]');
     await waitFor("$('#guest-actions [data-action=start]').length === 1");
+    await check("leaving environment details stops the open bootstrap log", `
+        window.__memberPoll === null && !$('.modal-backdrop').length && !$('body').hasClass('modal-open')`);
+    await evaluate("window.setInterval = window.__setInterval; window.clearInterval = window.__clearInterval");
     await check("automation token only offers member operations", `
         $('#guest-actions [data-action=delete], #guest-actions [data-action=ssh]').length === 2 &&
         $('#guest-actions [data-action=owner], #guest-actions [data-action=export], #guest-actions [data-action=console], #guest-actions [data-action=diagnostics]').length === 0`);
@@ -4803,11 +4977,11 @@ try {
         $('#table-body tr[data-name="env-1"] .js-environment-detail').length === 1`);
     await click("#create");
     await waitFor("$('#create-modal').hasClass('show') && " +
-        "$('#create-env-template option').length === 3 && " +
+        "$('#create-env-template option').length === 4 && " +
         "$('#create-env-secret option').length === 2");
     await evaluate("$('#create-env-name').val('env-guest-new'); " +
         "$('#create-env-node').val('node-a').trigger('change')");
-    await waitFor("$('#create-env-template option').length === 2 && " +
+    await waitFor("$('#create-env-template option').length === 3 && " +
         "$('#create-env-template').val() === 'ubuntu-24.04'");
     await click("#env-wizard-next");
     await waitFor("!$('#create-env-pane-repository').hasClass('d-none')");
@@ -5275,5 +5449,6 @@ try {
     try { chrome?.kill("SIGKILL"); } catch {}
     chrome?.stderr?.destroy();
     await new Promise((done) => server.close(done));
-    await rm(profile, {recursive: true, force: true});
+    // Chrome subprocesses can finish writing the profile after the parent exits.
+    await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
 }

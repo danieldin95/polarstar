@@ -283,7 +283,14 @@ TTL 与回收（LS-1a/1b）：创建/批量/集群创建接受 `ttl`（如 `30m`
 
 批量创建的失败补偿：`POST /api/v1/instance/batch` 在某个成员创建失败时默认回滚已创建的成员（关机 → Dashboard 同款删除 → 清元数据/环境记录），任务 `error` 里记录回滚数量；`partialOk: true` 保留已创建成员，`keep: true` 保留现场供排查。实例创建成功但元数据落盘失败时同样补偿删除该 guest，避免留下"清单里不存在"的机器。
 
-环境 TTL：`POST /api/v1/environment`（以及 clone / 节点联邦创建）接受 `ttl` 或 `expiresAt`，规则与实例相同（非法 422 `invalid_ttl`），落在环境记录的 `expiresAt` 上；`POST /api/v1/environment/{name}/renew` 续期。环境的有效期由**环境记录**拥有，其 guest 不再单独带 TTL，避免两个 janitor 抢同一台机器。节点 janitor 同时扫描环境：到期后按 `deleteEnvironmentResources` 回收（关机 → 删除 guest/磁盘 → 清元数据 → 删环境记录）并发 `environment.expired`；`POST /api/v1/environment/gc` 可立即跑一次（默认 dry-run，`confirm=true` 执行）。PolarStar 侧的托管环境由 manager 拥有 TTL：`POST /api/v1/cluster/environments` 接受 `ttl`/`expiresAt` 写入 `cluster/environments.json` 记录的 `expiresAt`（不写进节点侧环境，保证只有一个 janitor），`POST /api/v1/cluster/environments/{name}/renew` 续期；manager 的 `-janitor`（默认 30s，0 关闭）到期后走与手动删除相同的路径（删除节点成员 + 管理面记录）并发 `environment.expired`。
+**环境 TTL** 适用于 `POST /api/v1/environment` 和 `POST /api/v1/cluster/environments`。
+新建环境默认保留 365 天。可选 `ttl`（例如 `30m`、`2h`、`30d`）或 RFC3339 格式的
+`expiresAt`，两者互斥，均不得超过从现在起 365 天。非法请求返回 422 `invalid_ttl`。
+使用 `POST /api/v1/environment/{name}/renew` 或
+`POST /api/v1/cluster/environments/{name}/renew` 续约，新到期时间必须晚于原到期时间。
+管理面按环境归属校验写权限，托管环境仅由管理面保存并回收，到期后删除成员和私有网络。
+节点本地环境由节点回收，可用 `POST /api/v1/environment/gc` 预览，`confirm=true` 执行。
+管理面默认每 30 秒扫描一次，`-janitor 0` 可关闭扫描。环境到期回收后发出 `environment.expired` 事件。
 
 ### 4.4 Federation v1
 

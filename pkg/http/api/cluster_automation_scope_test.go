@@ -73,7 +73,7 @@ func TestManagerAutomationToken(t *testing.T) {
 	// Even an admin-owned runner can only poll its own environment operations.
 	other := task.CreatePrefix("ct-", "cluster.environment.create", "bob")
 	copyTask := task.CreatePrefix("ct-", "cluster.catalog.copy", "admin")
-	body := `{"name":"ci-env","node":"node-a","template":"ubuntu","project":{"url":"https://example.org/app.git"}}`
+	body := `{"name":"ci-env","ttl":"30m","node":"node-a","template":"ubuntu","project":{"url":"https://example.org/app.git"}}`
 	call(runner.Token, "POST", envs, body, http.StatusAccepted)
 	record := waitClusterEnvironmentReady(t, store, "ci-env")
 	call(runner.Token, "GET", envs+"/ci-env", "", http.StatusOK)

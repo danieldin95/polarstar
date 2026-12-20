@@ -44,6 +44,10 @@ func removeClusterEnvironmentItem(item janitor.Item) error {
 	if !ok {
 		return nil
 	}
+	// The sweep may have collected this item just before a renewal.
+	if expires, err := time.Parse(time.RFC3339, record.ExpiresAt); err != nil || !expires.Equal(item.ExpiresAt) {
+		return nil
+	}
 	if err := deleteClusterEnvironmentRecord(record); err != nil {
 		return err
 	}
@@ -102,10 +106,27 @@ func (Cluster) RenewClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", "ttl or expiresAt is required")
 		return
 	}
-	expiresAt, err := schema.ResolveExpiry(time.Now(), req.TTL, req.ExpiresAt)
+	expiresAt, err := schema.ResolveEnvironmentExpiry(time.Now(), req.TTL, req.ExpiresAt)
 	if err != nil {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", err.Error())
 		return
+	}
+	if _, busy := clusterEnvironmentDeletes.LoadOrStore(name, true); busy {
+		ErrorJson(w, http.StatusConflict, "environment_busy", errEnvironmentBusy.Error())
+		return
+	}
+	defer clusterEnvironmentDeletes.Delete(name)
+	current, found := clusterEnvironmentStore().Get(name)
+	if !found || current.TaskID != record.TaskID || current.Owner != record.Owner || current.State == "deleting" {
+		ErrorJson(w, http.StatusConflict, "environment_busy", errEnvironmentBusy.Error())
+		return
+	}
+	if old, err := time.Parse(time.RFC3339, current.ExpiresAt); err == nil {
+		next, _ := time.Parse(time.RFC3339, expiresAt)
+		if !next.After(old) {
+			ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", "renewal must extend the current expiry")
+			return
+		}
 	}
 	if err := clusterEnvironmentStore().Update(name, func(rec *schema.ClusterEnvironmentRecord) {
 		rec.ExpiresAt = expiresAt

@@ -1,7 +1,7 @@
 # LightStar 多节点自动化与拓扑环境设计（PolarStar 自动化控制面）
 
 > 语言：本文档仅有简体中文版本。
-> 状态：**设计稿 + Phase A 已实现（2026-12-13）+ Phase B1 已实现（2026-12-16，单节点多 VM `members[]`）+ Phase C 已实现（2026-12-17，VXLAN 网络 + 模板选择 + 环境静态 IPAM）**。Phase A（单成员集群环境 CRUD + `ct-` 任务 + UI/CLI）与 PolarStar P1 增量同期实现；Phase B1 增加 manager 多成员创建/删除/克隆、顺序节点创建与失败清理和 PolarStar 创建弹窗成员行；Phase C 增加 PolarStar Create Network 的 VXLAN 网络（显式 remote、`nolearning`）、VNI/IPAM 账本、节点 `/api/v1/node/topology/segments`、模板网络下拉选择、环境成员自动挂网与静态 IP、跨节点创建和失败回收。`links[]`/多网段、节点段状态对账/集群事件和 Phase D 尚未开始。现状以[多节点统一管理设计](multi-node-management.md)、[产品路线图](product-roadmap.md)和代码为准。
+> 状态：**设计稿 + Phase A 已实现（2026-12-13）+ Phase B1 已实现（2026-12-16，单节点多 VM `members[]`）+ Phase C 已实现（2026-12-17，VXLAN 网络 + 模板选择 + 环境静态 IPAM）**。Phase A（单成员集群环境 CRUD + `ct-` 任务 + UI/CLI）与 PolarStar P1 增量同期实现；Phase B1 增加 manager 多成员创建/删除/克隆、顺序节点创建与失败清理和 PolarStar 创建弹窗成员行；Phase C 增加 PolarStar Create Network 的 VXLAN 网络（显式 remote、`nolearning`）、VNI/IPAM 账本、节点 `/api/v1/node/topology/segments`、模板网络下拉选择、环境成员自动挂网与静态 IP、跨节点创建和失败回收。`links[]`、节点段状态对账/集群事件和 Phase D 尚未开始。现状以[多节点统一管理设计](multi-node-management.md)、[产品路线图](product-roadmap.md)和代码为准。
 > 基线：LightStar 2.1.0（`VERSION`），2026-12-13；PolarStar P1 已实现（见 `multi-node-management.md` §13.1.1）。
 > 范围：在单节点 Automation Center 保持本地执行器的前提下，为 PolarStar 增加**集群自动化控制面**：把「环境」从单台客户机升级为可跨物理节点的**拓扑环境**（成员、网络、链路、放置与清理策略），并提供集群环境 API、`ct-` 集群任务与阶段化编排。
 > 关联：[多节点统一管理设计](multi-node-management.md)、[多节点管理 MVP](multi-node-mvp.md)、[产品路线图](product-roadmap.md) §4 M13、[AI 原生测试与交付架构](ai-native-test-delivery.md)、[自动化指南](automation.md)。
@@ -46,7 +46,7 @@
 | C9 | 放置确定性 | 复用多节点设计的「硬约束过滤 + 整数打分 + tie-break」；Phase A 只支持显式 `node` 或单候选，Phase C 起声明共享网段时成员可显式跨节点放置 |
 | C10 | 分阶段交付 | A：单成员集群环境 CRUD + `ct-`；B：单节点多 VM 拓扑；C：跨节点 VXLAN 放置；D：OpenLAN/provider 插件与 HA |
 
-**当前状态（2026-12-17）**：Phase A 已实现——单成员集群环境 CRUD、`ct-` 任务、节点 automation 联邦、PolarStar Environments 页面（列表/创建/详情/删除）与 `starctl cluster environment`。Phase B1 已实现——`members[]` 多成员单节点环境：manager 把每个成员映射为一个单 VM 节点环境（`<env>-<member>`），按顺序创建并记录成员进度，失败时清理已创建成员，删除/克隆遍历全部成员，PolarStar 创建弹窗支持添加成员行。Phase C 已实现——VXLAN 网络作为 manager 对象在 PolarStar **Create Network** 创建（选择节点、IPv4 子网、MTU、VNI；所选节点自动互相作为 remote，也可逐个添加额外 remote），VNI（`10000–16383`）与静态 IP 记在 `cluster/networks.json`；节点 underlay 优先用 `vxlan-under` 标签，未配置时使用管理地址（节点 URL 的 IPv4 hostname）；逐节点 `POST /api/v1/node/topology/segments` 建 `vr-<vni>` bridge 和 **nolearning** `vni<vni>`，remote 作为 permanent FDB 项显式写入，并在 bridge 端口关闭 learning/hairpin 实现水平分割；模板网络接口下拉选择该网络，环境创建时 manager 解析模板所选网络并为成员自动分配静态 IP，节点把模板 NIC 作为 overlay 网卡并下发 cloud-init network-config；失败回收成员/段并释放 IP，回收失败标 `partial/cleanup_failed`。`links[]`/多网段、节点段状态对账、集群事件与 Phase D（OpenLAN/HA）尚未开始。
+**当前状态（2026-12-17）**：Phase A 已实现——单成员集群环境 CRUD、`ct-` 任务、节点 automation 联邦、PolarStar Environments 页面（列表/创建/详情/删除）与 `starctl cluster environment`。Phase B1 已实现——`members[]` 多成员单节点环境：manager 把每个成员映射为一个单 VM 节点环境（`<env>-<member>`），按顺序创建并记录成员进度，失败时清理已创建成员，删除/克隆遍历全部成员，PolarStar 创建弹窗支持添加成员行。Phase C 已实现——VXLAN 网络作为 manager 对象在 PolarStar **Create Network** 创建（选择节点、IPv4 子网、MTU、VNI；所选节点自动互相作为 remote，也可逐个添加额外 remote），VNI（`10000–16383`）与静态 IP 记在 `cluster/networks.json`；节点 underlay 优先用 `vxlan-under` 标签，未配置时使用管理地址（节点 URL 的 IPv4 hostname）；逐节点 `POST /api/v1/node/topology/segments` 建 `vr-<vni>` bridge 和 **nolearning** `vni<vni>`，remote 作为 permanent FDB 项显式写入，并在 bridge 端口关闭 learning/hairpin 实现水平分割；模板网络接口下拉选择该网络，环境创建时 manager 解析模板所选网络并为成员自动分配静态 IP，节点把模板 NIC 作为 overlay 网卡并下发 cloud-init network-config；失败回收成员/段并释放 IP，回收失败标 `partial/cleanup_failed`。`links[]`、节点段状态对账、集群事件与 Phase D（OpenLAN/HA）尚未开始。
 
 ## 1. 目标与非目标
 
@@ -67,7 +67,7 @@
 - 不做任意跨节点二层/三层互联；只做自动化拓扑环境所需的**受控 overlay 段**（见 C7 与 `multi-node-management.md` D11 修订）。
 - 不做跨节点热迁移、分布式存储、统一 libvirt 资源池。
 - 不在 manager 上跑 libvirt 或复制节点数据面流量（拓扑段是节点间直连转发，不经 manager）。
-- 支持单节点多成员（每个成员一个单 VM 节点环境）与 PolarStar Create Network 管理的跨节点 VXLAN 网络（Phase C）；模板可选择网络并供环境自动分配静态 IP。`links[]`、多网段与 OpenLAN 尚未开始。
+- 支持单节点多成员（每个成员一个单 VM 节点环境）与 PolarStar Create Network 管理的跨节点 VXLAN 网络（Phase C）；模板可选择网络并供环境自动分配静态 IP。环境可另行声明最多 3 个私有网段。`links[]` 和 OpenLAN 尚未实现。
 
 ## 2. 现状与缺口
 
@@ -95,7 +95,7 @@ P1 的 `pkg/http/api/cluster.go` 的 `Cluster.Environments` 只做 fan-out 聚�
 ### 2.4 网络能力现状（Phase C 后）
 
 - 节点具备 Linux bridge 与 VXLAN 成员能力（`pkg/network/node_bridge.go` 的 `VxlanConfig{Name,VNI,Remote,Local,Port}`，`pkg/network/hoststate.go` 持久化 bridge/vxlan 期望状态）。
-- Phase C 增加集群级 VNI 分配、每环境单共享网段的 peer 编排、拓扑段生命周期与清理：manager 在环境记录中分配 VNI 和静态 IP，节点通过 `/api/v1/node/topology/segments` 建 bridge/VXLAN 并把期望状态写入 `host.json`。
+- Phase C 增加集群级 VNI 分配、每环境最多三个私有网段的 peer 编排、拓扑段生命周期与清理：manager 在环境记录中分配 VNI 和静态 IP，节点通过 `/api/v1/node/topology/segments` 建 bridge/VXLAN 并把期望状态写入 `host.json`。
 - manager 仍未做节点段状态轮询对账，也没有 `links[]`/多网段、跨环境路由或集群事件；`/api/v1/cluster/networks` 仍是只读元数据聚合。
 - 多节点管理设计旧版 D11/§2.2 把「跨节点网络互联」列为非目标；自动化拓扑需要受控例外（本次修订）。
 - 实验室已有 OpenLAN 环境，但 LightStar 目前没有任何 OpenLAN 集成代码。
@@ -256,7 +256,7 @@ Phase A 的 manager 侧文件：`pkg/schema/cluster_environment.go`、`pkg/servi
 | `/api/v1/cluster/networks` | manager | 聚合节点网络 + 创建/删除管理面 VXLAN 网络 | 读 `cluster:r`，写 `cluster:rw`（`provider=vxlan-mesh` 时由 manager 建段） |
 | `/api/v1/cluster/tasks` | manager | `ct-` 集群任务列表/详情 | `env:rw` 限本账号的环境任务，其他任务需集群读权限 |
 | `/api/v1/cluster/events` | manager | SSE 合并事件（P2） | `cluster:r` |
-| `/api/v1/node/automation/environments` | 节点 | 节点自动化联邦：创建/查询/删除成员环境；带 `attachment` 创建还需 `node:networks:rw` | `node:instances:rw` / `node:instances:r`，带 attachment 时追加 `node:networks:rw` |
+| `/api/v1/node/automation/environments` | 节点 | 节点自动化联邦：创建/查询/删除成员环境；带 `attachment` 或 `attachments` 创建还需 `node:networks:rw` | `node:instances:rw` / `node:instances:r`，带 attachment 时追加 `node:networks:rw` |
 | `/api/v1/node/topology/segments` | 节点 | 拓扑段创建/删除/状态（Phase C，节点 service token） | `node:networks:rw` / `node:networks:r` |
 | `/api/v1/environment`（节点本地） | 节点 | 既有单 VM 环境 API，行为不变 | `instance:rw` 等既有规则 |
 
@@ -270,18 +270,41 @@ starctl --url https://polarstar.example.com:10011 token create env-ci --group en
 
 | 方法 | 路径 | 语义 | 关键约束 |
 | --- | --- | --- | --- |
-| POST | `/api/v1/cluster/environments` | 创建托管环境（单成员/多成员；成员模板可选 VXLAN 网络） | **同步校验/放置后**返回 202 `{taskId:"ct-…",name,state:"pending"}`；未声明网络且模板未选 VXLAN 时多成员必须共享一个节点，否则 422 `unsupported_topology`；模板选中 VXLAN 网络（或兼容的环境私有 `networks[0]`）时成员可跨节点；同名 409 `already_exists` |
+| POST | `/api/v1/cluster/environments` | 创建托管环境（单成员/多成员；成员模板可选 VXLAN 网络） | **同步校验/放置后**返回 202 `{taskId:"ct-…",name,state:"pending"}`；未声明网络且模板未选 VXLAN 时多成员必须共享一个节点，否则 422 `unsupported_topology`；模板选中 VXLAN 网络（或声明环境私有 `networks[]`）时成员可跨节点；同名 409 `already_exists` |
 | GET | `/api/v1/cluster/environments` | 聚合列表：托管环境 + 节点本地未托管环境 | 复用聚合读参数（`nodes`/`node`、`label`、`state`、`tenant`、`sort`、`limit`、`offset`、`partial`、`fresh`、`timeoutMs`）；托管记录 `managed:true`，同名节点本地项被隐藏 |
 | GET | `/api/v1/cluster/environments/{name}` | 托管环境详情（成员/状态/任务） | 只查 manager 账本；未托管（仅节点本地）返回 404 `not_found` |
 | GET | `/api/v1/cluster/environments/{name}/log` | 读取成员的 bootstrap 日志 | 多成员必填 `?member=<成员名>`，返回 `bootstrap`、`log`、`checkedAt` 和可选的 `truncated`。未开始时为 `pending`，不返回完整串口日志 |
 | DELETE | `/api/v1/cluster/environments/{name}` | 删除托管环境并回收成员/网段 | 创建中返回 409 `environment_busy`；先调节点 automation 删除成员（带 `?segmentId=` 防误删新分配），再删除各节点拓扑段，最后删 manager 记录；段回收失败保留记录并标 `partial`/`cleanup_failed` |
+| POST | `/api/v1/cluster/environments/{name}/renew` | 续约 | 提交 `{"ttl":"90d"}` 或 `expiresAt`，最长从续约起 365 天，须延长原期限 |
 | POST | `/api/v1/cluster/environments/{name}/clone` | 克隆已托管环境 | 202 + `ct-`；`{name}` 必填；沿用源环境的节点/模板/项目/SSH key；有网段时复制网段定义但重置 VNI/段并重新分配 VNI/IP；同名 409 |
 | POST | `/api/v1/cluster/environments/{name}/retry` | 重试失败的托管环境创建 | 仅 `failed` 可重试（其他状态 409 `environment_not_retryable`）；沿用原记录的节点/模板/成员/网段/项目与 owner，清空成员的实例引用和错误，共享 VXLAN 重新分配实例 IP，记录回到 `creating` 并返回 202 `{taskId:"ct-…",name,state:"pending"}`；若环境私有网络的 VNI 已被其他记录或共享网络占用，先分配新的空闲 VNI 再建段；新 `ct-` 任务与创建使用同一执行/清理路径 |
 | GET | `/api/v1/cluster/tasks`、`/api/v1/cluster/tasks/{ct-id}` | 集群任务列表/详情 | 只返回 `ct-` 任务；非管理员只能看自己的任务；`t-` 或不存在 404 |
 
-Phase A **没有** `POST /cluster/environments/preflight`（仓库预检由节点创建时执行）。Phase C 的推荐流程是在 PolarStar **Create Network** 创建 VXLAN 网络，然后在 Catalog 创建模板时选择该网络；环境请求不再需要声明 `networks[]`。`POST /api/v1/cluster/environments` 仍兼容环境私有 `networks[0]`（`links[]` 非空或多个网络返回 422 `invalid_topology`），但 UI 已改用 Create Network + Template select。
+**多网段示例**。两个实例共用前端网络，仅数据库实例接入存储网。省略 `members[].networks`
+表示接入全部已声明的私有网络。网段名称须唯一，IPv4 前缀不可重叠。多网卡实例所在节点需
+声明 `environment-multi-network` 能力。响应中 `members[].ips` 与 `networks` 顺序一致，
+`ip` 保留首个地址。节点仍保留用于 SSH 和仓库访问的管理网卡。
 
-创建请求（Phase A，扁平；`members` 可省略，出现时只允许 1 个）：
+```json
+{
+  "name": "shop",
+  "ttl": "14d",
+  "project": {"url": "https://example.org/shop.git"},
+  "members": [
+    {"name": "web", "node": "node-a", "template": "ubuntu-24.04", "networks": ["front"]},
+    {"name": "db", "node": "node-b", "image": "rocky-9", "networks": ["front", "storage"]}
+  ],
+  "networks": [
+    {"name": "front", "prefix": "10.77.0.0/24"},
+    {"name": "storage", "prefix": "10.78.0.0/24"}
+  ]
+}
+```
+
+未声明私有网络时，可通过 Catalog 模板选择预先创建的共享 VXLAN 网络。
+新环境默认 365 天后到期。管理面在到期前 7 天提示续约，过期后回收实例和私有网络。
+
+单实例请求可省略 `members`：
 
 ```jsonc
 // POST /api/v1/cluster/environments
@@ -310,7 +333,7 @@ Phase A 行为细节（与代码一致）：
 3. **异步创建**：`ct-` 任务 stage 只有 `create` → `done`（progress 按成员数递增到 100），manager 逐个成员调节点 `POST /api/v1/node/automation/environments`（每个成员 15 分钟 deadline）；成功回填成员 `instance/instanceName/state=ready`，成员失败时清理已创建成员并把记录和成员标 `failed`，节点错误码写入任务。
    `failed` 记录保留原定义与成员放置，可在修正模板/仓库/节点问题后调用 `POST /api/v1/cluster/environments/{name}/retry`（或 Dashboard 的重试入口）重新排队；清理失败转为 `partial` 的记录不自动重试，仍需先处理残留资源/手动删除。
 4. **删除**：不排队；创建中 409；节点删除失败直接返回（节点 404 视为已不存在），成功才删 manager 记录。
-5. **当前仍不支持的能力**：`Idempotency-Key`、`cleanupPolicy`（当前固定清理已创建成员/段）、`links[]`、多 `networks[]`、OpenLAN provider、节点段状态漂移对账、集群事件（P2）。带一个共享 `networks[0]` 时已支持跨节点成员和 VNI/IPAM。
+5. **当前仍不支持的能力**：`Idempotency-Key`、`cleanupPolicy`（当前固定清理已创建成员/段）、`links[]`、OpenLAN provider、节点段状态漂移对账、集群事件（P2）。可通过 `networks[]` 声明最多 3 个环境私有网段。
 
 Phase C 跨节点创建请求示例：
 
@@ -355,7 +378,7 @@ Phase C 网络与模板语义（2026-12-17 改造）：
 
 | 方法 | 路径 | scope | 语义 |
 | --- | --- | --- | --- |
-| POST | `/api/v1/node/automation/environments` | `node:instances:rw`，带 `attachment` 时追加 `node:networks:rw` | 同步创建成员环境；body 为环境字段加可选 `attachment:{id,vni,ip}`（owner 由 manager 指定，缺省 `cluster`）；201 `{environment,ssh}`；同名 409 `already_exists` |
+| POST | `/api/v1/node/automation/environments` | `node:instances:rw`，带 `attachment` 或 `attachments` 时追加 `node:networks:rw` | 同步创建成员环境；body 为环境字段加可选 `attachment:{id,vni,ip}`（owner 由 manager 指定，缺省 `cluster`）；201 `{environment,ssh}`；同名 409 `already_exists` |
 | GET | `/api/v1/node/automation/environments/{name}` | `node:instances:r` | 查询成员环境 + 实时 SSH/实例状态；404 `not_found` |
 | DELETE | `/api/v1/node/automation/environments/{name}` | `node:instances:rw` | 回收成员环境；可带 `?segmentId=<ct-id>` 校验成员仍属于该次网段分配；200 `{"message":"deleted"}`；404 `not_found` |
 
@@ -395,7 +418,7 @@ Phase A 已实现（manager / 节点）：
 | `not_found` | 404 | manager/节点 | 托管记录/节点环境不存在 |
 | `forbidden` | 403 | manager | 任务/环境不属于当前用户（非管理员） |
 | `invalid_member` | 422 | manager | 成员名缺失/重复/非法（Phase B1 已实现） |
-| `invalid_topology` | 422 | manager/节点 | 网段/前缀/MTU/underlay/成员网络引用非法，或 links/多网段不受支持 |
+| `invalid_topology` | 422 | manager/节点 | 网段/前缀/MTU/underlay/成员网络引用非法，或指定 links、重叠网段、超过 3 个网段 |
 | `vni_conflict` | 409 | manager | 显式 VNI 已被占用 |
 | `vni_exhausted` | 409 | manager | 没有可用 VNI |
 | `segment_failed` / `segment_conflict` | 500/409 | 节点 | 段应用失败 / 段分配、端口或 bridge 冲突 |
@@ -425,7 +448,7 @@ POST /api/v1/cluster/environments
 Phase C 实际流程（声明 `networks[]` 时）：
 
 ```text
-POST /api/v1/cluster/environments（members[] + networks[0]）
+POST /api/v1/cluster/environments（members[] + networks[]）
   ├─ validate/placement  同步：成员/节点/underlay 校验；未指定 node 的成员由 manager 放置
   ├─ VNI/IPAM/record     同步：`cluster/environments.json` 内分配 VNI 与成员 IP，创建 ct-
   ├─ network             异步：逐节点 POST /node/topology/segments；失败回收已建段
@@ -611,7 +634,7 @@ starctl --url https://<manager>:10011 cluster environment clone sandbox-123 --na
 | --- | --- | --- | --- | --- |
 | **A（已实现，2026-12-13）** | 集群环境 CRUD（单成员） | manager 环境账本（`cluster/environments.json`）+ `POST/GET/DELETE/clone /api/v1/cluster/environments` + `ct-` 任务（`/cluster/tasks`）+ 节点 `/api/v1/node/automation/environments` + PolarStar Environments 页（create/list/detail/delete + 任务轮询）+ `starctl cluster environment create/list/show/delete/clone` | 单成员环境创建到 `ready`；`ct-` 任务 `create`→`done` 可见；list 合并托管/未托管且隐藏同名节点本地项；delete/clone 正常；显式节点 disabled/quarantined/legacy 返回 409 `node_not_placeable`；缺模板/密钥由节点报错（manager 收口为 `node_error` 原文）；既有节点本地环境 API 不变 | 删除 `cluster/environments.json` 与托管记录；用节点 automation DELETE 或节点本地 API 回收成员；用户仍可用节点本地环境 |
 | **B1（已实现，2026-12-16）** | 单节点多 VM（无自定义网络） | `members[]` 多成员创建/删除/克隆、顺序节点创建与失败清理、PolarStar 创建弹窗成员行 | 单节点上 2–N 成员创建到 `ready`；失败清理已创建成员；删除无残留；详情显示成员 | 删除环境；回到单成员 |
-| **B2（部分实现，随 C 落地）** | 单节点/跨节点共享网络 | `members[]`、单共享 `networks[0]`、静态 IPAM、成员双网卡；`links[]`/多网络未实现 | 成员按声明加入共享网段并互通；拓扑详情显示网段与 IP | 删除环境；去掉 `networks[]` 回到 B1 |
+| **B2（部分实现，随 C 落地）** | 单节点/跨节点共享网络 | `members[]`、最多 3 个私有网段、静态 IPAM、成员多网卡；`links[]` 未实现 | 成员按声明加入共享网段并互通；拓扑详情显示网段与 IP | 删除环境；去掉 `networks[]` 回到 B1 |
 | **C（已实现，2026-12-17）** | 跨节点 VXLAN 网络与模板 | PolarStar Create Network 的 VXLAN 网络（节点/子网/MTU/VNI/显式 remotes、nolearning）+ 模板网络下拉 + 环境模板解析/静态 IP 分配 + `/node/topology/segments` + VNI/IPAM 账本 + `partial/unknown` + drain 排除 | 2+ 节点创建 VXLAN 网络与模板；环境成员跨节点并获得静态 IP（需真机 ping/SSH 验证）；删除环境释放 IP、删除网络回收段；模板/环境引用时拒绝删除网络 | 删除网络回收段/VNI；manager 记录可手工清理 |
 | **D（未开始）** | OpenLAN/provider 插件与 HA | `openlan` provider、镜像/密钥预置、集群事件/任务持久化增强、多 manager/HA 与拓扑对账 | OpenLAN 拓扑创建/回收；provider 插件可配置切换；HA 切换后环境账本无重复/无丢失；SLO/演练达到多节点设计 P3 要求 | 关闭 provider/副本，退回 vxlan-mesh + 单 manager；删除 provider 段 |
 

@@ -28,7 +28,7 @@ type Node struct{}
 
 var nodeStartedAt = time.Now().Format(time.RFC3339)
 
-var nodeCapabilities = []string{"identity", "facts", "instances", "networks", "datastores", "environments", "automation", "actions", "vxlan-mesh"}
+var nodeCapabilities = []string{"identity", "facts", "instances", "networks", "datastores", "environments", "automation", "actions", "vxlan-mesh", schema.MultiNetworkCapability}
 
 // SetNodeStartedAt lets the process record its real start time once at boot.
 func SetNodeStartedAt(value string) {

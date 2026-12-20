@@ -8,6 +8,7 @@ import {hideModal} from "../lib/modal.js";
 import {formatShortTime} from "../lib/time.js";
 import {Utils} from "../lib/utils.js";
 import {ansiToHtml} from "../lib/ansilog.js";
+import {diagnosticsDialog, LOG_REFRESH_MS} from "../widget/instance/diagnostics.js";
 import {SavedSSHKeysWid} from "../widget/automation/savedsshkeys.js";
 
 // Environment states are manager task phases; map them onto the shared status
@@ -69,6 +70,16 @@ function uniqueValues(values) {
 // Cloning from the detail page sends the source definition to the list, where
 // the shared create wizard can open pre-filled and editable.
 let pendingEnvironmentClone = null;
+const MAX_ENV_NETWORKS = 3;
+const IMAGE_PREFIX = "image:";
+
+function environmentSource(value) {
+    return value.startsWith(IMAGE_PREFIX) ? {image: value.slice(IMAGE_PREFIX.length)} : {template: value};
+}
+
+function sourceLabel(value) {
+    return value.startsWith(IMAGE_PREFIX) ? I18N.i("image") + " · " + value.slice(IMAGE_PREFIX.length) : value;
+}
 
 function environmentMember(member, canReadGuest) {
     member = member || {};
@@ -77,7 +88,7 @@ function environmentMember(member, canReadGuest) {
     const state = member.state ? String(member.state).toLowerCase() : "";
     return {
         name: member.name ? String(member.name) : "",
-        ip: member.ip || "",
+        ip: member.ips?.length ? member.ips.join(", ") : member.ip || "",
         node,
         template: member.template ? String(member.template) : "",
         image: member.image ? String(member.image) : "",
@@ -154,6 +165,8 @@ function normalizeEnvironment(item) {
             log: false,
         });
     }
+    const expiry = Date.parse(item.expiresAt);
+    const remaining = expiry - Date.now();
     const createdAt = item.createdAt ? String(item.createdAt) : "";
     const state = (item.state ? String(item.state) : (first.state || "")).toLowerCase();
     const taskID = item.taskId ? String(item.taskId) : "";
@@ -200,6 +213,9 @@ function normalizeEnvironment(item) {
         stateLabel: state ? environmentStateLabel(state) : "—",
         taskID,
         error,
+        expiresAt: Number.isFinite(expiry) ? new Date(expiry).toLocaleString() : "",
+        expiryWarning: managed && remaining <= 7 * 86400000
+            ? I18N.i(remaining <= 0 ? "environment expired" : "environment expires soon") : "",
         createdAt,
         createdText: createdAt ? formatShortTime(createdAt) : "—",
         // Filter the list by any member's guest name/UUID and networks, not
@@ -263,7 +279,7 @@ const ENVIRONMENT_MEMBERS_TEMPLATE = `
                         {{if member.instanceHref && managed}}
                         <button type="button" class="btn btn-link btn-sm p-0 ml-1"
                                 data-member-log="{{member.name}}" title="{{'view bootstrap log' | i}}"
-                                aria-label="{{'view bootstrap log' | i}}">
+                                aria-label="{{'view bootstrap log' | i}}" aria-haspopup="dialog">
                             <i class="bi bi-file-text" aria-hidden="true"></i>
                         </button>
                         {{/if}}
@@ -273,14 +289,6 @@ const ENVIRONMENT_MEMBERS_TEMPLATE = `
                 {{/each}}
                 </tbody>
             </table>
-        </div>
-        <div class="d-none mt-2" data-log-panel>
-            <div class="d-flex align-items-center">
-                <strong>{{'bootstrap log' | i}}</strong>
-                <span class="ml-2 small" data-log-status role="status"></span>
-                <button type="button" class="close ml-auto" data-hide-log aria-label="{{'close' | i}}">&times;</button>
-            </div>
-            <pre class="bootstrap-log mt-2 mb-0" data-log-output></pre>
         </div>`;
 
 class EnvironmentPage extends PolarStarPage {
@@ -290,65 +298,81 @@ class EnvironmentPage extends PolarStarPage {
         this.canCreate = this.writer && Permission.canReadCatalog();
     }
 
-    // Both the dialog and the deep-linked detail view show one live log.
-    // Stop following when the panel closes, the member changes or we navigate.
+    destroy() {
+        super.destroy();
+        hideModal(this.formModal("#envLogModal"));
+    }
+
     bindMemberLogs(root, name) {
-        const panel = root.find("[data-log-panel]");
-        const status = panel.find("[data-log-status]");
-        const output = panel.find("[data-log-output]");
-        let timer, current;
-        const close = () => {
-            clearTimeout(timer);
-            current = null;
-            panel.addClass("d-none");
-            output.empty();
-        };
-        panel.find("[data-hide-log]").on("click", close);
-        root.one("hide.bs.modal", close);
         root.find("[data-member-log]").on("click", (e) => {
-            close();
-            const member = e.currentTarget.dataset.memberLog;
-            const active = () => this.alive && current === poll && panel[0].isConnected;
-            const poll = () => {
-                if (!active()) {
+            this.openMemberLog(name, e.currentTarget);
+        });
+    }
+
+    openMemberLog(name, trigger) {
+        if (this.formModal("#envLogModal").length) {
+            return;
+        }
+        const member = trigger.dataset.memberLog;
+        const modal = $(`<div id="envLogModal" class="modal detail-modal" tabindex="-1" role="dialog"
+                            aria-labelledby="envLogTitle" aria-hidden="true"></div>`)
+            .html(diagnosticsDialog('<pre class="bootstrap-log diag-log mb-0" data-diag-log data-log-output tabindex="0" aria-labelledby="envLogTitle"></pre>'))
+            .appendTo(this.id());
+        modal.find("[data-diag-title]").attr("id", "envLogTitle")
+            .text(`${I18N.i("bootstrap log")} · ${member || name}`);
+        const status = modal.find("[data-diag-status]").text(I18N.i("loading"));
+        const output = modal.find("[data-log-output]");
+        const refresh = modal.find("[data-diag-refresh]");
+        let previous;
+        // The environment endpoint also works for tokens without node proxy access.
+        const poll = () => {
+            if (!modal[0].isConnected || refresh.prop("disabled")) {
+                return;
+            }
+            refresh.prop("disabled", true);
+            this.api.environmentLog(name, member, (resp) => {
+                if (!modal[0].isConnected) {
                     return;
                 }
-                this.api.environmentLog(name, member, (resp) => {
-                    if (!active()) {
-                        return;
-                    }
-                    const boot = resp.bootstrap || {};
-                    const parts = [member, boot.stage, taskStateLabel(boot.state)];
-                    if (boot.state === "failed") {
-                        parts.push(`${I18N.i("bootstrap exit code")} ${boot.exitCode}`);
-                    }
-                    if (resp.truncated) {
-                        parts.push(I18N.i("bootstrap log truncated"));
-                    }
-                    status.text(parts.filter(Boolean).join(" · "));
-                    const text = resp.log || "";
+                refresh.prop("disabled", false);
+                const boot = resp.bootstrap || {};
+                const parts = [boot.stage, taskStateLabel(boot.state)];
+                if (boot.state === "failed") {
+                    parts.push(`${I18N.i("bootstrap exit code")} ${boot.exitCode}`);
+                }
+                if (resp.truncated) {
+                    parts.push(I18N.i("bootstrap log truncated"));
+                }
+                status.text(parts.filter(Boolean).join(" · "));
+                const text = resp.log || "";
+                if (text !== previous) {
+                    previous = text;
                     if (text) {
-                        // The transcript comes from the guest serial console;
-                        // replay its terminal colours and progress lines.
                         output.html(ansiToHtml(text));
                     } else {
                         output.text(I18N.i("bootstrap log empty"));
                     }
-                    if (["running", "pending"].includes(boot.state)) {
-                        timer = setTimeout(poll, 3000);
-                    }
-                }, (err) => {
-                    if (active()) {
-                        status.text(I18N.i("bootstrap log unavailable"));
-                        output.text(this.reason(err));
-                    }
-                });
-            };
-            current = poll;
-            panel.removeClass("d-none");
-            status.text(I18N.i("loading"));
-            poll();
+                    output[0].scrollTop = output[0].scrollHeight;
+                }
+            }, (err) => {
+                if (modal[0].isConnected) {
+                    refresh.prop("disabled", false);
+                    status.text(`${I18N.i("bootstrap log unavailable")}: ${this.reason(err)}`);
+                }
+            });
+        };
+        refresh.on("click", poll);
+        modal.find("[data-diag-close]").on("click", () => hideModal(modal));
+        const timer = window.setInterval(poll, LOG_REFRESH_MS);
+        modal.one("hidden.bs.modal", () => {
+            window.clearInterval(timer);
+            modal.remove();
+            if (this.alive && trigger.isConnected) {
+                trigger.focus({preventScroll: true});
+            }
         });
+        this.openModal(modal);
+        poll();
     }
 
     // The record already has a task ID. The task endpoint adds live progress.
@@ -785,7 +809,14 @@ export class Environments extends EnvironmentPage {
                     {{else}}{{inst.text}}{{/if}}
                     {{/each}}
                 </td>
-                <td class="text-nowrap" title="{{v.createdAt}}">{{v.createdText}}</td>
+                <td class="text-nowrap" title="{{v.createdAt}}">{{v.createdText}}
+                    {{if v.expiresAt}}
+                    <div class="small {{if v.expiryWarning}}text-warning{{else}}text-muted{{/if}}">
+                        {{if v.expiryWarning}}<i class="bi bi-exclamation-triangle"></i> {{v.expiryWarning}}
+                        {{else}}{{'expires' | i}}{{/if}} · {{v.expiresAt}}
+                    </div>
+                    {{/if}}
+                </td>
             </tr>
             {{/each}}
             <tr id="filter-empty" class="d-none">
@@ -973,7 +1004,7 @@ export class Environments extends EnvironmentPage {
                                         {{if inst.log}}
                                         <button type="button" class="btn btn-link btn-sm p-0 ml-1"
                                                 data-member-log="{{inst.member}}" title="{{'view bootstrap log' | i}}"
-                                                aria-label="{{'view bootstrap log' | i}}">
+                                                aria-label="{{'view bootstrap log' | i}}" aria-haspopup="dialog">
                                             <i class="bi bi-file-text" aria-hidden="true"></i>
                                         </button>
                                         {{/if}}
@@ -1049,47 +1080,75 @@ export class Environments extends EnvironmentPage {
                      role="alert"></div>
                 <div class="modal-body">
                     <div class="row env-wizard-layout">
-                        <div class="col-3 border-right">
+                        <div class="col-md-3 border-right mb-2 mb-md-0">
                             <ul id="create-env-steps" class="nav flex-column nav-pills env-wizard-steps" role="tablist">
-                        <li class="nav-item">
-                            <a class="nav-link" href="#" data-step="0" data-target="#create-env-pane-basics">1. {{'environment basics' | i}}</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link" href="#" data-step="1" data-target="#create-env-pane-repository">2. {{'git repository' | i}}</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link" href="#" data-step="2" data-target="#create-env-pane-automation">3. {{'automation repository' | i}}</a>
-                        </li>
                                 <li class="nav-item">
-                                    <a class="nav-link" href="#" data-step="3" data-target="#create-env-pane-guest">4. {{'guest configuration' | i}}</a>
+                                    <a class="nav-link" href="#" data-step="0" data-target="#create-env-pane-basics">
+                                        <span>1. {{'environment basics' | i}}</span>
+                                        <i class="bi bi-asterisk env-step-status is-required" role="img"
+                                           title="{{'required' | i}}" aria-label="{{'required' | i}}"></i>
+                                    </a>
+                                </li>
+                                <li class="nav-item">
+                                    <a class="nav-link" href="#" data-step="1" data-target="#create-env-pane-repository">
+                                        <span>2. {{'git repository' | i}}</span>
+                                        <i class="bi bi-asterisk env-step-status is-required" role="img"
+                                           title="{{'required' | i}}" aria-label="{{'required' | i}}"></i>
+                                    </a>
+                                </li>
+                                <li class="nav-item">
+                                    <a class="nav-link" href="#" data-step="2" data-target="#create-env-pane-automation">
+                                        <span>3. {{'automation repository' | i}}</span>
+                                        <i class="bi bi-circle env-step-status" role="img"
+                                           title="{{'optional' | i}}" aria-label="{{'optional' | i}}"></i>
+                                    </a>
+                                </li>
+                                <li class="nav-item">
+                                    <a class="nav-link" href="#" data-step="3" data-target="#create-env-pane-guest">
+                                        <span>4. {{'guest configuration' | i}}</span>
+                                        <i class="bi bi-circle env-step-status" role="img"
+                                           title="{{'optional' | i}}" aria-label="{{'optional' | i}}"></i>
+                                    </a>
                                 </li>
                             </ul>
                         </div>
-                        <div class="col-9">
+                        <div class="col-md-9">
                     <form id="create-env-form" autocomplete="off">
                         <div id="create-env-pane-basics" class="d-none">
                             <section class="card" aria-labelledby="create-env-basics-heading">
                                 <h2 class="card-header" id="create-env-basics-heading">{{'environment basics' | i}}</h2>
                                 <div class="card-body">
                                     <div class="form-row">
-                                        <div class="form-group col-md-6">
+                                        <div class="form-group col-md-4">
                                             <label for="create-env-name" class="col-form-label-sm">{{'environment name' | i}}</label>
                                             <input id="create-env-name" name="name" type="text"
                                                    class="form-control form-control-sm" autocomplete="off" required>
                                         </div>
-                                        <div class="form-group col-md-6">
+                                        <div class="form-group col-md-4">
+                                            <label for="create-env-first-name" class="col-form-label-sm">{{'first instance name' | i}}</label>
+                                            <input id="create-env-first-name" name="firstMemberName" type="text"
+                                                   class="form-control form-control-sm" autocomplete="off"
+                                                   aria-describedby="create-env-instances-hint create-env-hostnames">
+                                        </div>
+                                        <div class="form-group col-md-4">
+                                            <label for="create-env-ttl" class="col-form-label-sm">{{'environment ttl days' | i}}</label>
+                                            <input type="number" min="1" max="365" required value="365" id="create-env-ttl"
+                                                   class="form-control form-control-sm" aria-describedby="env-ttl-hint">
+                                        </div>
+                                    </div>
+                                    <small class="form-text text-muted mb-2 mt-0" id="env-ttl-hint">{{'environment ttl hint' | i}}</small>
+                                    <div class="form-row">
+                                        <div class="form-group col-md-4 mb-0">
                                             <label for="create-env-node" class="col-form-label-sm">{{'node' | i}}</label>
                                             <select id="create-env-node" name="node"
                                                     class="form-control form-control-sm"></select>
                                         </div>
-                                    </div>
-                                    <div class="form-row">
-                                        <div class="form-group col-md-6 mb-0">
-                                            <label for="create-env-template" class="col-form-label-sm">{{'template' | i}}</label>
+                                        <div class="form-group col-md-4 mb-0">
+                                            <label for="create-env-template" class="col-form-label-sm">{{'template or image' | i}}</label>
                                             <select id="create-env-template" name="template"
                                                     class="form-control form-control-sm" required></select>
                                         </div>
-                                        <div class="form-group col-md-6 mb-0">
+                                        <div class="form-group col-md-4 mb-0">
                                             <label for="create-env-clone" class="col-form-label-sm">{{'clone mode' | i}}</label>
                                             <select id="create-env-clone" name="clone"
                                                     class="form-control form-control-sm">
@@ -1107,6 +1166,7 @@ export class Environments extends EnvironmentPage {
                                             </button>
                                         </div>
                                         <div id="create-env-members" class="form-row"></div>
+                                        <small id="create-env-hostnames" class="form-text text-break" aria-live="polite"></small>
                                         <small id="create-env-instances-hint" class="form-text text-muted mb-0">{{'environment instances hint' | i}}</small>
                                     </div>
                                     <div class="form-group mb-0 mt-3">
@@ -1292,9 +1352,11 @@ export class Environments extends EnvironmentPage {
         });
         modal.find("#env-wizard-submit").off("click").on("click", () => this.submitCreate());
         modal.find("#create-env-add-member").off("click").on("click", () => this.addCreateMember());
+        modal.on("input", "[name=name], [name=firstMemberName], [name=memberName]", () => this.updateCreateHostnames());
         modal.find("#create-env-members").off("click", "[data-remove-member]")
             .on("click", "[data-remove-member]", (e) => {
                 $(e.currentTarget).closest("[data-env-member-row]").remove();
+                this.updateCreateHostnames();
             });
         modal.find("#create-env-add-network").off("click").on("click", () => this.addCreateNetwork());
         modal.find("#create-env-networks").off("click", "[data-remove-network]")
@@ -1391,7 +1453,7 @@ export class Environments extends EnvironmentPage {
             const current = select.val();
             select.empty();
             for (const name of names) {
-                select.append(new Option(name, name));
+                select.append(new Option(sourceLabel(name), name));
             }
             if (names.includes(current)) {
                 select.val(current);
@@ -1415,14 +1477,17 @@ export class Environments extends EnvironmentPage {
         select.val(String(value));
     }
 
-    // addCreateNetwork adds the optional private VXLAN row. The manager
-    // currently supports one environment network; the Add button disables
-    // while a row exists, and removing the row creates the environment without
-    // an environment network. Clones prefill name/prefix/MTU but leave VNI on
-    // auto so the copy gets a fresh allocation.
+    // Reuse the first free default after a row is removed. Clones always
+    // request fresh VNIs, even when copying the same addresses.
     addCreateNetwork(network = null) {
         const modal = this.formModal("#create-modal");
         const rows = modal.find("#create-env-networks");
+        if (rows.children().length >= MAX_ENV_NETWORKS) return;
+        const current = this.readCreateNetworks();
+        let index = 0;
+        const labName = () => index ? "lab" + (index + 1) : "lab";
+        const prefix = () => "10." + (77 + index) + ".0.0/24";
+        while (current.some((n) => n.name === labName() || n.prefix === prefix())) index++;
         const row = $(`<div class="col-12 mb-2" data-env-network-row>
                 <div class="env-network-row">
                     <input type="text" class="form-control form-control-sm env-network-name"
@@ -1443,9 +1508,10 @@ export class Environments extends EnvironmentPage {
                     </button>
                 </div>
             </div>`);
-        row.find("input[name=networkName]").val(network && network.name ? String(network.name) : "lab");
-        row.find("input[name=networkPrefix]").val(network && network.prefix ? String(network.prefix) : "10.77.0.0/24");
+        row.find("input[name=networkName]").val(network && network.name ? String(network.name) : labName());
+        row.find("input[name=networkPrefix]").val(network && network.prefix ? String(network.prefix) : prefix());
         row.find("input[name=networkMtu]").val(network && network.mtu ? String(network.mtu) : "1450");
+        row.append($("<div>", {class: "small d-flex flex-wrap mt-1", "data-network-members": ""}));
         rows.append(row);
         this.updateCreateNetworkActions();
         return row;
@@ -1454,7 +1520,25 @@ export class Environments extends EnvironmentPage {
     updateCreateNetworkActions() {
         const modal = this.formModal("#create-modal");
         const count = modal.find("#create-env-networks [data-env-network-row]").length;
-        modal.find("#create-env-add-network").prop("disabled", count > 0);
+        modal.find("#create-env-add-network").prop("disabled", count >= MAX_ENV_NETWORKS);
+        this.updateNetworkMembers();
+    }
+
+    updateNetworkMembers() {
+        const modal = this.formModal("#create-modal");
+        const inputs = modal.find("[name=firstMemberName], [name=memberName]").get();
+        modal.find("[data-network-members]").each((_, el) => {
+            const saved = new Map($(el).find("input").get().map((box) => [box.member, box.checked]));
+            $(el).empty().toggleClass("d-none", inputs.length === 1);
+            inputs.forEach((input, index) => {
+                const label = input.value.trim() || input.placeholder || "vm" + (index + 1);
+                const box = $("<input>", {type: "checkbox", class: "mr-1"})[0];
+                box.member = input;
+                box.checked = inputs.length === 1 || (saved.get(input) ?? true);
+                $("<label>", {class: "mr-3 mb-0 d-flex align-items-center"})
+                    .append(box, document.createTextNode(label)).appendTo(el);
+            });
+        });
     }
 
     readCreateNetworks() {
@@ -1494,7 +1578,7 @@ export class Environments extends EnvironmentPage {
                     <select class="form-control form-control-sm env-member-node" name="memberNode"
                             aria-label="${I18N.i("node")}"></select>
                     <select class="form-control form-control-sm env-member-template" name="memberTemplate"
-                            aria-label="${I18N.i("template")}"></select>
+                            aria-label="${I18N.i("template or image")}"></select>
                     <select class="form-control form-control-sm env-member-clone" name="memberClone"
                             aria-label="${I18N.i("clone mode")}">
                         <option value="linked" selected>${I18N.i("linked clone")}</option>
@@ -1524,25 +1608,40 @@ export class Environments extends EnvironmentPage {
         }
         this.fillMemberTemplates();
         const select = row.find("select[name=memberTemplate]");
-        const wanted = member && member.template
-            ? String(member.template)
+        const wanted = member && (member.template || member.image)
+            ? member.template || IMAGE_PREFIX + member.image
             : String(modal.find("select[name=template]").val() || "");
         if (wanted && (member || select.find("option").toArray().some((option) => option.value === wanted))) {
             this.ensureOption(select, wanted);
         }
+        this.updateNetworkMembers();
         if (!member) {
             row.find("input[name=memberName]").trigger("focus");
         }
     }
 
-    readCreateMembers() {
+    updateCreateHostnames() {
         const modal = this.formModal("#create-modal");
-        const members = [];
+        const name = modal.find("[name=name]").val().trim();
+        modal.find("[name=firstMemberName]").attr("placeholder", name || I18N.i("environment name"));
+        this.updateNetworkMembers();
+        const hosts = this.readCreateMembers(name).filter((member) => member.name)
+            .map((member) => member.name === name ? name : `${name}-${member.name}`);
+        modal.find("#create-env-hostnames").text(name ? `${I18N.i("guest hostnames")} · ${hosts.join(", ")}` : "");
+    }
+
+    readCreateMembers(name) {
+        const modal = this.formModal("#create-modal");
+        const members = [{
+            name: modal.find("[name=firstMemberName]").val().trim() || name,
+            ...environmentSource(modal.find("[name=template]").val() || ""),
+            clone: modal.find("[name=clone]").val() || "linked",
+        }];
         modal.find("#create-env-members [data-env-member-row]").each((i, el) => {
             const row = $(el);
             const member = {
                 name: String(row.find("input[name=memberName]").val() || "").trim(),
-                template: String(row.find("select[name=memberTemplate]").val() || "").trim(),
+                ...environmentSource(String(row.find("select[name=memberTemplate]").val() || "").trim()),
                 clone: String(row.find("select[name=memberClone]").val() || "linked"),
             };
             const node = row.find("[name=memberNode]").val();
@@ -1555,28 +1654,46 @@ export class Environments extends EnvironmentPage {
             }
             members.push(member);
         });
+        const rows = modal.find("[data-env-network-row]");
+        if (rows.length) {
+            members.forEach((member, index) => {
+                const selection = rows.get().filter((row) => $(row).find("[data-network-members] input").eq(index).prop("checked"));
+                if (selection.length !== rows.length) {
+                    member.networks = selection.map((row) => $(row).find("[name=networkName]").val().trim());
+                }
+            });
+        }
         return members;
     }
 
-    validateCreateMembers(name) {
-        const members = this.readCreateMembers();
-        const seen = new Set([name]);
+    createMemberError(members) {
+        if (!this.formModal("#create-modal").find("#create-env-ttl")[0].checkValidity()) {
+            return I18N.i("invalid environment days");
+        }
+        const networks = this.readCreateNetworks();
+        if (members.some((m) => m.networks?.length === 0) ||
+            networks.some((n) => !members.some((m) => !m.networks || m.networks.includes(n.name)))) {
+            return I18N.i("empty network selection");
+        }
+        if (networks.some((n) => !n.name || !n.prefix) ||
+            new Set(networks.map((n) => n.name)).size !== networks.length ||
+            new Set(networks.map((n) => n.prefix)).size !== networks.length) {
+            return I18N.i("invalid environment networks");
+        }
+        const seen = new Set();
         for (const member of members) {
             if (member.name === "") {
-                this.showCreateError(I18N.i("instance name required"));
-                return false;
+                return I18N.i("instance name required");
             }
             if (seen.has(member.name)) {
-                this.showCreateError(I18N.i("duplicate instance name"));
-                return false;
+                return I18N.i("duplicate instance name");
             }
             seen.add(member.name);
-            if (member.template === "") {
-                this.showCreateError(I18N.i("template required"));
-                return false;
+            if (!member.template && !member.image) {
+                return I18N.i("template required");
             }
         }
-        return true;
+        return "";
     }
 
     validateCreateStep(pos) {
@@ -1592,7 +1709,9 @@ export class Environments extends EnvironmentPage {
                 this.showCreateError(I18N.i("template required"));
                 return false;
             }
-            if (!this.validateCreateMembers(value("name"))) {
+            const error = this.createMemberError(this.readCreateMembers(value("name")));
+            if (error) {
+                this.showCreateError(error);
                 return false;
             }
         } else if (pos === 1 && value("projectUrl") === "") {
@@ -1658,6 +1777,7 @@ export class Environments extends EnvironmentPage {
             // must still reach the submit payload.
             this.applyCloneSecrets();
         }
+        this.updateCreateHostnames();
         this.loadCreateNodes();
         this.loadCreateSecrets();
     }
@@ -1670,6 +1790,8 @@ export class Environments extends EnvironmentPage {
             return;
         }
         modal.find("[name=name]").val(`${source.name}-copy`);
+        const first = (source.members || [])[0];
+        modal.find("[name=firstMemberName]").val(first && first.name !== source.name ? first.name : "");
         modal.find("[name=clone]").val(source.clone === "full" ? "full" : "linked");
         modal.find("[name=projectUrl]").val(source.projectURL || "");
         modal.find("[name=projectPath]").val(source.projectPath || "");
@@ -1679,9 +1801,7 @@ export class Environments extends EnvironmentPage {
         modal.find("[name=autoDir]").val(source.autoDir || "");
         modal.find("[name=sshKeys]").val((source.sshKeys || []).join("\n"));
         const sourceNetworks = Array.isArray(source.networks) ? source.networks : [];
-        if (sourceNetworks.length > 0) {
-            this.addCreateNetwork(sourceNetworks[0]);
-        }
+        sourceNetworks.forEach((network) => this.addCreateNetwork(network));
         this.resetCreateBranches("projectRef", source.projectRef || "");
         this.resetCreateBranches("autoRef", source.autoRef || "");
     }
@@ -1697,13 +1817,23 @@ export class Environments extends EnvironmentPage {
         }
         const template = modal.find("[name=template]");
         if (source.template && source.template !== "—") {
-            this.ensureOption(template, source.template);
+            const first = (source.members || [])[0];
+            const value = first?.image && !first.template ? IMAGE_PREFIX + first.image : first?.template || source.template;
+            this.ensureOption(template, value);
             template.prop("disabled", false);
         }
         this.fillMemberTemplates();
         for (const member of (source.members || []).slice(1)) {
             this.addCreateMember(member);
         }
+        this.updateCreateHostnames();
+        modal.find("[data-env-network-row]").each((i, row) => {
+            const name = source.networks[i].name;
+            $(row).find("[data-network-members] input").each((j, box) => {
+                const selection = source.members[j]?.networks;
+                box.checked = !selection?.length || selection.includes(name);
+            });
+        });
     }
 
     applyCloneSecrets() {
@@ -1873,13 +2003,16 @@ export class Environments extends EnvironmentPage {
         const seq = ++this.templateSeq;
         select.prop("disabled", true).empty()
             .append(new Option(I18N.i("loading templates"), ""));
-        this.api.templates((resp) => {
+        const renderSources = (resp, images) => {
             if (!this.alive || seq !== this.templateSeq) {
                 return;
             }
             const templates = ((resp && Array.isArray(resp.items)) ? resp.items : [])
                 .filter((item) => item && String(item.name || "") !== "")
                 .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+            for (const image of images?.items || []) {
+                if (image?.name) templates.push({...image, name: IMAGE_PREFIX + image.name});
+            }
             this.createTemplates = templates;
             if (!Permission.canReadCluster()) {
                 this.createNodes = uniqueValues(templates.map((item) => item.node));
@@ -1904,7 +2037,7 @@ export class Environments extends EnvironmentPage {
                 }
                 seen.add(name);
                 const suffix = node === "" && item.node ? ` · ${String(item.node)}` : "";
-                select.append(new Option(architectureLabel(`${name}${suffix}`, item.arch), name));
+                select.append(new Option(architectureLabel(sourceLabel(name) + suffix, item.arch), name));
             }
             if (seen.size === 0) {
                 select.append(new Option(I18N.i("no available templates"), ""));
@@ -1916,6 +2049,10 @@ export class Environments extends EnvironmentPage {
             this.fillMemberTemplates();
             this.applyCloneSelection(modal);
             this.applyCloneSecrets();
+        };
+        this.api.templates((resp) => {
+            if (!this.alive || seq !== this.templateSeq) return;
+            this.api.images((images) => renderSources(resp, images), () => renderSources(resp, null));
         }, (err) => {
             if (!this.alive || seq !== this.templateSeq) {
                 return;
@@ -2038,8 +2175,11 @@ export class Environments extends EnvironmentPage {
             this.showCreateError(I18N.i(name === "" ? "environment name required" : "template required"));
             return;
         }
-        if (!this.validateCreateMembers(name)) {
+        const members = this.readCreateMembers(name);
+        const error = this.createMemberError(members);
+        if (error) {
             this.showCreateStep(0);
+            this.showCreateError(error);
             return;
         }
         if (projectURL === "") {
@@ -2091,13 +2231,16 @@ export class Environments extends EnvironmentPage {
         const cloneMode = String(modal.find("[name=clone]").val() || "linked");
         const body = {
             name: name,
-            template: template,
+            ...environmentSource(template),
             clone: cloneMode,
             project: project,
         };
-        const extraMembers = this.readCreateMembers();
-        if (extraMembers.length > 0) {
-            body.members = [{name: name, template: template, clone: cloneMode}, ...extraMembers];
+        const days = Number(modal.find("#create-env-ttl").val());
+        if (days !== 365) {
+            body.ttl = days + "d";
+        }
+        if (members.length > 1 || members[0].name !== name) {
+            body.members = members;
         }
         if (node !== "") {
             body.node = node;
@@ -2283,6 +2426,9 @@ export class EnvironmentDetail extends EnvironmentPage {
         <div class="row card-body-hdl">
             ${this.view?.writable ? `<div id="env-actions" class="col-auto mr-auto">
                 {{if managed}}
+                <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-controls="env-renew" aria-expanded="false">
+                    <i class="bi bi-calendar-plus" aria-hidden="true"></i>{{'renew environment' | i}}
+                </button>
                 {{if state === 'failed'}}
                 <button data-action="retry" type="button" class="btn btn-outline-warning btn-sm">
                     <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
@@ -2297,6 +2443,19 @@ export class EnvironmentDetail extends EnvironmentPage {
                 </button>
             </div>` : ""}
         </div>
+        {{if expiryWarning}}<div class="alert alert-warning" role="alert">{{expiryWarning}} · {{expiresAt}}. {{'environment ttl hint' | i}}</div>{{/if}}
+        {{if managed && writable}}
+        <form id="env-renew" class="d-none mb-3">
+            <label for="env-renew-days">{{'renew from today' | i}}</label>
+            <div class="input-group input-group-sm">
+                <input id="env-renew-days" type="number" min="1" max="365" value="365" required class="form-control">
+                <div class="input-group-append">
+                    <button type="submit" class="btn btn-outline-info">{{'renew environment' | i}}</button>
+                </div>
+            </div>
+            <small class="text-muted">{{'environment ttl hint' | i}}</small>
+        </form>
+        {{/if}}
         <div id="env-error" class="alert alert-danger d-none" role="alert"></div>
         <div class="res-overview">
             <div class="res-head">
@@ -2329,7 +2488,7 @@ export class EnvironmentDetail extends EnvironmentPage {
                         {{if inst.log}}
                         <button type="button" class="btn btn-link btn-sm p-0 ml-1"
                                 data-member-log="{{inst.member}}" title="{{'view bootstrap log' | i}}"
-                                aria-label="{{'view bootstrap log' | i}}">
+                                aria-label="{{'view bootstrap log' | i}}" aria-haspopup="dialog">
                             <i class="bi bi-file-text" aria-hidden="true"></i>
                         </button>
                         {{/if}}
@@ -2350,6 +2509,7 @@ export class EnvironmentDetail extends EnvironmentPage {
                 <div class="res-fact"><dt>{{'node' | i}}</dt><dd>{{node}}</dd></div>
                 <div class="res-fact"><dt>{{'clone mode' | i}}</dt><dd>{{clone !== '' ? clone : '—'}}</dd></div>
                 <div class="res-fact"><dt>{{'image' | i}}</dt><dd>{{image !== '' ? image : '—'}}</dd></div>
+                {{if managed}}<div class="res-fact"><dt>{{'expires' | i}}</dt><dd>{{expiresAt || '—'}}</dd></div>{{/if}}
                 <div class="res-fact"><dt>{{'created at' | i}}</dt><dd>{{createdAt !== '' ? createdAt : '—'}}</dd></div>
             </dl>
         </div>
@@ -2389,6 +2549,20 @@ export class EnvironmentDetail extends EnvironmentPage {
     }
 
     bindActions() {
+        $(this.id("#env-renew")).on("submit", (event) => {
+            event.preventDefault();
+            const form = $(event.currentTarget);
+            const submit = form.find("button");
+            if (submit.prop("disabled")) return;
+            submit.prop("disabled", true);
+            this.api.renewEnvironment(this.name, form.find("input").val() + "d", () => {
+                if (this.alive) this.refresh();
+            }, (err) => {
+                if (!this.alive || !form[0].isConnected) return;
+                submit.prop("disabled", false);
+                $(this.id("#env-error")).removeClass("d-none").text(this.reason(err));
+            });
+        });
         $(this.id("#env-actions"))
             .off("click.polarstar", "[data-action]")
             .on("click.polarstar", "[data-action]", (e) => {
@@ -2399,6 +2573,12 @@ export class EnvironmentDetail extends EnvironmentPage {
 
     onAction(button) {
         const action = String(button.attr("data-action") || "");
+        if (action === "renew") {
+            const form = $(this.id("#env-renew")).toggleClass("d-none");
+            button.attr("aria-expanded", String(!form.hasClass("d-none")));
+            if (!form.hasClass("d-none")) form.find("input").trigger("focus");
+            return;
+        }
         if (action === "clone") {
             this.openClone(this.view);
             return;

@@ -90,14 +90,27 @@ func RenderUserData(cfg Config) (string, error) {
 // EnvironmentNetwork renders NoCloud network-config v2. No gateway or
 // nameservers are installed on the private segment.
 func EnvironmentNetwork(management, overlay, address string, mtu int) ([]byte, error) {
-	return yaml.Marshal(map[string]any{
-		"version": 2,
-		"ethernets": map[string]any{
-			"management": map[string]any{"match": map[string]string{"macaddress": management}, "dhcp4": true},
-			"overlay": map[string]any{"match": map[string]string{"macaddress": overlay}, "dhcp4": false,
-				"addresses": []string{address}, "mtu": mtu},
-		},
-	})
+	return EnvironmentNetworks(management, []OverlayNIC{{MAC: overlay, Address: address, MTU: mtu}})
+}
+
+type OverlayNIC struct {
+	MAC, Address string
+	MTU          int
+}
+
+func EnvironmentNetworks(management string, overlays []OverlayNIC) ([]byte, error) {
+	eth := map[string]any{
+		"management": map[string]any{"match": map[string]string{"macaddress": management}, "dhcp4": true},
+	}
+	for i, nic := range overlays {
+		name := "overlay"
+		if i > 0 {
+			name = fmt.Sprintf("overlay%d", i+1)
+		}
+		eth[name] = map[string]any{"match": map[string]string{"macaddress": nic.MAC},
+			"dhcp4": false, "addresses": []string{nic.Address}, "mtu": nic.MTU}
+	}
+	return yaml.Marshal(map[string]any{"version": 2, "ethernets": eth})
 }
 
 // RenderMetaData builds the NoCloud meta-data document.

@@ -6,6 +6,7 @@ package schema
 type ClusterEnvironmentMember struct {
 	Name         string               `json:"name"`
 	IP           string               `json:"ip,omitempty"`
+	IPs          []string             `json:"ips,omitempty"` // Same order as Networks. IP stays the primary address.
 	Networks     []string             `json:"networks,omitempty"`
 	Node         string               `json:"node,omitempty"`
 	Template     string               `json:"template,omitempty"`

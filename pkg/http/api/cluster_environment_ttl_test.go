@@ -58,10 +58,20 @@ func TestClusterEnvironmentTTL(t *testing.T) {
 		t.Fatalf("detail = %d %s", w.Code, w.Body.String())
 	}
 
+	stale := clusterEnvironmentJanitorItems()[0]
 	// Renewal replaces the record's expiry.
 	w = call("POST", "/api/v1/cluster/environments/env-ttl/renew", `{"ttl":"3h"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("renew = %d %s", w.Code, w.Body.String())
+	}
+	if err := removeClusterEnvironmentItem(stale); err != nil {
+		t.Fatal(err)
+	}
+	if w := call("POST", "/api/v1/cluster/environments/env-ttl/renew", `{"ttl":"1h"}`); w.Code != 422 {
+		t.Fatalf("shorter renewal: %d", w.Code)
+	}
+	if w := call("POST", "/api/v1/cluster/environments/env-ttl/renew", `{"expiresAt":"2099-12-31T00:00:00Z"}`); w.Code != 422 {
+		t.Fatalf("oversized renewal: %d", w.Code)
 	}
 	renewed, _ := store.Get("env-ttl")
 	expires, err = time.Parse(time.RFC3339, renewed.ExpiresAt)
@@ -108,13 +118,12 @@ func TestClusterEnvironmentTTLValidation(t *testing.T) {
 		Name: "node-a", URL: nodeServer.URL, Token: "tok",
 		Status: schema.NodeStatus{State: schema.NodeStateReady},
 	})
-	// An empty ttl means "no expiry" and is valid; only malformed values are
-	// rejected.
+	// Default leases last 365 days. Reject malformed and oversized requests.
 	cases := []struct {
 		ttl  string
 		code string
 	}{
-		{"soon", "invalid_ttl"},
+		{"366d", "invalid_ttl"}, {"8761h", "invalid_ttl"}, {"soon", "invalid_ttl"},
 		{"-1h", "invalid_ttl"},
 	}
 	for _, c := range cases {

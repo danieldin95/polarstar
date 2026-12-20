@@ -376,6 +376,43 @@ func TestClusterEnvironmentMultiMemberClone(t *testing.T) {
 	}
 }
 
+func TestClusterEnvironmentCloneFirstInstanceName(t *testing.T) {
+	store, _, _, _, _, _, password := vxlanManagerFixture(t)
+	router := federationRouter()
+	for _, tc := range []struct {
+		source, first, want string
+		extra               bool
+	}{
+		{"single", "master", "single-copy-master", false},
+		{"multi", "multi", "multi-copy", true},
+	} {
+		members := []schema.ClusterEnvironmentMember{{Name: tc.first, Node: "node-a"}}
+		if tc.extra {
+			members = append(members, schema.ClusterEnvironmentMember{Name: "worker", Node: "node-a"})
+		}
+		if err := store.Add(schema.ClusterEnvironmentRecord{
+			Name: tc.source, Owner: "admin", State: "ready", Members: members,
+			Spec: schema.Environment{Name: tc.source, Template: "ubuntu",
+				Project: schema.EnvironmentProject{Url: "https://example.org/repo.git"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		name := tc.source + "-copy"
+		w := serveAPI(router, basicRequest(http.MethodPost,
+			"http://lightstar/api/v1/cluster/environments/"+tc.source+"/clone",
+			"admin", password, `{"name":"`+name+`"}`))
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("clone = %d %s", w.Code, w.Body.String())
+		}
+		copied := waitClusterEnvironment(t, store, name, func(record schema.ClusterEnvironmentRecord) bool {
+			return record.State == "ready"
+		})
+		if len(copied.Members) != len(members) || copied.Members[0].InstanceName != tc.want {
+			t.Fatalf("%s cloned members = %+v", tc.source, copied.Members)
+		}
+	}
+}
+
 func TestMergeManagedClusterEnvironmentsHidesMembers(t *testing.T) {
 	old := service.SERVICE.ClusterEnvs
 	t.Cleanup(func() { service.SERVICE.ClusterEnvs = old })

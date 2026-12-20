@@ -338,7 +338,7 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 	case r.Method == http.MethodPost && path == "/api/v1/cluster/environments":
 		return true
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/v1/cluster/environments/") &&
-		(strings.HasSuffix(path, "/clone") || strings.HasSuffix(path, "/retry")):
+		(strings.HasSuffix(path, "/clone") || strings.HasSuffix(path, "/retry") || strings.HasSuffix(path, "/renew")):
 		return true
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/v1/cluster/environments/"):
 		return true

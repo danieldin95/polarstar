@@ -106,48 +106,66 @@ func (Node) TopologySegment(w http.ResponseWriter, r *http.Request) {
 	ResponseJson(w, spec)
 }
 
-// Keep the management interface first and on DHCP for SSH and bootstrap.
-// The isolated NIC carrying the static IP is the template-selected interface
-// when one already names this bridge; otherwise it is appended. Match both
-// NICs by the MACs passed to libvirt, independent of guest-side enumeration.
-func attachEnvironmentNetwork(conf *schema.Instance, spec schema.TopologySegment, ip string) error {
-	prefix, err := netip.ParsePrefix(spec.Prefix)
-	if err != nil {
-		return err
+type environmentOverlay struct {
+	segment schema.TopologySegment
+	ip      string
+}
+
+// Keep the DHCP management interface first. Reuse template NICs matching an
+// allocated bridge, then match every private address by its unique MAC.
+func attachEnvironmentNetworks(conf *schema.Instance, overlays []environmentOverlay) error {
+	byBridge := make(map[string]int)
+	nics := make([]schema.Interface, len(overlays))
+	for i, item := range overlays {
+		bridge := item.segment.Bridge()
+		if _, found := byBridge[bridge]; found {
+			return errors.New("duplicate environment bridge")
+		}
+		byBridge[bridge] = i
 	}
-	overlayIndex := -1
-	for i := range conf.Interfaces {
-		if conf.Interfaces[i].Source == spec.Bridge() {
-			if overlayIndex >= 0 {
+	var base []schema.Interface
+	for _, nic := range conf.Interfaces {
+		if i, ok := byBridge[nic.Source]; ok {
+			if nics[i].Source != "" {
 				return errors.New("template includes the environment bridge more than once")
 			}
-			overlayIndex = i
+			nics[i] = nic
+		} else {
+			nic.Address = ""
+			base = append(base, nic)
 		}
 	}
-	overlay := schema.Interface{Source: spec.Bridge(), Model: "virtio"}
-	if overlayIndex >= 0 {
-		overlay = conf.Interfaces[overlayIndex]
-		conf.Interfaces = append(conf.Interfaces[:overlayIndex], conf.Interfaces[overlayIndex+1:]...)
+	if len(base) == 0 {
+		base = []schema.Interface{{Source: "virbr0", Model: "virtio"}}
 	}
-	if len(conf.Interfaces) == 0 {
-		conf.Interfaces = []schema.Interface{{Source: "virbr0", Model: "virtio"}}
+	used := make(map[string]bool)
+	nextMAC := func() string {
+		for {
+			if mac := randomMAC(); !used[mac] {
+				used[mac] = true
+				return mac
+			}
+		}
 	}
-	for i := range conf.Interfaces {
-		conf.Interfaces[i].Address = ""
+	base[0].Address = nextMAC()
+	var config []cloudinit.OverlayNIC
+	for i, item := range overlays {
+		prefix, err := netip.ParsePrefix(item.segment.Prefix)
+		if err != nil {
+			return err
+		}
+		nic := &nics[i]
+		nic.Source, nic.Address = item.segment.Bridge(), nextMAC()
+		if nic.Model == "" {
+			nic.Model = "virtio"
+		}
+		config = append(config, cloudinit.OverlayNIC{MAC: nic.Address, Address: fmt.Sprintf("%s/%d", item.ip, prefix.Bits()), MTU: item.segment.MTU})
 	}
-	mgmt, lab := randomMAC(), randomMAC()
-	for lab == mgmt {
-		lab = randomMAC()
-	}
-	conf.Interfaces[0].Address = mgmt
-	if overlay.Model == "" {
-		overlay.Model = "virtio"
-	}
-	overlay.Address = lab
-	conf.Interfaces = append(conf.Interfaces, overlay)
+	conf.Interfaces = append(base, nics...)
 	if conf.CloudInit == nil {
 		conf.CloudInit = &schema.CloudInit{}
 	}
-	conf.CloudInit.NetworkConfig, err = cloudinit.EnvironmentNetwork(mgmt, lab, fmt.Sprintf("%s/%d", ip, prefix.Bits()), spec.MTU)
+	data, err := cloudinit.EnvironmentNetworks(base[0].Address, config)
+	conf.CloudInit.NetworkConfig = data
 	return err
 }

@@ -932,34 +932,45 @@ and **Created at**. A managed environment name opens its dedicated
 datastores); node-local environments keep a read-only detail dialog because the
 manager has no owned record for them.
 
-**Create environment** asks for the name, an optional node (**Auto-select
-node** lets the manager place it on a ready node that has the template),
-template, clone mode (**Linked** or **Full** — the disk clone mode, not an
-environment copy), project URL, git ref, guest path, deploy key name,
-post-create commands and SSH public keys. The manager queues a cluster task and
+**Create environment** uses orange asterisks for required steps (**Environment**
+and **Git repository**) and gray circles for optional steps (**Automation
+repository** and **Guest configuration**). Hover over an icon for its label. Enter an
+environment name, select a template and supply the project URL. **Auto-select
+node** lets the manager choose a ready node with the template. **Linked** and
+**Full** control how the disk is cloned. You can also specify a Git ref, guest
+path, deploy key, post-create commands and SSH public keys. The manager queues a cluster task and
 returns its ID, so creation continues in the background; the list shows the
 task ID under the state, and the detail page/dialog shows the task's state,
-stage, progress and error. **Add instance** creates additional VMs in the same
-environment: every extra row supplies an instance name, node, template and clone
-mode in one full-width, wrapping row (the name input stays wide enough to read
-and type, and the selects and remove button share the row or wrap on narrow
-screens), while the first instance uses the template and clone mode above the
-list.
-All instances share the project, deploy key, automation repository, post-create
-commands and SSH keys. The manager creates one single-VM node environment per
-instance (named `<environment>-<instance name>`), creates them sequentially in one `ct-`
-task, cleans up already-created instances when a later instance fails, and deletes
-all instance environments together. The request without extra instances keeps the
-original flat single-VM shape.
+stage, progress and error.
 
-**Environment networks** are editable in the create and clone wizard: **Add
-network** inserts one optional private VXLAN row (name, IPv4 prefix, MTU and
-optional VNI; an empty VNI is allocated automatically) and **Remove network**
-deletes it, so the environment can be created with or without its own network.
-Clones prefill the source network's name/prefix/MTU with VNI left on automatic,
-so the copy receives a fresh allocation; the row can be removed or re-added
-before submitting. One environment network is supported per environment and it
-is attached to every instance.
+Leave **First instance name** blank to follow the environment name. A different
+name produces the hostname `<environment>-<instance>`, such as `k8s-dev-master`.
+If the two names match, the hostname is the environment name alone. The wizard
+previews the hostnames. Clones keep a custom first name and use the new
+environment name for a default first name. A single VM with a default name
+keeps the original flat request.
+
+**Add instance** adds another VM. Each instance can use its own node,
+template or image, and clone mode.
+Instance names must be unique within the environment. All instances share the
+project, deploy key, automation repository, post-create commands and SSH keys.
+The manager creates instances sequentially in one `ct-` task, cleans up earlier
+instances if a later one fails, and deletes all instances together.
+
+**Environment networks** supports up to three private VXLAN networks. Give each
+one a unique name, a non-overlapping IPv4 prefix and an MTU. Leave the VNI blank
+for automatic allocation. All instances join by default. Select instances under
+each network to change membership. Each configured network needs an instance,
+and each instance must join at least one configured network. Cloning preserves
+the selections, names, prefixes and MTUs and allocates new VNIs. Nodes hosting
+multiple private NICs must advertise `environment-multi-network`.
+
+**TTL (days)** defaults to 365. Choose 1–365 days when creating the environment.
+The list and detail page warn you during the last seven days. Select **Renew**
+on the detail page and enter the number of days from today. The new expiry
+must be later than the current expiry and at most 365 days from renewal.
+The manager reclaims expired environments, their guests and private networks.
+Existing environments keep their original expiry, including no expiry.
 
 If no environment network is added, a template-selected shared VXLAN network can
 still be used: create it once in **Networks → Create network** (VXLAN mode) and
@@ -968,13 +979,46 @@ environment instance uses that template, PolarStar resolves the selected VXLAN
 network, allocates a static private IP for the instance and passes the
 attachment to the node; the node attaches the overlay NIC (reusing the
 template's VXLAN interface when present) and writes cloud-init network-config.
-Instances can then choose their own node; without a template-selected VXLAN
-network all instances must share one node. The detail page shows the environment
+Cross-host placement requires either a private VXLAN or a shared VXLAN
+selected by the templates. Otherwise all instances must share one node. The detail page shows the environment
 network name, VNI, subnet and MTU (and each instance's private IP); the
 Instances table's **Networks** column lists the networks attached to each
 instance. Deleting an environment releases its instance IPs and private
 environment network but keeps shared VXLAN networks; deleting a shared network
 reclaims the node segments.
+
+**Example — Deploy Kubernetes across two hosts with k8s-env**
+
+1. In **Environments → Create environment**, enter `k8s-dev`, set **First
+   instance name** to `master` and select `node-a`. Use **Add instance** to add
+   `worker` on `node-b`. Choose an available Ubuntu 24.04 template on each host.
+   Enter only the role names. The preview should show `k8s-dev-master` and
+   `k8s-dev-worker`.
+2. Use **Add network** to create a private VXLAN with `10.77.0.0/24`, MTU
+   `1450` and automatic VNI allocation. The hosts must be able to reach each
+   other over the VXLAN underlay. In this order, the master gets `10.77.0.2`
+   and the worker gets `10.77.0.3`.
+3. Set the project to the `k8s-env` repository. Check repository and deploy
+   key access on both hosts. In **Guest configuration → Post-create commands**,
+   enter `bash k8s/postcreate.sh` and add your SSH public key for login.
+   Both guests run this script. It uses the hostname suffix to select the role.
+   The master runs `kubeadm init`, installs Flannel and waits for both nodes to
+   be ready. The worker retrieves the join information and runs `kubeadm join`.
+4. Check placement and both bootstrap logs in the environment detail view.
+   Environment state `ready` only confirms VM startup. Look for
+   `automation_RESULT rc=0` in each log. Connect to `k8s-dev-master` through
+   the guest link and run `kubectl get nodes -o wide`. Check both nodes are
+   `Ready` with the private IPs above. Run `kubectl get pods -A -o wide` to
+   check system components.
+
+To run an extra check only on the master, enter both lines under
+**Post-create commands**. Both guests run the bootstrap script. Only the
+master runs the second command after a successful bootstrap.
+
+```sh
+bash k8s/postcreate.sh || exit 1
+case "$(hostname)" in *-master) kubectl --request-timeout=10s get nodes -o wide ;; esac
+```
 
 Users with environment write access get a selection column, a per-page select-all and a batch bar
 with **Retry** and **Delete**: **Retry** applies only to failed manager-owned
@@ -1000,8 +1044,11 @@ shows the state and owner, the cluster task, template and clone mode, overview
 facts, the project definition, the environment/shared network summary (name,
 VNI, subnet and MTU) and an **Instances** table with **Name**, Node, Template,
 Clone mode, State, **Networks**, Instance and Error. Instance rows (guest links
-and bootstrap-log buttons) live in that table only; managed views omit the
-duplicate **Instance** fact/metric. The list row's Instance column and the
+and bootstrap-log buttons) live in that table only. Select **View bootstrap log**
+beside a guest to open its latest output, stage and status in a dialog. The
+dialog refreshes every 10 seconds and has a manual **Refresh** button. Closing
+it stops polling and returns focus to the same instance's log button. Managed
+views omit the duplicate **Instance** fact/metric. The list row's Instance column and the
 detail page list every instance; node-local details keep their single Instance
 field. **Refresh** reloads the definition, task state and instances in place (a
 node-local dialog reloads the aggregated list entry). Users with write access

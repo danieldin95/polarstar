@@ -10,7 +10,7 @@ import {markdownToHtml} from "../../lib/markdown.js";
 const LOG_DOWNLOAD_BYTES = 4 * 1024 * 1024;
 // The logs tab follows a running bootstrap/project; reload the log index and
 // the selected transcript while that tab is open.
-const LOG_REFRESH_MS = 10000;
+export const LOG_REFRESH_MS = 10000;
 
 // Bootstrap failure classes that the "Rerun bootstrap" action can fix.
 const bootstrapFailures = ["bootstrap_post_create_failed", "bootstrap_clone_failed",
@@ -38,6 +38,33 @@ function timestamp(value) {
 function shortID(id) {
     const text = String(id || "");
     return text.length > 14 ? text.slice(0, 14) + "…" : text;
+}
+
+// The member bootstrap reader uses the same dialog without the guest-only tabs.
+export function diagnosticsDialog(body) {
+    return `
+    <div class="modal-dialog modal-dialog-centered modal-lg diag-dialog" role="document">
+    <div class="modal-content diagnostics-modal">
+        <div class="modal-header">
+            <h5 class="modal-title" data-diag-title></h5>
+            <button type="button" class="close" data-diag-close aria-label="${I18N.i("close")}">
+                <span aria-hidden="true">&times;</span>
+            </button>
+        </div>
+        <div class="modal-body">
+            ${body}
+        </div>
+        <div class="modal-footer">
+            <span class="small text-muted mr-auto" data-diag-status aria-live="polite"></span>
+            <button type="button" class="btn btn-outline-info btn-sm" data-diag-refresh>
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>${I18N.i("refresh")}
+            </button>
+            <button type="button" class="btn btn-outline-dark btn-sm" data-diag-close>
+                <i class="bi bi-x-lg" aria-hidden="true"></i>${I18N.i("close")}
+            </button>
+        </div>
+    </div>
+    </div>`;
 }
 
 // DiagnosticsWid is the Dashboard view of the environment facts: verdict, log
@@ -113,16 +140,7 @@ export class DiagnosticsWid extends Widget {
     }
 
     template() {
-        return `
-        <div class="modal-dialog modal-dialog-centered modal-lg diag-dialog" role="document">
-        <div class="modal-content diagnostics-modal">
-            <div class="modal-header">
-                <h5 class="modal-title" data-diag-title></h5>
-                <button type="button" class="close" data-diag-close aria-label="${I18N.i("close")}">
-                    <span aria-hidden="true">&times;</span>
-                </button>
-            </div>
-            <div class="modal-body">
+        return diagnosticsDialog(`
                 <div class="diag-tabs" role="tablist">
                     <button type="button" class="diag-tab active" data-diag-tab="verdict" role="tab">${I18N.i("verdict")}</button>
                     <button type="button" class="diag-tab" data-diag-tab="logs" role="tab">${I18N.i("logs")}</button>
@@ -144,19 +162,7 @@ export class DiagnosticsWid extends Widget {
                 </div>
                 ${this.sshFactory ? `<div data-pane="ssh" class="d-none" role="tabpanel">
                     <div class="diag-loading">${I18N.i("loading")}…</div>
-                </div>` : ""}
-            </div>
-            <div class="modal-footer">
-                <span class="small text-muted mr-auto" data-diag-status aria-live="polite"></span>
-                <button type="button" class="btn btn-outline-info btn-sm" data-diag-refresh>
-                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>${I18N.i("refresh")}
-                </button>
-                <button type="button" class="btn btn-outline-dark btn-sm" data-diag-close>
-                    <i class="bi bi-x-lg" aria-hidden="true"></i>${I18N.i("close")}
-                </button>
-            </div>
-        </div>
-        </div>`;
+                </div>` : ""}`);
     }
 
     render() {

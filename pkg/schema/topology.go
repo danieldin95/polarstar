@@ -6,8 +6,10 @@ import (
 )
 
 const (
-	MinEnvironmentVNI = 10000
-	MaxEnvironmentVNI = 16383
+	MaxEnvironmentNetworks = 3
+	MultiNetworkCapability = "environment-multi-network"
+	MinEnvironmentVNI      = 10000
+	MaxEnvironmentVNI      = 16383
 )
 
 // EnvironmentNetwork is an isolated L2 segment shared by the members. Only
@@ -103,7 +105,8 @@ type EnvironmentAttachment struct {
 
 type NodeEnvironmentCreate struct {
 	Environment
-	Attachment *EnvironmentAttachment `json:"attachment,omitempty"`
+	Attachment  *EnvironmentAttachment  `json:"attachment,omitempty"`
+	Attachments []EnvironmentAttachment `json:"attachments,omitempty"`
 	// CatalogAuth carries the manager's catalog-held agent credentials for this
 	// bootstrap. It is not persisted in the node's environment record.
 	CatalogAuth *CatalogAuthExport `json:"catalogAuth,omitempty"`

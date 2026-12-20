@@ -47,7 +47,7 @@ func (NodeAutomation) EnvironmentCreate(w http.ResponseWriter, r *http.Request) 
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	if req.Attachment != nil && !nodeScopeAllowed(w, r, service.ScopeNodeNetworksRW) {
+	if (req.Attachment != nil || len(req.Attachments) > 0) && !nodeScopeAllowed(w, r, service.ScopeNodeNetworksRW) {
 		return
 	}
 	owner := strings.TrimSpace(req.Owner)

@@ -481,7 +481,7 @@ func prepareEnvironmentPlan(req schema.Environment) (environmentPlan, int, strin
 		return environmentPlan{}, http.StatusUnprocessableEntity, "invalid_clone", fmt.Errorf("clone must be linked or full")
 	}
 	req.Clone = clone
-	expiresAt, err := schema.ResolveExpiry(time.Now(), req.TTL, req.ExpiresAt)
+	expiresAt, err := schema.ResolveEnvironmentExpiry(time.Now(), req.TTL, req.ExpiresAt)
 	if err != nil {
 		return environmentPlan{}, http.StatusUnprocessableEntity, "invalid_ttl", err
 	}
@@ -623,20 +623,35 @@ func createEnvironmentForManager(owner string, req schema.NodeEnvironmentCreate)
 	if err != nil {
 		return environmentCreationResult{}, status, code, err
 	}
+	// The manager alone owns the expiry of a federated environment.
+	plan.Request.ExpiresAt, plan.Request.TTL = "", ""
 	plan.CatalogAuth = req.CatalogAuth
 	if !reserveEnvironmentCreation(plan.Request.Name) {
 		return environmentCreationResult{}, http.StatusConflict, "already_exists",
 			fmt.Errorf("environment %s is being created", plan.Request.Name)
 	}
 	defer environmentCreations.Delete(plan.Request.Name)
-	if a := req.Attachment; a != nil {
-		segment, release, err := network.HOST.AcquireSegment(*a)
+	attachments := req.Attachments
+	if req.Attachment != nil {
+		if len(attachments) != 0 {
+			return environmentCreationResult{}, 422, "invalid_topology", errors.New("mixed attachment formats")
+		}
+		attachments = []schema.EnvironmentAttachment{*req.Attachment}
+	}
+	if len(attachments) > schema.MaxEnvironmentNetworks {
+		return environmentCreationResult{}, 422, "invalid_topology", errors.New("at most three private networks")
+	}
+	for i, a := range attachments {
+		if i > 0 && a.ID != plan.Request.SegmentID {
+			return environmentCreationResult{}, 422, "invalid_topology", errors.New("inconsistent segment allocation")
+		}
+		segment, release, err := network.HOST.AcquireSegment(a)
 		if err != nil {
 			return environmentCreationResult{}, http.StatusConflict, "segment_unavailable", err
 		}
 		defer release()
 		plan.Request.SegmentID = segment.ID
-		plan.Segment, plan.IP = &segment, a.IP
+		plan.Overlays = append(plan.Overlays, environmentOverlay{segment, a.IP})
 	}
 	return createProjectEnvironment(owner, plan, func(string, int) {})
 }
@@ -796,8 +811,7 @@ func (EnvV1) EnvironmentPreflight(w http.ResponseWriter, r *http.Request) {
 }
 
 type environmentPlan struct {
-	Segment        *schema.TopologySegment
-	IP             string
+	Overlays       []environmentOverlay
 	Request        schema.Environment
 	Template       schema.Template
 	Image          schema.Image
@@ -902,8 +916,8 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 			Clone:  clone,
 		}}
 	}
-	if plan.Segment != nil {
-		if err := attachEnvironmentNetwork(conf, *plan.Segment, plan.IP); err != nil {
+	if len(plan.Overlays) > 0 {
+		if err := attachEnvironmentNetworks(conf, plan.Overlays); err != nil {
 			return environmentCreationResult{}, http.StatusUnprocessableEntity, "invalid_topology", err
 		}
 	}
@@ -1278,6 +1292,11 @@ func (EnvV1) EnvironmentRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := GetArg(r, "name")
+	if !reserveEnvironmentCreation(name) {
+		ErrorJson(w, http.StatusConflict, "environment_busy", "environment operation in progress")
+		return
+	}
+	defer environmentCreations.Delete(name)
 	environment, ok := service.SERVICE.Environments.Get(name)
 	if !ok {
 		ErrorJson(w, http.StatusNotFound, "not_found", "environment not found")
@@ -1304,10 +1323,17 @@ func (EnvV1) EnvironmentRenew(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", "ttl or expiresAt is required")
 		return
 	}
-	expiresAt, err := schema.ResolveExpiry(time.Now(), req.TTL, req.ExpiresAt)
+	expiresAt, err := schema.ResolveEnvironmentExpiry(time.Now(), req.TTL, req.ExpiresAt)
 	if err != nil {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", err.Error())
 		return
+	}
+	if old, err := time.Parse(time.RFC3339, environment.ExpiresAt); err == nil {
+		next, _ := time.Parse(time.RFC3339, expiresAt)
+		if !next.After(old) {
+			ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", "renewal must extend the current expiry")
+			return
+		}
 	}
 	environment.ExpiresAt = expiresAt
 	if err := service.SERVICE.Environments.Set(environment); err != nil {

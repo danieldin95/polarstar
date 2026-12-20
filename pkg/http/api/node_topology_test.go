@@ -61,13 +61,36 @@ func TestNodeTopologyValidationAndScope(t *testing.T) {
 	requireNodeError(t, w, http.StatusForbidden, "forbidden")
 }
 
+func TestAttachEnvironmentNetworks(t *testing.T) {
+	conf := &schema.Instance{}
+	var overlays []environmentOverlay
+	for i, subnet := range []string{"10.77.0.", "10.78.0.", "10.79.0."} {
+		overlays = append(overlays, environmentOverlay{schema.TopologySegment{VNI: 10001 + i, Prefix: subnet + "0/24", MTU: 1450}, subnet + "2"})
+	}
+	if err := attachEnvironmentNetworks(conf, overlays); err != nil {
+		t.Fatal(err)
+	}
+	cfg := string(conf.CloudInit.NetworkConfig)
+	if len(conf.Interfaces) != 4 || strings.Count(cfg, "dhcp4: true") != 1 || strings.Count(cfg, "dhcp4: false") != 3 {
+		t.Fatalf("unexpected NIC config: %s", cfg)
+	}
+	for i, nic := range conf.Interfaces {
+		if nic.Address == "" || strings.Count(cfg, nic.Address) != 1 {
+			t.Fatalf("MAC: %s", nic.Address)
+		}
+		if i > 0 && (nic.Source != overlays[i-1].segment.Bridge() || !strings.Contains(cfg, overlays[i-1].ip+"/24")) {
+			t.Fatalf("missing overlay %d", i)
+		}
+	}
+}
+
 func TestAttachEnvironmentNetwork(t *testing.T) {
 	conf := &schema.Instance{}
 	spec := schema.TopologySegment{
 		ID: "ct-0123456789abcdef", VNI: 10000, Prefix: "10.77.0.0/24", MTU: 1450,
 		Local: "192.0.2.1", Peers: []string{"192.0.2.2"},
 	}
-	if err := attachEnvironmentNetwork(conf, spec, "10.77.0.2"); err != nil {
+	if err := attachEnvironmentNetworks(conf, []environmentOverlay{{spec, "10.77.0.2"}}); err != nil {
 		t.Fatalf("attach environment network: %v", err)
 	}
 	if len(conf.Interfaces) != 2 {
@@ -93,7 +116,7 @@ func TestAttachEnvironmentNetwork(t *testing.T) {
 		{Source: spec.Bridge(), Model: "virtio"},
 		{Source: "br0", Model: "virtio"},
 	}}
-	if err := attachEnvironmentNetwork(selected, spec, "10.77.0.3"); err != nil {
+	if err := attachEnvironmentNetworks(selected, []environmentOverlay{{spec, "10.77.0.3"}}); err != nil {
 		t.Fatalf("attach template-selected bridge: %v", err)
 	}
 	if len(selected.Interfaces) != 2 || selected.Interfaces[0].Source != "br0" ||
@@ -107,7 +130,7 @@ func TestAttachEnvironmentNetwork(t *testing.T) {
 	duplicate := &schema.Instance{Interfaces: []schema.Interface{
 		{Source: spec.Bridge()}, {Source: spec.Bridge()},
 	}}
-	if err := attachEnvironmentNetwork(duplicate, spec, "10.77.0.4"); err == nil {
+	if err := attachEnvironmentNetworks(duplicate, []environmentOverlay{{spec, "10.77.0.4"}}); err == nil {
 		t.Fatal("duplicate segment bridge interfaces were accepted")
 	}
 }

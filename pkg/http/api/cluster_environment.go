@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,10 @@ func (Cluster) CreateClusterEnvironment(w http.ResponseWriter, r *http.Request) 
 
 func (Cluster) createClusterEnvironment(w http.ResponseWriter, r *http.Request, user schema.User,
 	req schema.ClusterEnvironmentCreate) {
+	if len(req.Networks) > 0 {
+		clusterVNIReservation.Lock()
+		defer clusterVNIReservation.Unlock()
+	}
 	record, status, code, err := prepareClusterEnvironment(req, user)
 	if err != nil {
 		ErrorJson(w, status, code, err.Error())
@@ -187,7 +192,7 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_project",
 			fmt.Errorf("project.url is required")
 	}
-	expiresAt, err := schema.ResolveExpiry(time.Now(), req.TTL, req.ExpiresAt)
+	expiresAt, err := schema.ResolveEnvironmentExpiry(time.Now(), req.TTL, req.ExpiresAt)
 	if err != nil {
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_ttl", err
 	}
@@ -305,12 +310,32 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 	if err != nil {
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_topology", err
 	}
+	for _, member := range members {
+		if len(member.Networks) > 1 {
+			node, _ := service.SERVICE.Cluster.Get(member.Node)
+			if !slices.Contains(node.Capabilities, schema.MultiNetworkCapability) {
+				return schema.ClusterEnvironmentRecord{}, http.StatusConflict, "unsupported_topology", fmt.Errorf("node %q does not advertise multi-network environments", member.Node)
+			}
+		}
+	}
 	// The environment record and manager VXLAN networks are separate ledgers.
 	// Reserve the private environment network's VNI against both so a create
 	// cannot pick a VNI already owned by a shared network (the node would
 	// reject the segment later).
+	var reserved []int
+	for _, n := range networks {
+		if n.VNI != 0 {
+			reserved = append(reserved, n.VNI)
+		}
+	}
 	for i := range networks {
-		vni, err := allocateClusterVXLANVNI(networks[i].VNI)
+		var vni int
+		if networks[i].VNI != 0 {
+			vni, err = allocateClusterVXLANVNI(networks[i].VNI)
+		} else {
+			vni, err = allocateClusterVXLANVNI(0, reserved...)
+			reserved = append(reserved, vni)
+		}
 		if err != nil {
 			code := "vni_conflict"
 			if errors.Is(err, service.ErrClusterNetworkVNIExhausted) {
@@ -582,13 +607,21 @@ func runClusterEnvironmentCreate(taskID, name, owner string) {
 		body.Image = member.Image
 		body.Clone = member.Clone
 		body.Resources = member.Resources
-		attachment, err := clusterEnvironmentAttachment(record, taskID, member)
+		attachments, err := clusterEnvironmentAttachments(record, taskID, member)
 		if err != nil {
 			fail("network_not_found", err)
 			return
 		}
-		if attachment != nil {
-			body.Attachment = attachment
+		if len(attachments) > 0 {
+			if len(attachments) == 1 {
+				body.Attachment = &attachments[0]
+			} else {
+				if !slices.Contains(node.Capabilities, schema.MultiNetworkCapability) {
+					fail("unsupported_topology", fmt.Errorf("node %q lacks multi-network support", member.Node))
+					return
+				}
+				body.Attachments = attachments
+			}
 			if err := store.Update(name, func(rec *schema.ClusterEnvironmentRecord) {
 				rec.Members[index].State = "unknown"
 			}); err != nil {
@@ -605,11 +638,7 @@ func runClusterEnvironmentCreate(taskID, name, owner string) {
 			return
 		}
 		created := result.Environment
-		expectedSegmentID := ""
-		if attachment != nil {
-			expectedSegmentID = attachment.ID
-		}
-		if attachment != nil && (created.SegmentID != expectedSegmentID || created.Instance == "" ||
+		if len(attachments) > 0 && (created.SegmentID != attachments[0].ID || created.Instance == "" ||
 			created.Name != body.Name || normalizeResourceOwner(created.Owner) != normalizeResourceOwner(owner)) {
 			fail("create_failed", errors.New("node did not confirm the environment network attachment"))
 			return
@@ -712,7 +741,7 @@ func deleteClusterEnvironmentRecord(record schema.ClusterEnvironmentRecord) erro
 	defer clusterEnvironmentDeletes.Delete(record.Name)
 	store := clusterEnvironmentStore()
 	current, ok := store.Get(record.Name)
-	if !ok || current.TaskID != record.TaskID || current.State == "creating" || current.State == "deleting" {
+	if !ok || current.TaskID != record.TaskID || current.ExpiresAt != record.ExpiresAt || current.State == "creating" || current.State == "deleting" {
 		return errEnvironmentBusy
 	}
 	if err := reclaimEnvironmentResources(current); err != nil {
@@ -872,19 +901,23 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	// A failed private network may still carry the VNI it picked before a
 	// shared VXLAN network appeared (or another record now owns it). Move it
 	// to a free VNI so the node segment can be created on retry.
-	newVNI := 0
-	if len(current.Networks) > 0 &&
-		(current.Networks[0].VNI == 0 || clusterEnvironmentVNIInUse(current.Name, current.Networks[0].VNI)) {
-		vni, err := allocateClusterVXLANVNI(0)
+	if len(current.Networks) > 0 {
+		clusterVNIReservation.Lock()
+		defer clusterVNIReservation.Unlock()
+	}
+	networks := slices.Clone(current.Networks)
+	var reserved []int
+	for i, n := range networks {
+		if n.VNI != 0 && !clusterEnvironmentVNIInUse(current.Name, n.VNI) {
+			continue
+		}
+		vni, err := allocateClusterVXLANVNI(0, reserved...)
 		if err != nil {
-			code := "vni_conflict"
-			if errors.Is(err, service.ErrClusterNetworkVNIExhausted) {
-				code = "vni_exhausted"
-			}
-			ErrorJson(w, http.StatusConflict, code, err.Error())
+			ErrorJson(w, http.StatusConflict, "vni_exhausted", err.Error())
 			return
 		}
-		newVNI = vni
+		networks[i].VNI = vni
+		reserved = append(reserved, vni)
 	}
 	// A shared VXLAN network releases the member addresses together with the
 	// failed members, so reserve them again before the create task starts.
@@ -908,10 +941,8 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	err := clusterEnvironmentStore().Update(current.Name, func(rec *schema.ClusterEnvironmentRecord) {
 		rec.State, rec.Error, rec.TaskID = "creating", "", created.Id
 		rec.Members = members
-		if newVNI != 0 {
-			rec.Networks[0].VNI = newVNI
-		}
 		for i := range rec.Networks {
+			rec.Networks[i].VNI = networks[i].VNI
 			for j := range rec.Networks[i].Segments {
 				rec.Networks[i].Segments[j].State, rec.Networks[i].Segments[j].Error = "pending", ""
 			}
@@ -965,23 +996,19 @@ func (Cluster) CloneClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	if len(source.Members) > 0 {
 		req.Node = source.Members[0].Node
 	}
-	switch len(source.Members) {
-	case 0:
-	case 1:
-		member := source.Members[0]
-		member.Name = body.Name
+	for i, member := range source.Members {
+		// Only the implicit first name follows the environment on clone.
+		// Explicit names can identify bootstrap roles even with a single VM.
+		if i == 0 && member.Name == source.Name {
+			member.Name = body.Name
+		}
 		member.Instance, member.InstanceName = "", ""
 		member.State, member.Error = "", ""
-		member.Networks, member.IP = nil, ""
-		req.Members = []schema.ClusterEnvironmentMember{member}
-	default:
-		for _, member := range source.Members {
-			copied := member
-			copied.Instance, copied.InstanceName = "", ""
-			copied.State, copied.Error = "", ""
-			copied.Networks, copied.IP = nil, ""
-			req.Members = append(req.Members, copied)
+		member.IPs, member.IP = nil, ""
+		if len(source.Networks) == 0 {
+			member.Networks = nil
 		}
+		req.Members = append(req.Members, member)
 	}
 	if strings.TrimSpace(req.Template) != "" {
 		// Node records carry the image resolved from their template. The node

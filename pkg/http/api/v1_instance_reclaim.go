@@ -131,29 +131,25 @@ func nodeJanitorItems() []janitor.Item {
 	return append(items, environmentJanitorItems()...)
 }
 
-// reclaimEnvironment removes an expired environment: its guest, metadata and
-// record, through the same path the environment API uses.
-func reclaimEnvironment(name string) error {
-	if service.SERVICE.Environments == nil {
-		return nil
-	}
-	environment, ok := service.SERVICE.Environments.Get(name)
-	if !ok {
-		return nil
-	}
-	if status, code, err := deleteEnvironmentResources(environment); err != nil {
-		return fmt.Errorf("%s (%d %s): %w", name, status, code, err)
-	}
-	return nil
-}
-
 // removeJanitorItem dispatches one due item to its reclaim path and publishes
 // the expiry event.
 func removeJanitorItem(item janitor.Item) error {
 	switch item.Kind {
 	case "environment":
-		if err := reclaimEnvironment(item.Name); err != nil {
-			return err
+		if service.SERVICE.Environments == nil {
+			return nil
+		}
+		if !reserveEnvironmentCreation(item.Name) {
+			return errEnvironmentBusy
+		}
+		defer environmentCreations.Delete(item.Name)
+		environment, ok := service.SERVICE.Environments.Get(item.Name)
+		expiry, err := time.Parse(time.RFC3339, environment.ExpiresAt)
+		if !ok || err != nil || !expiry.Equal(item.ExpiresAt) {
+			return nil
+		}
+		if status, code, err := deleteEnvironmentResources(environment); err != nil {
+			return fmt.Errorf("%s (%d %s): %w", item.Name, status, code, err)
 		}
 		event.Publish(event.Event{
 			Type: "environment.expired", Node: "localhost",

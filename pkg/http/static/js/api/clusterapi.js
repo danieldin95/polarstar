@@ -389,6 +389,10 @@ export class ClusterApi extends V1Api {
     // Retries a failed managed environment with its stored definition. The
     // manager reuses the record and queues a new ct- task, returning
     // 202 {taskId, name, state:"pending"}.
+    renewEnvironment(name, ttl, done, fail) {
+        this.postJSON("/cluster/environments/" + segment(name) + "/renew", {ttl}, done, fail);
+    }
+
     retryEnvironment(name, done, fail) {
         this.postJSON(`/cluster/environments/${segment(name)}/retry`, {}, done, fail);
     }
