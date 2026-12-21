@@ -57,7 +57,9 @@ function renderShell(role, scopes = "") {
         .replaceAll("{{.Version.CommitShort}}", "1234abcd5678");
 }
 let nodeBState = "ready";
-let deploymentReport = "# AGREE\n\n## 验证证据\n\n" + "- case passed <unsafe>\n".repeat(90) +
+let deploymentReport = "# AGREE\n\n## 验证证据\n\n" +
+    "| Case | Result |\n| --- | --- |\n| 11 | `passed` |\n\n> [Verified](https://example.org/)\n\n~~~sh\nexit 0\n~~~\n\n" +
+    "- case passed <unsafe>\n".repeat(90) +
     "\n最后一项证据：exit 0\n\n[查看完整 Markdown 验证报告](/repo/.star/ai-report.md)";
 const guests = [
     {node: "node-a", uuid: "g-1", name: "db-1", arch: "aarch64", state: "shutoff", maxCpu: 2, maxMem: 1024, owner: "admin"},
@@ -1373,6 +1375,18 @@ checks: try {
     const settle = () => evaluate(`Promise.all(document.getAnimations()
         .filter(animation => animation instanceof CSSTransition)
         .map(animation => animation.finished))`);
+    // Compare rendered colours instead of pinning a particular palette.
+    const luminance = color => color.match(/\d+/g).slice(0, 3).reduce((sum, value, i) => {
+        const channel = Number(value) / 255;
+        const linear = channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+        return sum + linear * [.2126, .7152, .0722][i];
+    }, 0);
+    const contrast = async (selector, surface = selector) => {
+        const [ink, fill] = await evaluate(`[$('${selector}').css('color'), $('${surface}').css('background-color')]`);
+        const a = luminance(ink), b = luminance(fill);
+        assert.ok((Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 4.5,
+            `${selector} has low contrast: ${ink} on ${fill}`);
+    };
     if (process.argv.includes("--theme")) {
         const checkTableFrame = (theme, container) => check(
             theme + " " + container + " insets the table and closes the final row", `(() => {
@@ -1393,18 +1407,6 @@ checks: try {
                     getComputedStyle(table).borderBottom === '1px solid ' + style.borderBottomColor &&
                     style.borderRightWidth === '1px' && style.borderBottomWidth === '1px';
             })()`);
-        // Compare rendered colours instead of pinning a particular palette.
-        const luminance = color => color.match(/\d+/g).slice(0, 3).reduce((sum, value, i) => {
-            const channel = Number(value) / 255;
-            const linear = channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
-            return sum + linear * [.2126, .7152, .0722][i];
-        }, 0);
-        const contrast = async (selector, surface = selector) => {
-            const [ink, fill] = await evaluate(`[$('${selector}').css('color'), $('${surface}').css('background-color')]`);
-            const a = luminance(ink), b = luminance(fill);
-            assert.ok((Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 4.5,
-                `${selector} has low contrast: ${ink} on ${fill}`);
-        };
         await check("the console starts dark", `
             document.documentElement.dataset.theme === 'dark' &&
             $('#polarstar-theme .bi-sun').is(':visible')`);
@@ -2253,7 +2255,22 @@ checks: try {
             $('#envLogModal [data-log-output] li').length === 90 &&
             $('#envLogModal [data-log-output]').text().includes('最后一项证据：exit 0') &&
             $('#envLogModal [data-log-output]').text().includes('<unsafe>') &&
-            !$('#envLogModal unsafe, #envLogModal [data-log-output] a').length`);
+            !$('#envLogModal unsafe').length &&
+            $('#envLogModal [data-log-output] a').length === 1 &&
+            $('#envLogModal [data-log-output] a').attr('href') === 'https://example.org/'`);
+        const reportBox = "#envLogModal [data-log-output]";
+        const checkReportContrast = async () => {
+            for (const part of ["h1", "th", "td", "blockquote", "a", ".md-link-local"]) {
+                await contrast(reportBox + " " + part, reportBox);
+            }
+            await contrast(reportBox + " td code");
+            await contrast(reportBox + " pre code", reportBox + " pre");
+        };
+        await checkReportContrast();
+        await click("#polarstar-theme");
+        await settle();
+        await checkReportContrast();
+        console.log("PASS report tables, quotes and code stay readable in both themes");
         await evaluate("$('#envLogModal [data-log-output]').scrollTop(100)");
         deploymentReport += "\n\nUpdated evidence";
         await click("#envLogModal [data-diag-refresh]");
@@ -2264,6 +2281,7 @@ checks: try {
         await check("the read-only text box contains the entire original Markdown", `
             $('#envLogModal textarea[readonly]:visible').val() === ${JSON.stringify(deploymentReport)} &&
             !$('#envLogModal [data-log-output]').is(':visible')`);
+        await contrast("#envLogModal [data-report-text]");
         await click("#envLogModal [data-report-source] input");
         deploymentReport = "[查看完整 Markdown 验证报告](/repo/.star/ai-report.md)";
         await click("#envLogModal [data-diag-refresh]");
@@ -2273,6 +2291,9 @@ checks: try {
         await click("#envLogModal [data-report-source] input");
         await click("#envLogModal [data-member-view=console]");
         await waitFor("$('#envLogModal [data-log-output]').text() === 'cloud-init <db-2>'");
+        await contrast(reportBox);
+        await click("#polarstar-theme");
+        await settle();
         await check("the console returns to the transcript layout", `
             !$('#envLogModal .diag-markdown, #envLogModal textarea:visible, #envLogModal [data-report-source]:visible').length &&
             $('#envLogModal [data-log-output]').is(':visible')`);

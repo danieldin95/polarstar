@@ -287,7 +287,7 @@
 }
 [data-theme="light"] :is(.page-mark, .page-mark.tone-sky, .page-mark.tone-brand, .user-you-badge,
     .node-role-badge.is-remote, .history-detail-url, .res-fact dd.res-code, .cell-audit-action,
-    .diag-tab.active, .diag-markdown a, .owner-visibility-title i) { color: var(--ps-link); }
+    .diag-tab.active, .owner-visibility-title i) { color: var(--ps-link); }
 [data-theme="light"] .page-mark.tone-violet { color: #6135a7; }
 [data-theme="light"] :is(.page-mark.tone-emerald, .st-running, .st-active, .node-role-badge.is-local,
     .cell-bool .on, .history-detail-status.is-ok) { color: var(--ps-ok); }
@@ -347,7 +347,7 @@
     border-color: var(--ps-link);
 }
 [data-theme="light"] :is(.audit-filters, .instance-assign-list, .dash-users-stat, .net-console, .ds-console,
-    .detail-fields dd pre, .diag-markdown code, .diag-markdown pre.md-code, .diag-markdown .md-link-local) {
+    .detail-fields dd pre) {
     color: var(--ps-text);
     background: var(--ps-row);
     border-color: var(--card-border);
@@ -359,7 +359,18 @@
 [data-theme="light"] .audit-status.is-4xx { color: var(--ps-warn); }
 [data-theme="light"] .audit-status.is-5xx { color: var(--ps-danger); }
 [data-theme="light"] .line-chart-axis { fill: var(--ps-muted); }
-[data-theme="light"] .bootstrap-log { color: #e3e3e3; }
+/* Log viewers keep a dark surface, including nested Markdown tables. */
+[data-theme="light"] .bootstrap-log {
+    color: #e3e3e3;
+    --scrollbar-track: #0d0d0d;
+    --scrollbar-thumb: #454c55;
+    --scrollbar-thumb-hover: #59626e;
+    --scrollbar-thumb-active: #727e8c;
+}
+[data-theme="light"] .bootstrap-log .md-table {
+    color: inherit;
+    --border-dark: #454c55;
+}
 
 /* Forms, including browser-provided controls and autofill. */
 [data-theme="light"] :is(input, select, textarea) { color-scheme: light; }
