@@ -182,6 +182,9 @@ docker compose -f docker/docker-compose.polarstar.yml \
 ### 查询和续期
 
 「接入网络」面板和 OpenLAN 管理页均显示当前账户和本地时区的到期时间。
+PolarStar 通过 `GET /api/vpn/client/polar` 查询当前账户的 OpenVPN 客户端登录状态。
+仅匹配 `polar` 网络中当前账户的 `state=success` 会话，已分配静态地址的离线客户端不计为在线。
+在线时显示 VPN IP 和登录时间，查询失败时显示状态未知。点击「刷新」可重新查询。
 直接点击账户旁的「续期」，输入天数或选择新到期日期，核对后点击「确认续期」。
 
 - 默认从原到期日顺延 7 天。已过期时从今天起算，日期以 OpenLAN 服务器为准。

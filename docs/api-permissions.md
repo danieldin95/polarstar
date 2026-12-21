@@ -471,7 +471,7 @@ API 客户端可选用 `POST /api/v1/cluster/openlan/plan` 预览。若随 PUT �
 | `POST /connection/test` | 验证候选连接，不写入配置。与保存和创建接口一样，支持远程 HTTPS 地址和可选的 `ca`、`insecure` |
 | `PUT /connection` | 验证后保存连接。默认校验证书，`insecure=true` 跳过校验。修改 URL、CA 或开启 `insecure` 须重新传入 Token。传 `{"reset":true}` 恢复部署配置 |
 | `POST /connection/create` | 确认缺失后创建专用网络，默认网桥 `169.254.169.254/32`，开启 `snat=openvpn`。可选的 `createToken` 仅本次使用 |
-| `GET /lease` | 只查询当前登录名对应的 `用户名@polar`，返回 `account`、`exists`、`expired` 和可选的 RFC 3339 时间 `leaseTime`。可续期时 `renewal` 提供 `baseDate`、`defaultDate`、`maxDate` |
+| `GET /lease` | 只查询当前登录名对应的 `用户名@polar`，返回 `account`、`exists`、`expired` 和可选的 RFC 3339 时间 `leaseTime`。账户存在时返回 `client.state`（`online`、`offline` 或 `unknown`），在线时可含 VPN 地址 `client.address` 和 RFC 3339 登录时间 `client.connectedAt`。可续期时 `renewal` 提供 `baseDate`、`defaultDate`、`maxDate` |
 | `POST /lease/renew` | 提交查询到的 `leaseTime` 和 `renewDate`（`YYYY-MM-DD`）。日期必须晚于基准日，最远为今天后 365 天，越界返回 `422`。默认日期顺延 7 天并受上限约束。账户缺失或租期已变化返回 `409 openlan_lease_changed` |
 | `POST /profile` | 需请求头 `X-PolarStar-Profile: rotate`。轮换当前管理员的 VPN 口令，返回禁止缓存的 `polar.ovpn` 附件 |
 

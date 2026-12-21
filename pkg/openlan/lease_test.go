@@ -2,9 +2,37 @@ package openlan
 
 import (
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 )
+
+func TestClientStatus(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want VPNClientStatus
+	}{
+		{`[]`, VPNClientStatus{State: "offline"}},
+		{`[{"name":"admin@polar","address":"10.93.0.5"},{"name":"admin@polar","network":"other","state":"success"}]`, VPNClientStatus{State: "offline"}},
+		{`[{"name":"admin@polar","network":"polar","state":"success","address":"10.93.0.5","uptime":1700000000}]`,
+			VPNClientStatus{State: "online", Address: "10.93.0.5", ConnectedAt: "2023-11-14T22:13:20Z"}},
+		{`null`, VPNClientStatus{State: "unknown"}},
+		{"", VPNClientStatus{State: "unknown"}},
+	} {
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != "/api/vpn/client/polar" {
+				t.Error("unexpected client request")
+			}
+			if tc.body == "" {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			w.Write([]byte(tc.body))
+		})
+		if got := c.ClientStatus(t.Context(), "admin@polar"); *got != tc.want {
+			t.Errorf("clients %s: got %+v, want %+v", tc.body, got, tc.want)
+		}
+	}
+}
 
 func TestRenewalWindow(t *testing.T) {
 	now := time.Date(2028, 2, 27, 14, 37, 0, 0, time.UTC)

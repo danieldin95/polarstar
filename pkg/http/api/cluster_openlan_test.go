@@ -438,6 +438,12 @@ func TestOpenLANProfile(t *testing.T) {
 				return
 			}
 			writeTestJSON(t, w, identity)
+		case "GET /api/vpn/client/polar":
+			if identity == nil {
+				t.Error("looked up clients before account creation")
+			}
+			io.WriteString(w, `[{"name":"bob@polar","network":"polar","state":"success","address":"10.93.0.3"},
+				{"name":"admin@polar","network":"polar","state":"success","address":"10.93.0.8","uptime":1700000000,"remote":"private-endpoint"}]`)
 		case "POST /api/user":
 			if json.NewDecoder(r.Body).Decode(&identity) != nil || identity["network"] != "polar" || identity["role"] != "access-user" || identity["leaseTime"] == "" {
 				t.Error("unexpected account")
@@ -496,6 +502,10 @@ func TestOpenLANProfile(t *testing.T) {
 			t.Fatal("wrong current account")
 		}
 		if current.Exists {
+			if !strings.Contains(resp.Body.String(), `"state":"online"`) || !strings.Contains(resp.Body.String(), "10.93.0.8") ||
+				strings.Contains(resp.Body.String(), "10.93.0.3") || strings.Contains(resp.Body.String(), "private-endpoint") {
+				t.Fatal("wrong client status or another session exposed")
+			}
 			expiry, err := time.Parse(time.RFC3339, current.LeaseTime)
 			if err != nil || current.Expired != expiry.Before(time.Now()) {
 				t.Fatal("wrong lease timestamp")
@@ -534,6 +544,10 @@ func TestOpenLANProfile(t *testing.T) {
 	}
 	want := before.AddDate(0, 0, 7)
 	body := renew(old, want.Format(time.DateOnly))
+	lease("admin", password, strings.TrimSuffix(body, "}")+`,"password":"must-not-be-applied"}`, 400)
+	if identity["password"] != oldPassword || lease("admin", password, "", 200) != old {
+		t.Fatal("rejected renewal changed the password or expiry")
+	}
 	renewed := lease("admin", password, body, 200)
 	if renewed != want.Format(time.RFC3339) || identity["password"] != oldPassword {
 		t.Fatal("wrong date or changed credentials")
@@ -542,12 +556,16 @@ func TestOpenLANProfile(t *testing.T) {
 	if call("admin", password, true).Code != 200 || identity["password"] == oldPassword || lease("admin", password, "", 200) != renewed {
 		t.Fatal("rotation must keep the renewed expiry")
 	}
+	rotatedPassword := identity["password"]
 	identity["leaseTime"] = "2020-01-02T03"
 	expired := lease("admin", password, "", 200)
 	limit := time.Now().AddDate(0, 0, 365).Format(time.DateOnly)
 	last := lease("admin", password, renew(expired, limit), 200)
 	if !strings.HasPrefix(last, limit+"T") {
 		t.Fatal("expired lease did not accept the maximum date")
+	}
+	if identity["password"] != rotatedPassword {
+		t.Fatal("renewing an expired lease changed the current password")
 	}
 	lease("admin", password, renew(last, time.Now().AddDate(0, 0, 366).Format(time.DateOnly)), 422)
 	identity["alias"] = "another-user"

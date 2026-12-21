@@ -1,4 +1,5 @@
 import {I18N} from "../../lib/i18n.js";
+import {formatTime} from "../../lib/time.js";
 
 // Connection settings remain reachable even when the current token is expired.
 // Only the operator's input ever populates the two password fields.
@@ -257,6 +258,9 @@ export function showOpenLANLease(page, row, options = {}) {
     };
     const render = (lease, renewed = false) => {
         if (!current()) return;
+        const client = lease.client;
+        const online = client?.state === "online";
+        const login = online ? "ol client online" : client?.state === "offline" ? "ol client offline" : "ol client unknown";
         const expires = lease.leaseTime && new Intl.DateTimeFormat($.i18n().locale, {
             year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
             hourCycle: "h23", timeZoneName: "shortOffset",
@@ -266,7 +270,18 @@ export function showOpenLANLease(page, row, options = {}) {
             <div class="d-flex flex-wrap align-items-baseline mb-1">
               <span class="small text-muted mr-2"><i class="bi bi-person mr-1" aria-hidden="true"></i>{{'ol account' | i}}</span>
               <strong class="text-break">{{account}}</strong>
+              {{if exists}}
+              <span data-vpn-login class="small ml-2 {{if online}}text-success{{else}}text-muted{{/if}}">
+                <i class="bi bi-circle-fill" aria-hidden="true"></i> {{login}}
+              </span>
+              {{/if}}
             </div>
+            {{if online}}
+            <div class="small text-muted text-break" data-vpn-session>
+              {{if client.address}}<span class="mr-2">VPN IP · {{client.address}}</span>{{/if}}
+              {{if connectedAt}}{{'ol connected at' | i}} · {{connectedAt}}{{/if}}
+            </div>
+            {{/if}}
             <div class="small {{if expired}}text-danger{{else}}text-muted{{/if}}">
               {{if expires}}
                 {{if expired}}{{'ol expired' | i}}{{else}}{{'ol lease' | i}}{{/if}} ·
@@ -287,7 +302,8 @@ export function showOpenLANLease(page, row, options = {}) {
                   {{if !renewal}}disabled{{/if}} title="{{hint}}">
             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> {{'ol renew' | i}}
           </button>
-          {{/if}}`, {...lease, expires, renewed, summary, canDownload, hint: I18N.i(lease.renewal ? "ol keep profile" :
+          {{/if}}`, {...lease, expires, renewed, summary, canDownload, online, login: I18N.i(login),
+              connectedAt: formatTime(client?.connectedAt), hint: I18N.i(lease.renewal ? "ol keep profile" :
               expires ? "ol renew capped" : "ol no expiry")}));
         if (!summary || !lease.exists) addDownload();
         if (lease.renewal) {

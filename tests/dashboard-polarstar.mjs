@@ -373,6 +373,7 @@ const server = createServer(async (req, res) => {
     }
     if (pathname === "/api/v1/cluster/openlan/profile") {
         olLease = {account:"admin@polar", exists:true, expired:false, leaseTime:"2027-01-02T10:00:00Z",
+            client: {state:"online", address:"10.93.0.8", connectedAt:"2026-12-20T01:30:00Z"},
             renewal: {baseDate:"2027-01-02", defaultDate:"2027-01-09", maxDate:"2028-01-01"}};
         assert.equal(req.method, "POST");
         assert.equal(req.headers["x-polarstar-profile"], "rotate");
@@ -2707,6 +2708,9 @@ checks: try {
             parseFloat(getComputedStyle(date).fontSize) < parseFloat(getComputedStyle(account).fontSize);
     })()`);
     await checkLeaseLayout('#ol-lease');
+    await check("OpenLAN shows the current client beside the account", `
+        $('#ol-lease [data-vpn-login]').text().includes('OpenVPN client connected') &&
+        $('#ol-lease [data-vpn-session]').text().includes('10.93.0.8')`);
     await evaluate("$('#ol-listen').val(':1194')");
     await click("#ol-renew");
     await waitFor("$('#ol-renew-modal').is(':visible')");
@@ -2767,6 +2771,19 @@ checks: try {
     await click("#ol-back");
     await waitFor("location.hash === '#/networks' && $('#access-lease time').attr('datetime') === '2027-01-15T10:00:00Z'");
     await checkLeaseLayout('#access-lease');
+    await check("Access Network shows the account's VPN address and local login time", `
+        $('#access-lease [data-vpn-login].text-success').text().includes('OpenVPN client connected') &&
+        $('#access-lease [data-vpn-session]').text().includes('10.93.0.8') &&
+        $('#access-lease [data-vpn-session]').text().includes('Connected since') &&
+        $('#access-lease [data-vpn-session]').text().includes('2026-12-')`);
+    olLease.client = {state: "offline"};
+    await click("#refresh");
+    await waitFor("$('#access-lease [data-vpn-login]').text().includes('OpenVPN client disconnected')");
+    await check("the client can be offline while the server is running",
+        "$('#access-state').hasClass('text-success') && !$('#access-lease [data-vpn-session]').length");
+    olLease.client = {state: "unknown"};
+    await click("#refresh");
+    await waitFor("$('#access-lease [data-vpn-login]').text().includes('status unknown')");
     await check("issued accounts can renew from Networks without rotating the profile", `
         $('#access-lease #ol-renew').is(':visible:enabled') && !$('#ol-lease,#ol-download,#ol-edit').length`);
     olLease = {account:"admin@polar", exists:true, expired:true, leaseTime:"2020-01-01T10:00:00Z"};
@@ -2811,6 +2828,10 @@ checks: try {
     await click("#ol-save");
     await waitFor("!$('#ol-connection').length && $('#access-console:visible').length && $('#access-lease time').length");
     console.log("PASS OpenLAN applies route changes directly");
+    if (process.argv.includes("--openlan")) {
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
     await waitFor("$('#table-body .js-row').length === 2 && location.hash === '#/networks'");
     await evaluate(`$('#table-body .js-select').eq(1).prop('checked', true).trigger('change')`);
     await check("network bulk actions follow the state", `

@@ -3,6 +3,7 @@ package openlan
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -19,11 +20,46 @@ var ErrLeaseChanged = errors.New("VPN lease changed, refresh before renewing")
 
 // Lease is the only projection of an OpenLAN account exposed to the dashboard.
 type Lease struct {
-	Account   string   `json:"account"`
-	Exists    bool     `json:"exists"`
-	LeaseTime string   `json:"leaseTime,omitempty"`
-	Expired   bool     `json:"expired"`
-	Renewal   *Renewal `json:"renewal,omitempty"`
+	Account   string           `json:"account"`
+	Exists    bool             `json:"exists"`
+	LeaseTime string           `json:"leaseTime,omitempty"`
+	Expired   bool             `json:"expired"`
+	Renewal   *Renewal         `json:"renewal,omitempty"`
+	Client    *VPNClientStatus `json:"client,omitempty"`
+}
+
+type VPNClientStatus struct {
+	State       string `json:"state"`
+	Address     string `json:"address,omitempty"`
+	ConnectedAt string `json:"connectedAt,omitempty"`
+}
+
+// The Switch merges configured addresses with live sessions. Only a successful
+// session for this managed account is evidence that its client is online.
+func (c *Client) ClientStatus(ctx context.Context, account string) *VPNClientStatus {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var clients []struct {
+		Name, Network, State, Address string
+		Uptime                        int64
+	}
+	if err := c.do(ctx, "GET", "/api/vpn/client/polar", nil, &clients); err != nil || clients == nil {
+		return &VPNClientStatus{State: "unknown"}
+	}
+	for _, item := range clients {
+		if item.Name != account || item.Network != "polar" || item.State != "success" {
+			continue
+		}
+		status := &VPNClientStatus{State: "online"}
+		if ip, err := netip.ParseAddr(item.Address); err == nil && ip.Is4() {
+			status.Address = ip.String()
+		}
+		if item.Uptime > 0 {
+			status.ConnectedAt = time.Unix(item.Uptime, 0).UTC().Format(time.RFC3339)
+		}
+		return status
+	}
+	return &VPNClientStatus{State: "offline"}
 }
 
 // Dates use the switch's calendar. Never derive the cap from the existing

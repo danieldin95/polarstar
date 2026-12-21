@@ -915,6 +915,9 @@ It is off by default and intended for testing.
 **Test connection** leaves settings unchanged. **Test and save** activates the connection.
 Host mode requires a mounted policy. Once connected, **Access Network** shows
 VPN status, the address pool, current bridge address, published routes, current account and lease expiry.
+The account shows whether your OpenVPN client is connected, along with its assigned VPN IP
+and local connection time when available. Select **Refresh** to check again. If OpenLAN
+cannot return session data, the client status is unknown and the lease remains visible.
 Select **OpenLAN Web Console** to open the standalone console in a new tab.
 Select **polar** to open the built-in **OpenLAN** page (`#/openlan`). The sidebar keeps **Networks**
 selected. Use **← Networks** to return to the list. Check the VPN listener, current bridge address, address pool, SNAT

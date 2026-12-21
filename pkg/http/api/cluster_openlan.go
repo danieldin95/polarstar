@@ -173,6 +173,9 @@ func (Cluster) OpenLANLease(w http.ResponseWriter, r *http.Request) {
 			ErrorJson(w, 502, "openlan_lease_error", err.Error())
 			return
 		}
+		if lease.Exists {
+			lease.Client = client.ClientStatus(ctx, lease.Account)
+		}
 		ResponseJson(w, lease)
 	})
 }
