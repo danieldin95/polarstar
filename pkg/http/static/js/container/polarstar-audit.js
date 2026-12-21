@@ -480,12 +480,10 @@ export class Audit extends Container {
         const failed = Number(item.status) >= 400 ||
             /(fail|error|denied|forbidden|invalid|conflict|refused)/i.test(item.result || "");
         modal.find("[data-audit-method]")
-            .attr("class", "nav-history-method " + item.methodClass)
-            .text(item.method);
+            .attr("class", "nav-history-method " + item.methodClass);
         modal.find("[data-audit-status]")
             .removeClass("is-ok is-fail")
-            .addClass(failed ? "is-fail" : "is-ok")
-            .text(item.status === "-" ? I18N.i("unknown") : String(item.status));
+            .addClass(failed ? "is-fail" : "is-ok");
         const values = {
             date: item.dateDisplay,
             user: item.user,
@@ -676,48 +674,71 @@ export class Audit extends Container {
                         </button>
                     </div>
                     <div class="modal-body">
-                        <div class="history-detail-head">
-                            <span class="nav-history-method" data-audit-method></span>
-                            <span class="history-detail-status" data-audit-status></span>
-                        </div>
-                        <dl class="history-detail-facts">
-                            <div class="history-detail-fact">
-                                <dt>{{'date' | i}}</dt><dd data-audit-detail="date"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'user' | i}}</dt><dd data-audit-detail="user"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'action' | i}}</dt><dd data-audit-detail="action"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'method' | i}}</dt><dd data-audit-detail="method"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'url' | i}}</dt>
-                                <dd class="history-detail-url" data-audit-detail="url"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'target' | i}}</dt><dd data-audit-detail="target"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'node' | i}}</dt><dd data-audit-detail="node"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'request id' | i}}</dt>
-                                <dd class="cell-audit-client" data-audit-detail="requestId"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'status' | i}}</dt><dd data-audit-detail="status"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'result' | i}}</dt>
-                                <dd class="history-detail-result" data-audit-detail="result"></dd>
-                            </div>
-                            <div class="history-detail-fact">
-                                <dt>{{'client' | i}}</dt><dd data-audit-detail="client"></dd>
-                            </div>
-                        </dl>
+                        <section class="card" aria-labelledby="audit-operation-title">
+                            <h3 class="card-header" id="audit-operation-title">
+                                <i class="bi bi-person-badge" aria-hidden="true"></i>{{'audit operation details' | i}}
+                            </h3>
+                            <dl class="card-body history-detail-facts">
+                                <div class="history-detail-fact">
+                                    <dt>{{'date' | i}}</dt>
+                                    <dd data-audit-detail="date"></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'user' | i}}</dt>
+                                    <dd data-audit-detail="user"></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'action' | i}}</dt>
+                                    <dd data-audit-detail="action"></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'target' | i}}</dt>
+                                    <dd data-audit-detail="target"></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'node' | i}}</dt>
+                                    <dd data-audit-detail="node"></dd>
+                                </div>
+                            </dl>
+                        </section>
+                        <section class="card" aria-labelledby="audit-request-title">
+                            <h3 class="card-header" id="audit-request-title">
+                                <i class="bi bi-arrow-left-right" aria-hidden="true"></i>{{'audit request details' | i}}
+                            </h3>
+                            <dl class="card-body history-detail-facts">
+                                <div class="history-detail-fact">
+                                    <dt>{{'method' | i}}</dt>
+                                    <dd><span class="nav-history-method" data-audit-method data-audit-detail="method"></span></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'url' | i}}</dt>
+                                    <dd class="history-detail-url" data-audit-detail="url"></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'request id' | i}}</dt>
+                                    <dd class="cell-audit-client" data-audit-detail="requestId"></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'client' | i}}</dt>
+                                    <dd data-audit-detail="client"></dd>
+                                </div>
+                            </dl>
+                        </section>
+                        <section class="card" aria-labelledby="audit-result-title">
+                            <h3 class="card-header" id="audit-result-title">
+                                <i class="bi bi-clipboard-check" aria-hidden="true"></i>{{'audit result details' | i}}
+                            </h3>
+                            <dl class="card-body history-detail-facts">
+                                <div class="history-detail-fact">
+                                    <dt>{{'status' | i}}</dt>
+                                    <dd><span class="history-detail-status" data-audit-status data-audit-detail="status"></span></dd>
+                                </div>
+                                <div class="history-detail-fact">
+                                    <dt>{{'result' | i}}</dt>
+                                    <dd class="history-detail-result" data-audit-detail="result"></dd>
+                                </div>
+                            </dl>
+                        </section>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-outline-dark btn-sm"

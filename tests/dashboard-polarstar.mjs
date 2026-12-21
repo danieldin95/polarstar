@@ -1458,6 +1458,47 @@ checks: try {
             await contrast("#dashboard-guest-usage a", "#dashboard-guest-usage");
             await contrast("#dashboard-refresh");
         }
+        await click("#polarstar-tabs [data-tab=audit]");
+        await waitFor("$('#audit-body tr.js-audit-row').length");
+        for (const theme of ["dark", "light"]) {
+            if (theme === "light") {
+                await send("Emulation.setDeviceMetricsOverride",
+                    {width: 375, height: 720, deviceScaleFactor: 1, mobile: false}, sessionId);
+                await click("#polarstar-theme");
+            }
+            await click("#audit-body tr.js-audit-row");
+            await waitFor("$('#audit-detail-modal.show').length");
+            await settle();
+            await check(theme + " audit record groups operation, request and outcome in separate cards", `(() => {
+                const cards = $('#audit-detail-modal .modal-body > section.card');
+                const fields = cards.toArray().map(card => [...card.querySelectorAll('[data-audit-detail]')]
+                    .map(el => el.dataset.auditDetail).join(','));
+                return cards.length === 3 && cards.toArray().every(card => getComputedStyle(card).borderTopWidth === '1px') &&
+                    cards.find('.card-header').map((_, el) => el.textContent.trim()).get().join('|') ===
+                        'Operation|Request details|Outcome' &&
+                    fields.join('|') === 'date,user,action,target,node|method,url,requestId,client|status,result' &&
+                    cards.find('[data-audit-method]').text() === 'DELETE' &&
+                    cards.find('[data-audit-status].is-fail').text() === '500' &&
+                    cards.find('[data-audit-detail=requestId]').text() === 'req-000';
+            })()`);
+            await check(theme + " audit cards adapt to the viewport and wrap long values", `(() => {
+                const body = document.querySelector('#audit-detail-modal .modal-body');
+                for (const field of ['url', 'requestId', 'result']) {
+                    body.querySelector('[data-audit-detail=' + field + ']').textContent = 'x'.repeat(250);
+                }
+                const cards = [...body.querySelectorAll('.card')];
+                const [operation, request, result] = cards.map(card => card.getBoundingClientRect());
+                return (innerWidth < 500 ? request.top >= operation.bottom :
+                    request.left >= operation.right && request.top === operation.top) &&
+                    result.top >= request.bottom && result.width >= operation.width &&
+                    cards.every(card => card.scrollWidth <= card.clientWidth && card.scrollHeight <= card.clientHeight) &&
+                    body.scrollWidth <= body.clientWidth && result.right <= innerWidth &&
+                    $('#audit-detail-modal .modal-footer button')[0].getBoundingClientRect().bottom <= innerHeight;
+            })()`);
+            await click("#audit-detail-modal .modal-footer [data-dismiss=modal]");
+            await waitFor("!$('#audit-detail-modal:visible, .modal-backdrop').length");
+        }
+        await click("#polarstar-theme");
         await send("Emulation.setDeviceMetricsOverride",
             {width: 390, height: 844, deviceScaleFactor: 1, mobile: true}, sessionId);
         await evaluate("void Object.defineProperty(window, 'localStorage', {get() { throw new Error('blocked'); }})");

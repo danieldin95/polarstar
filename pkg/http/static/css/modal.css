@@ -38,6 +38,7 @@
    content-sized frame jumped every time another row was opened. Narrow
    viewports still shrink to 94vw. */
 #catalog-detail-modal .modal-dialog,
+#audit-detail-modal .modal-dialog,
 #environment-detail-modal .modal-dialog,
 #node-detail-modal .modal-dialog {
     width: min(800px, 94vw);
@@ -614,8 +615,7 @@
     align-items: center;
 }
 
-/* Cards inside a dialog never draw a top/side border; only the title's
-   bottom divider is kept. */
+/* Dialog sections normally keep only the title's bottom divider. */
 .modal .card,
 .modal .card-header,
 .modal-body .card,
@@ -624,6 +624,41 @@
     border-left: 0 !important;
     border-right: 0 !important;
     box-shadow: none !important;
+}
+
+#audit-detail-modal .modal-body {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: .75rem;
+    max-height: 70vh;
+    overflow-y: auto;
+}
+
+#audit-detail-modal .modal-body > .card {
+    margin: 0;
+    border: 1px solid var(--card-border) !important;
+    border-radius: var(--card-radius) !important;
+    background: var(--card-bg-top);
+    overflow: hidden;
+}
+
+#audit-detail-modal .card:last-child {
+    grid-column: 1 / -1;
+}
+
+#audit-detail-modal .card-header {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    background: var(--card-head-bg);
+}
+
+#audit-detail-modal .card-header .bi {
+    color: var(--ps-link);
+}
+
+#audit-detail-modal .nav-history-method {
+    font-size: .7rem;
 }
 
 /* Diagnostics dialogs (guest and environment share the widget) switch between
