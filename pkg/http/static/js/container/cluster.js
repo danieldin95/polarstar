@@ -1305,8 +1305,8 @@ export class Cluster extends Container {
                     <div class="col-auto mr-auto">
                         <span id="cluster-summary" class="text-muted">—</span>
                     </div>
-                    <div class="col-auto list-toolbar-right">
-                        <div class="input-group input-group-sm node-filter-group mr-2">
+                    <div class="col-auto list-toolbar-right mw-100 flex-wrap">
+                        <div class="input-group input-group-sm node-filter-group" style="flex: 1 1 12rem; width: 17rem">
                             <div class="input-group-prepend">
                                 <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
                             </div>
@@ -1314,13 +1314,15 @@ export class Cluster extends Container {
                                    autocomplete="off" placeholder="{{'filter cluster nodes' | i}}"
                                    aria-label="{{'filter cluster nodes' | i}}">
                         </div>
-                        <span id="cluster-updated" class="text-muted mr-2"></span>
-                        ${this.writer ? `<button id="add-node" type="button" class="btn btn-outline-info btn-sm mr-2">
-                            <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add' | i}} {{'node' | i}}
-                        </button>` : ""}
-                        <button id="refresh" type="button" class="btn btn-outline-dark btn-sm">
-                            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'refresh' | i}}
-                        </button>
+                        <span id="cluster-updated" class="text-muted text-nowrap"></span>
+                        <div class="d-flex">
+                            ${this.writer ? `<button id="add-node" type="button" class="btn btn-outline-info btn-sm mr-2">
+                                <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add' | i}} {{'node' | i}}
+                            </button>` : ""}
+                            <button id="refresh" type="button" class="btn btn-outline-dark btn-sm">
+                                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'refresh' | i}}
+                            </button>
+                        </div>
                     </div>
                 </div>
                 ${this.writer ? `<div id="node-batch-bar" class="polarstar-batch d-none" role="region"
@@ -1735,12 +1737,6 @@ export class NodeDetail extends Container {
             allocBits.push(`${alloc.allocMemMiB} MiB ${I18N.i("memory")}`);
         }
         const labelItems = Object.entries(node.labels || {}).sort().map(([key, value]) => `${key}=${value}`);
-        const storageText = storage.map((store) => {
-            const name = String(store.name || "—");
-            const free = Number(store.freeGiB) || 0;
-            const total = Number(store.totalGiB) || 0;
-            return `${name}: ${free} / ${total} GiB`;
-        }).join("; ");
         const view = Object.assign({}, node, {
             cpuValue: cores ? `${cores} ${I18N.i("cores")}` : "—",
             cpuSub: cpuBits.join(" · "),
@@ -1749,7 +1745,8 @@ export class NodeDetail extends Container {
             allocSub: allocBits.join(" · "),
             labelsValue: labelItems.join(", "),
             capabilitiesValue: (Array.isArray(node.capabilities) ? node.capabilities : []).join(", "),
-            storageValue: storageText,
+            storage,
+            storageReported: Array.isArray(this.facts.storage),
             urlHref: /^https?:\/\//i.test(node.url) ? node.url : "",
             visibilityText: node.public ? I18N.i("public") : I18N.i("private"),
             insecureText: I18N.i(node.insecure ? "yes" : "no"),
@@ -1770,73 +1767,92 @@ export class NodeDetail extends Container {
 
     get detailTemplate() {
         return `
-        <div class="res-overview">
-            <div class="res-head">
-                <span class="res-name">{{name}}</span>
-                <span class="res-state {{stateClass}}" data-state="{{state}}">{{stateLabel}}</span>
-                {{if stateMessage}}<span class="small text-muted">{{stateMessage}}</span>{{/if}}
+        <section class="card node-detail-card">
+            <h3 class="card-header"><i class="bi bi-speedometer2" aria-hidden="true"></i>{{'overview' | i}}</h3>
+            <div class="card-body res-overview">
+                {{if stateMessage}}<div class="small text-muted text-break">{{stateMessage}}</div>{{/if}}
+                <div class="res-metrics res-metrics-4">
+                    <div class="res-metric">
+                        <span class="res-metric-label">{{'state' | i}}</span>
+                        <span class="res-metric-value">{{stateLabel}}</span>
+                        <span class="res-metric-sub">{{role || subtitle}}</span>
+                    </div>
+                    <div class="res-metric">
+                        <span class="res-metric-label">{{'instances' | i}}</span>
+                        <span class="res-metric-value">{{running}} / {{total}}</span>
+                        <span class="res-metric-sub">{{allocSub}}</span>
+                    </div>
+                    <div class="res-metric">
+                        <span class="res-metric-label">{{'cpu' | i}}</span>
+                        <span class="res-metric-value">{{cpuValue}}</span>
+                        <span class="res-metric-sub">{{cpuSub}}</span>
+                    </div>
+                    <div class="res-metric">
+                        <span class="res-metric-label">{{'memory' | i}}</span>
+                        <span class="res-metric-value">{{memValue}}</span>
+                        <span class="res-metric-sub">{{memSub}}</span>
+                    </div>
+                </div>
             </div>
-            <div class="res-metrics res-metrics-4">
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'state' | i}}</span>
-                    <span class="res-metric-value">{{stateLabel}}</span>
-                    <span class="res-metric-sub">{{role || subtitle}}</span>
-                </div>
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'instances' | i}}</span>
-                    <span class="res-metric-value">{{running}} / {{total}}</span>
-                    <span class="res-metric-sub">{{allocSub}}</span>
-                </div>
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'cpu' | i}}</span>
-                    <span class="res-metric-value">{{cpuValue}}</span>
-                    <span class="res-metric-sub">{{cpuSub}}</span>
-                </div>
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'memory' | i}}</span>
-                    <span class="res-metric-value">{{memValue}}</span>
-                    <span class="res-metric-sub">{{memSub}}</span>
-                </div>
+        </section>
+        <section class="card node-detail-card">
+            <h3 class="card-header"><i class="bi bi-card-list" aria-hidden="true"></i>{{'registration' | i}}</h3>
+            <div class="card-body res-overview">
+                <dl class="res-facts">
+                    <div class="res-fact"><dt>{{'node id' | i}}</dt><dd>{{nodeId || '—'}}</dd></div>
+                    <div class="res-fact">
+                        <dt>{{'url' | i}}</dt>
+                        <dd>{{if urlHref}}<a href="{{urlHref}}" target="_blank" rel="noopener noreferrer">{{url}}</a>{{else}}{{url || '—'}}{{/if}}</dd>
+                    </div>
+                    <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner || '—'}}</dd></div>
+                    <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd>{{visibilityText}}</dd></div>
+                    <div class="res-fact"><dt>{{'auth type' | i}}</dt><dd>{{authLabel}}</dd></div>
+                    <div class="res-fact"><dt>{{'username' | i}}</dt><dd>{{username || '—'}}</dd></div>
+                    <div class="res-fact"><dt>{{'insecure' | i}}</dt><dd>{{insecureText}}</dd></div>
+                    <div class="res-fact"><dt>{{'role' | i}}</dt><dd>{{role || '—'}}</dd></div>
+                    <div class="res-fact"><dt>{{'tenant' | i}}</dt><dd>{{tenant || '—'}}</dd></div>
+                </dl>
             </div>
-        </div>
-        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'registration' | i}}</h3>
-        <div class="res-overview">
-            <dl class="res-facts">
-                <div class="res-fact"><dt>{{'node id' | i}}</dt><dd>{{nodeId || '—'}}</dd></div>
-                <div class="res-fact">
-                    <dt>{{'url' | i}}</dt>
-                    <dd>{{if urlHref}}<a href="{{urlHref}}" target="_blank" rel="noopener noreferrer">{{url}}</a>{{else}}{{url || '—'}}{{/if}}</dd>
-                </div>
-                <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner || '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd>{{visibilityText}}</dd></div>
-                <div class="res-fact"><dt>{{'auth type' | i}}</dt><dd>{{authLabel}}</dd></div>
-                <div class="res-fact"><dt>{{'username' | i}}</dt><dd>{{username || '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'insecure' | i}}</dt><dd>{{insecureText}}</dd></div>
-                <div class="res-fact"><dt>{{'role' | i}}</dt><dd>{{role || '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'tenant' | i}}</dt><dd>{{tenant || '—'}}</dd></div>
-            </dl>
-        </div>
-        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'runtime' | i}}</h3>
-        <div class="res-overview">
-            <dl class="res-facts">
-                <div class="res-fact"><dt>{{'version' | i}}</dt><dd>{{version || '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'commit' | i}}</dt><dd>{{versionDetail || '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'last seen' | i}}</dt><dd>{{lastSeen || '—'}}</dd></div>
-            </dl>
-        </div>
-        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'labels and capabilities' | i}}</h3>
-        <div class="res-overview">
-            <dl class="res-facts">
-                <div class="res-fact"><dt>{{'labels' | i}}</dt><dd>{{labelsValue || '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'capabilities' | i}}</dt><dd>{{capabilitiesValue || '—'}}</dd></div>
-            </dl>
-        </div>
-        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'storage' | i}}</h3>
-        <div class="res-overview">
-            <dl class="res-facts">
-                <div class="res-fact res-fact-wide"><dt>{{'storage' | i}}</dt><dd>{{storageValue || '—'}}</dd></div>
-            </dl>
-        </div>`;
+        </section>
+        <section class="card node-detail-card">
+            <h3 class="card-header"><i class="bi bi-clock-history" aria-hidden="true"></i>{{'runtime' | i}}</h3>
+            <div class="card-body res-overview">
+                <dl class="res-facts">
+                    <div class="res-fact"><dt>{{'version' | i}}</dt><dd>{{version || '—'}}</dd></div>
+                    <div class="res-fact"><dt>{{'commit' | i}}</dt><dd>{{versionDetail || '—'}}</dd></div>
+                    <div class="res-fact"><dt>{{'last seen' | i}}</dt><dd>{{lastSeen || '—'}}</dd></div>
+                </dl>
+            </div>
+        </section>
+        <section class="card node-detail-card">
+            <h3 class="card-header"><i class="bi bi-tags" aria-hidden="true"></i>{{'labels and capabilities' | i}}</h3>
+            <div class="card-body res-overview">
+                <dl class="res-facts">
+                    <div class="res-fact"><dt>{{'labels' | i}}</dt><dd>{{labelsValue || '—'}}</dd></div>
+                    <div class="res-fact"><dt>{{'capabilities' | i}}</dt><dd>{{capabilitiesValue || '—'}}</dd></div>
+                </dl>
+            </div>
+        </section>
+        <section class="card node-detail-card">
+            <h3 class="card-header">
+                <i class="bi bi-hdd-stack" aria-hidden="true"></i>{{'node storage' | i}}
+                {{if storage.length}}<small class="text-muted ml-auto">{{'available' | i}} / {{'total' | i}}</small>{{/if}}
+            </h3>
+            <div class="card-body res-overview">
+                {{if storage.length}}
+                <dl class="res-facts">
+                    {{each storage store}}
+                    <div class="res-fact">
+                        <dt class="node-store-name">{{store.name || '—'}}</dt>
+                        <dd>{{store.freeGiB != null ? store.freeGiB : '—'}} / {{store.totalGiB != null ? store.totalGiB : '—'}} GiB</dd>
+                    </div>
+                    {{/each}}
+                </dl>
+                {{else}}
+                <span class="text-muted">{{if storageReported}}{{'no datastores' | i}}{{else}}{{'unavailable' | i}}{{/if}}</span>
+                {{/if}}
+            </div>
+        </section>`;
     }
 
     destroy() {

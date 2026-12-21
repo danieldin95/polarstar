@@ -1,3 +1,4 @@
+import {clearTemplatePassword, readTemplatePassword, templatePasswordFields} from "./templatepassword.js";
 import {architectureLabel} from "../../lib/architecture.js";
 import {AutomationPage} from "./page.js";
 import {I18N} from "../../lib/i18n.js";
@@ -18,6 +19,7 @@ class TemplateCreateWid extends FormModalWid {
         this.bridges = [];
         this.render();
         this.loading();
+        this.container().on("hidden.bs.modal.password", () => clearTemplatePassword(this.view));
         this.networkRows = this.view.find("[data-template-networks]");
         this.addNetworkButton = this.view.find("[data-add-network]");
         this.addNetworkButton.on("click", () => this.addNetwork().focus());
@@ -198,6 +200,7 @@ class TemplateCreateWid extends FormModalWid {
                         <input type="text" class="form-control form-control-sm" id="templateUser"
                                name="defaultUser" value="" placeholder="ubuntu"/>
                     </div>
+                    ${templatePasswordFields}
                     <div class="form-group col-12 col-md-4">
                         <label for="templateFamily" class="col-form-label-sm">{{'operating system' | i}}</label>
                         <select class="select-lg" id="templateFamily" name="osFamily">
@@ -332,6 +335,11 @@ export class TemplatesPage extends AutomationPage {
                 this.fail(null, I18N.i("choose virtual network"));
                 return false;
             }
+            const passwordError = readTemplatePassword(this.createWid.view, data);
+            if (passwordError) {
+                this.fail(null, passwordError);
+                return false;
+            }
             const submit = this.createWid.view.find("[name=finish-btn]");
             submit.prop("disabled", true);
             this.api.create(data, () => {
@@ -410,6 +418,7 @@ export class TemplatesPage extends AutomationPage {
             ["arch", this.esc(item.arch || "—")],
             ["operating system", this.esc(item.osFamily || "-")],
             ["initial user", this.esc(item.defaultUser || "-")],
+            ["console password", I18N.i(item.consolePasswordSet ? "configured" : "not configured")],
             ["cpu", this.esc(item.defaultCpu || 0)],
             ["memory", this.esc(Utils.memInG(item.defaultMem))],
             ["minimum disk", this.esc(Utils.diskInG(item.minDisk) || "-")],

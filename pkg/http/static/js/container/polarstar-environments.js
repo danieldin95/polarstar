@@ -1,3 +1,7 @@
+import {openSSH} from "../widget/instance/polarstarssh.js";
+import {EnvironmentDeployWid} from "../widget/automation/environmentdeploy.js";
+import {isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
+    readInstanceLabels, sourceLabel} from "../widget/automation/environmentfields.js";
 import {readDataDisks, renderDataDisks} from "../widget/automation/environmentdisks.js";
 import {architectureLabel} from "../lib/architecture.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
@@ -6,42 +10,19 @@ import {Alert} from "../lib/alert.js";
 import {I18N} from "../lib/i18n.js";
 import {Permission} from "../lib/permission.js";
 import {hideModal} from "../lib/modal.js";
-import {formatShortTime} from "../lib/time.js";
+import {formatShortTime, formatTime} from "../lib/time.js";
 import {Utils} from "../lib/utils.js";
 import {ansiToHtml} from "../lib/ansilog.js";
 import {diagnosticsDialog, LOG_REFRESH_MS} from "../widget/instance/diagnostics.js";
+import {EnvironmentImportWid} from "../widget/automation/environmentimport.js";
 import {EnvironmentBundlesWid} from "../widget/automation/environmentbundles.js";
 import {SavedSSHKeysWid} from "../widget/automation/savedsshkeys.js";
-
-function formatInstanceLabels(labels, editable = false) {
-    return Object.entries(labels || {})
-        .filter(([key]) => !editable || (key !== "nodes" && !key.startsWith("lightstar.io/")))
-        .map(([key, value]) => key + "=" + String(value).replace(/[\\,，]/g, "\\$&"))
-        .join(", ");
-}
-
-// Split on unescaped commas or newlines. Keep '=' inside values intact.
-function readInstanceLabels(text) {
-    const entries = new Map();
-    for (const line of text.match(/(?:\\[\\,，]|[^,，\n])+/g) || []) {
-        if (!line.trim()) continue;
-        const split = line.indexOf("=");
-        const key = line.slice(0, split).trim();
-        const value = line.slice(split + 1).trim().replace(/\\([\\,，])/g, "$1");
-        if (split < 1 || !/^[a-z0-9][a-z0-9._/-]{0,62}$/.test(key) ||
-            key === "nodes" || key.startsWith("lightstar.io/") || entries.has(key) ||
-            entries.size >= 32 || /[\r\0]/.test(value) || new TextEncoder().encode(value).length > 255) {
-            return null;
-        }
-        entries.set(key, value);
-    }
-    return Object.fromEntries(entries);
-}
 
 // Map provisioning and bootstrap states onto the shared guest status classes.
 function environmentStateClass(state) {
     const value = String(state || "").toLowerCase();
     switch (value) {
+    case "configured":
     case "ready":
         return "st-active";
     case "bootstrap_failed":
@@ -112,17 +93,7 @@ function uniqueValues(values) {
 // the shared create wizard can open pre-filled and editable.
 let pendingEnvironmentClone = null;
 const MAX_ENV_NETWORKS = 3;
-const IMAGE_PREFIX = "image:";
-
-function environmentSource(value) {
-    return value.startsWith(IMAGE_PREFIX) ? {image: value.slice(IMAGE_PREFIX.length)} : {template: value};
-}
-
-function sourceLabel(value) {
-    return value.startsWith(IMAGE_PREFIX) ? I18N.i("image") + " · " + value.slice(IMAGE_PREFIX.length) : value;
-}
-
-function environmentMember(member, canReadGuest) {
+function environmentMember(member, canReadGuest, owner) {
     member = member || {};
     const node = member.node ? String(member.node) : "";
     const instance = member.instance ? String(member.instance) : "";
@@ -143,6 +114,8 @@ function environmentMember(member, canReadGuest) {
         instance,
         instanceName: member.instanceName ? String(member.instanceName) : "",
         networks: Array.isArray(member.networks) ? member.networks.map((net) => String(net)) : [],
+        canSSH: Boolean(node && (Permission.canWriteGuests() || (Permission.isManagerGuestSession() &&
+            (member.owner || owner) && (member.owner || owner) === $("hyper").attr("user")))),
         instanceHref: instance && state !== "deleted" && canReadGuest
             ? `#/guests/${encodeURIComponent(node)}/${encodeURIComponent(instance)}`
             : "",
@@ -152,6 +125,69 @@ function environmentMember(member, canReadGuest) {
         stateLabel: environmentStateLabel(state),
         bootstrapText: bootstrapProgress(member.bootstrap),
         error: member.error ? String(member.error) : "",
+    };
+}
+
+function instanceSize(cpu, memory) {
+    const mib = memory || 2048;
+    return `${cpu || 2} vCPU · ${mib % 1024 ? mib + " MiB" : (mib / 1024) + " GiB"}`;
+}
+
+// A template name can refer to distinct specifications on different nodes.
+// Group equivalent entries without choosing a node for the environment.
+function templateVariants(items) {
+    const variants = new Map();
+    for (const template of items) {
+        const spec = instanceSize(template.defaultCpu, template.defaultMem);
+        const disk = template.minDisk ? `${I18N.i("minimum disk")} ${template.minDisk}` : "";
+        const source = [template.image, template.arch, disk].filter(Boolean).join(" · ");
+        const key = JSON.stringify([spec, source]);
+        if (!variants.has(key)) variants.set(key, {spec, source, nodes: []});
+        if (template.node) variants.get(key).nodes.push(template.node);
+    }
+    return [...variants.values()];
+}
+
+// Show configuration defaults separately from allocated resources. In
+// particular, a member with dataDisks: [] opts out of the shared disks.
+function parameterDetails(item) {
+    const fromGit = I18N.i("from git manifest");
+    const networks = (item.networks || []).map((net, index) => ({
+        name: net.name || (index ? `lab${index + 1}` : "lab"),
+        provider: net.provider || "vxlan-mesh",
+        prefix: net.prefix || I18N.i("automatic subnet"),
+        mtu: net.mtu || 1450,
+    }));
+    const entries = item.members?.length ? item.members : (item.source && !item.members ? [] : [{}]);
+    const rows = entries.map(member => {
+        const direct = member.template || member.image;
+        const template = direct ? member.template : item.template;
+        const image = direct ? member.image : item.image;
+        const clone = member.clone || item.clone;
+        const disks = member.dataDisks ?? item.dataDisks;
+        const resources = Object.keys(member.resources || {}).length ? member.resources : item.resources || {};
+        const labels = item.members?.length ? member.labels : item.labels;
+        return {
+            name: member.name || I18N.i("deployment name"),
+            template,
+            source: template || (image ? sourceLabel(IMAGE_PREFIX + image) :
+                I18N.i(item.source ? "from git manifest" : "select at deployment")),
+            clone: !clone && item.source ? fromGit : I18N.i(clone === "full" ? "full clone" : "linked clone"),
+            labels: formatInstanceLabels(labels),
+            resources: template ? I18N.i("from template") : image ? instanceSize(resources.cpu, resources.mem) :
+                (item.source ? fromGit : I18N.i("select at deployment")),
+            disks: disks?.length ? disks.map(disk => disk.sizeGiB + " GiB").join(", ") :
+                (disks == null && item.source ? fromGit : I18N.i("none")),
+            networks: member.networks?.length ? member.networks.join(", ") :
+                networks.map(net => net.name).join(", ") || (item.source ? fromGit : I18N.i("default network")),
+        };
+    });
+    return {
+        rows, networks,
+        names: entries.map(member => member.name).filter(Boolean).join(", "),
+        sources: uniqueValues(rows.map(row => row.source)).join(", ") || fromGit,
+        lifetime: item.ttl || item.expiresAt || (item.source ? fromGit : "365d"),
+        sshCount: item.sshKeys?.length || 0,
     };
 }
 
@@ -183,11 +219,16 @@ function normalizeEnvironment(item) {
     const managed = item.managed === true;
     const canReadGuest = Permission.canReadGuests();
     const members = (Array.isArray(item.members) ? item.members : [])
-        .map((member) => environmentMember(member, canReadGuest));
+        .map((member) => environmentMember(member, canReadGuest, item.owner));
     const first = members[0] || {};
-    const node = uniqueValues(members.map((member) => member.node)).join(", ") || item.node || "";
+    const nodes = uniqueValues(members.map(member => member.node));
+    if (!nodes.length && item.node) nodes.push(item.node);
+    const node = nodes.join(", ");
     const name = item.name ? String(item.name) : "";
-    const detailHref = name ? `#/environments/${encodeURIComponent(name)}` : "";
+    const environment = item.deployment ? String(item.environment || "") : "";
+    const envHref = item.detached ? "" : `#/environments/${encodeURIComponent(environment || name)}`;
+    const detailHref = environment
+        ? `#/deployments/${encodeURIComponent(environment)}/${encodeURIComponent(name)}` : envHref;
     const networks = Array.isArray(item.networks) ? item.networks : [];
     const owner = item.owner ? String(item.owner) : "";
     const template = item.template ? String(item.template) : (item.image ? String(item.image) : "");
@@ -243,12 +284,15 @@ function normalizeEnvironment(item) {
     const error = item.error ? String(item.error) : (first.error || "");
     return {
         members, bundleMembers, canCapture, canReadBundles,
+        nodeCount: nodes.length,
+        allocatedCount: members.filter(member => member.instance && member.state !== "deleted").length,
         labels: item.labels || {},
         networks,
         network: networks[0] || null,
-        detailHref,
+        detailHref, environment, envHref,
         managed,
         definition: item.definition === true,
+        parameters: item.definition ? parameterDetails(item) : null,
         deployment: item.deployment === true,
         revision: Number(item.revision || item.envRevision) || 0,
         deploymentCount: Number(item.deploymentCount) || 0,
@@ -256,7 +300,6 @@ function normalizeEnvironment(item) {
         writable: Permission.canWriteEnvironments(owner),
         name,
         node: node || "—",
-        nodeName: first.node || (item.node ? String(item.node) : ""),
         local: node === "localhost",
         owner: owner || "—",
         template: template || "—",
@@ -291,19 +334,18 @@ function normalizeEnvironment(item) {
         bootstrapText: bootstrapProgress(item.bootstrap),
         taskID,
         error,
-        expiresAt: Number.isFinite(expiry) ? new Date(expiry).toLocaleString() : "",
-        expiryWarning: managed && remaining <= 7 * 86400000
-            ? I18N.i(remaining <= 0 ? "environment expired" : "environment expires soon") : "",
+        expiresAt: Number.isFinite(expiry) ? formatTime(expiry) : "",
+        expiryState: managed && remaining <= 7 * 86400000 ? (remaining <= 0 ? "expired" : "soon") : "",
         createdAt,
-        createdText: createdAt ? formatShortTime(createdAt) : "—",
+        createdText: createdAt ? (item.deployment ? formatTime(createdAt) : formatShortTime(createdAt)) : "—",
         updatedAt: item.updatedAt ? String(item.updatedAt) : createdAt,
         updatedText: item.updatedAt ? formatShortTime(String(item.updatedAt)) : (createdAt ? formatShortTime(createdAt) : "—"),
         // Filter the list by any member's guest name/UUID and networks, not
         // only the primary record-level instance.
-        search: [node, name, owner, template, projectURL, projectRef, instanceName, instance, state, taskID,
+        search: [node, name, environment, owner, template, projectURL, projectRef, instanceName, instance, state, taskID,
             ...instances.flatMap((entry) => [entry.text, entry.title]),
             ...networks.map((net) => net.name),
-            ...members.flatMap((member) => member.networks)]
+            ...members.flatMap(member => [member.name, member.template, member.image, member.labelsText, ...member.networks])]
             .join(" ").toLowerCase(),
     };
 }
@@ -315,75 +357,213 @@ const BUNDLES_LABEL = `{{if canCapture}}
     <i class="bi bi-camera" aria-hidden="true"></i>{{'capture evidence' | i}}
     {{else}}<i class="bi bi-archive" aria-hidden="true"></i>{{'evidence bundles' | i}}{{/if}}`;
 
-const ENVIRONMENT_MEMBERS_TEMPLATE = `
-        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'environment instances' | i}}</h3>
-        {{if networks.length}}
-        <div class="small mb-2">
-            {{each networks net}}
-            <div>{{net.name}} · VXLAN {{net.vni}} · {{net.prefix}} · MTU {{net.mtu}}</div>
+const EXPIRY_METRIC_TEMPLATE = `
+    <div class="res-metric" data-expiry="{{expiryState}}"
+         {{if expiryState === 'soon'}}title="{{'environment ttl hint' | i}}"{{/if}}>
+        <span class="res-metric-label">
+            {{if expiryState === 'expired'}}{{'environment expired' | i}}
+            {{else if expiryState === 'soon'}}{{'environment expires soon' | i}}
+            {{else}}{{'expires' | i}}{{/if}}
+        </span>
+        <span class="res-metric-value">{{expiresAt}}</span>
+    </div>`;
+
+const ENVIRONMENT_PARAMETERS_TEMPLATE = `
+    <section class="card env-detail-card">
+        <h3 class="card-header"><i class="bi bi-sliders" aria-hidden="true"></i>{{'overview' | i}}</h3>
+        <div class="card-body res-overview" id="env-parameters">
+            <div class="res-metrics res-metrics-4">
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'revision' | i}}</span>
+                    <span class="res-metric-value">v{{revision}}</span>
+                </div>
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'instances' | i}}</span>
+                    <span class="res-metric-value">{{if parameters.rows.length}}{{parameters.rows.length}}{{else}}{{'from git manifest' | i}}{{/if}}</span>
+                </div>
+                {{if expiresAt}}
+                ${EXPIRY_METRIC_TEMPLATE}
+                {{else}}
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'environment lifetime' | i}}</span>
+                    <span class="res-metric-value">{{parameters.lifetime}}</span>
+                </div>
+                {{/if}}
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'deployments' | i}}</span>
+                    <span class="res-metric-value">{{deploymentCount}}</span>
+                </div>
+            </div>
+            <dl class="res-facts">
+                <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>
+                {{if createdAt}}<div class="res-fact"><dt>{{'created at' | i}}</dt><dd title="{{createdAt}}">{{createdText}}</dd></div>{{/if}}
+                {{if updatedAt && updatedAt !== createdAt}}<div class="res-fact"><dt>{{'updated at' | i}}</dt><dd title="{{updatedAt}}">{{updatedText}}</dd></div>{{/if}}
+                <div class="res-fact"><dt>{{'ssh public keys' | i}}</dt><dd>{{parameters.sshCount}}</dd></div>
+                {{if source}}
+                <div class="res-fact res-fact-wide"><dt>{{'deployment source url' | i}}</dt><dd>{{source.url}}</dd></div>
+                <div class="res-fact"><dt>{{'deployment source path' | i}}</dt><dd>{{source.path}}</dd></div>
+                <div class="res-fact"><dt>{{'git ref' | i}}</dt><dd>{{if source.ref}}{{source.ref}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
+                {{/if}}
+            </dl>
+        </div>
+    </section>
+    {{if parameters.rows.length}}
+    <section class="card env-detail-card">
+        <h3 class="card-header"><i class="bi bi-hdd-stack" aria-hidden="true"></i>{{'environment instances' | i}}</h3>
+        <div class="card-body card-body-tbl" id="env-parameter-instances">
+            <table class="table table-striped">
+                <thead><tr><th>{{'name' | i}}</th><th>{{'template or image' | i}}</th><th>{{'resources' | i}}</th>
+                    <th>{{'clone mode' | i}}</th><th>{{'data disks' | i}}</th><th>{{'networks' | i}}</th></tr></thead>
+                <tbody>
+                {{each parameters.rows row}}
+                    <tr>
+                        <td>{{row.name}}{{if row.labels}}<div class="small text-muted text-break" data-member-labels>{{row.labels}}</div>{{/if}}</td>
+                        <td>{{row.source}}</td>
+                        <td data-instance-size>{{row.resources}}</td>
+                        <td>{{row.clone}}</td><td>{{row.disks}}</td><td>{{row.networks}}</td>
+                    </tr>
+                {{/each}}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    {{/if}}
+    {{if parameters.networks.length}}
+    <section class="card env-detail-card">
+        <h3 class="card-header"><i class="bi bi-diagram-3" aria-hidden="true"></i>{{'environment networks' | i}}</h3>
+        <div class="card-body res-overview" id="env-parameter-networks">
+            {{each parameters.networks net}}
+            <dl class="res-facts">
+                <div class="res-fact"><dt>{{'name' | i}}</dt><dd>{{net.name}}</dd></div>
+                <div class="res-fact"><dt>{{'network type' | i}}</dt><dd>{{net.provider}}</dd></div>
+                <div class="res-fact"><dt>{{'prefix' | i}}</dt><dd>{{net.prefix}}</dd></div>
+                <div class="res-fact"><dt>MTU</dt><dd>{{net.mtu}}</dd></div>
+            </dl>
             {{/each}}
         </div>
-        {{/if}}
-        <div class="card-body-tbl">
+    </section>
+    {{/if}}`;
+
+const DEPLOYMENT_STATUS_TEMPLATE = `
+    <section class="card env-detail-card" id="deployment-status">
+        <h3 class="card-header"><i class="bi bi-graph-up" aria-hidden="true"></i>{{'deployment status' | i}}</h3>
+        <div class="card-body res-overview">
+            <div class="res-metrics">
+                {{if taskID}}
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'task' | i}}</span>
+                    <span class="res-metric-value res-code">{{taskID}}</span>
+                    <span class="res-metric-sub" id="env-task-state"></span>
+                </div>
+                {{/if}}
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'deployed instances' | i}}</span>
+                    <span class="res-metric-value">{{allocatedCount}} / {{members.length}}</span>
+                </div>
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'nodes' | i}}</span>
+                    <span class="res-metric-value">{{nodeCount}}</span>
+                    {{if nodeCount}}<span class="res-metric-sub">{{node}}</span>{{/if}}
+                </div>
+                {{if createdAt}}
+                <div class="res-metric">
+                    <span class="res-metric-label">{{'created at' | i}}</span>
+                    <span class="res-metric-value" title="{{createdAt}}">{{createdText}}</span>
+                    <span class="res-metric-sub">{{'owner' | i}} · {{owner}}</span>
+                </div>
+                {{/if}}
+                {{if expiresAt}}
+                ${EXPIRY_METRIC_TEMPLATE}
+                {{/if}}
+            </div>
+            {{if error}}<div class="alert alert-danger mt-2 mb-0 text-break" role="alert">{{error}}</div>{{/if}}
+        </div>
+    </section>`;
+
+const DEPLOYMENT_MEMBERS_TEMPLATE = `
+    <section class="card env-detail-card">
+        <h3 class="card-header"><i class="bi bi-hdd-stack" aria-hidden="true"></i>{{'deployed instances' | i}}</h3>
+        <div class="card-body card-body-tbl" id="deployment-instances">
             <table class="table table-striped">
-                <thead>
-                <tr>
-                    <th>{{'name' | i}}</th>
-                    <th>{{'node' | i}}</th>
-                    <th>{{'template' | i}}</th>
-                    <th>{{'clone mode' | i}}</th>
-                    <th>{{'state' | i}}</th>
-                    <th>{{'networks' | i}}</th>
-                    <th>{{'instance' | i}}</th>
-                </tr>
-                </thead>
+                <thead><tr>
+                    <th>{{'instance' | i}}</th><th>{{'state' | i}}</th><th>{{'node' | i}}</th>
+                    <th>{{'ip address' | i}}</th><th>{{'networks' | i}}</th>
+                    <th>{{'template or image' | i}}</th><th>{{'actions' | i}}</th>
+                </tr></thead>
                 <tbody>
-                {{if members.length === 0}}
+                {{if !members.length}}
                 <tr><td colspan="7" class="text-center text-muted">{{'no environment instances' | i}}</td></tr>
                 {{/if}}
-                {{each members member}}
+                {{each members member index}}
                 <tr>
-                    <td>{{member.name !== '' ? member.name : '—'}}
-                        {{if member.ip}}<div class="small text-muted">{{member.ip}}</div>{{/if}}
-                        {{if member.labelsText}}<div class="small text-break" data-member-labels>{{member.labelsText}}</div>{{/if}}
-                    </td>
-                    <td class="cell-node-name text-nowrap">
-                        <span class="node-name">{{member.node}}</span>
-                    </td>
-                    <td>{{member.template !== '' ? member.template : (member.image !== '' ? member.image : '—')}}
-                        {{if member.dataDisksText}}<div class="small text-muted">{{'data disk' | i}} · {{member.dataDisksText}}</div>{{/if}}
-                    </td>
-                    <td>{{member.clone !== '' ? member.clone : '—'}}</td>
-                    <td>
-                        {{if member.state}}
-                        <span class="{{member.stateClass}}" data-state="{{member.state}}">{{member.stateLabel}}</span>
-                        {{else if !member.error}}—{{/if}}
-                        {{if member.bootstrapText}}
-                        <div class="small text-muted mt-1" data-member-bootstrap>{{member.bootstrapText}}</div>
-                        {{/if}}
-                        {{if member.error}}
-                        <div class="text-danger small text-break mt-1" data-member-error>{{member.error}}</div>
-                        {{/if}}
-                    </td>
-                    <td class="text-nowrap">{{member.networksText || '—'}}</td>
                     <td>
                         {{if member.instanceHref}}
-                        <a href="{{member.instanceHref}}"
-                           title="{{member.instance}}">{{member.instanceText}}</a>
-                        {{else}}{{member.instanceText || '—'}}{{/if}}
+                        <a href="{{member.instanceHref}}" title="{{member.instance}}">{{member.instanceText}}</a>
+                        {{else}}{{member.instanceText || member.name}}{{/if}}
+                        {{if member.instanceText && member.instanceText !== member.name}}
+                        <div class="small text-muted">{{member.name}}</div>
+                        {{/if}}
+                        {{if member.labelsText}}<div class="small text-break" data-member-labels>{{member.labelsText}}</div>{{/if}}
+                    </td>
+                    <td>
+                        {{if member.state}}<span class="res-state {{member.stateClass}}" data-state="{{member.state}}">{{member.stateLabel}}</span>{{/if}}
+                        {{if member.bootstrapText}}<div class="small text-muted mt-1" data-member-bootstrap>{{member.bootstrapText}}</div>{{/if}}
+                        {{if member.error}}<div class="text-danger small text-break mt-1" data-member-error>{{member.error}}</div>{{/if}}
+                    </td>
+                    <td class="cell-node-name text-nowrap"><span class="node-name">{{member.node}}</span></td>
+                    <td class="res-code">{{member.ip || '—'}}</td>
+                    <td>{{member.networksText || '—'}}</td>
+                    <td>{{member.template || member.image}}
+                        {{if member.clone}}<div class="small text-muted">{{'clone mode' | i}} · {{member.clone}}</div>{{/if}}
+                        {{if member.dataDisksText}}<div class="small text-muted">{{'data disk' | i}} · {{member.dataDisksText}}</div>{{/if}}
+                    </td>
+                    <td class="text-nowrap">
                         {{if member.instanceHref && managed}}
-                        <button type="button" class="btn btn-link btn-sm p-0 ml-1"
-                                data-member-log="{{member.name}}" title="{{'view bootstrap log' | i}}"
-                                aria-label="{{'view bootstrap log' | i}}" aria-haspopup="dialog">
-                            <i class="bi bi-file-text" aria-hidden="true"></i>
+                        <button type="button" class="btn btn-outline-dark btn-sm"
+                                data-member-log="{{member.name}}" aria-haspopup="dialog">
+                            <i class="bi bi-file-text" aria-hidden="true"></i>{{'bootstrap logs' | i}}
                         </button>
+                        {{if deployment && member.canSSH}}
+                        <button type="button" class="btn btn-outline-dark btn-sm"
+                                data-member-ssh="{{index}}" aria-haspopup="dialog">
+                            <i class="bi bi-terminal" aria-hidden="true"></i>{{'ssh access' | i}}
+                        </button>
+                        {{/if}}
                         {{/if}}
                     </td>
                 </tr>
                 {{/each}}
                 </tbody>
             </table>
-        </div>`;
+        </div>
+    </section>
+    {{if networks.length}}
+    <section class="card env-detail-card">
+        <h3 class="card-header"><i class="bi bi-diagram-3" aria-hidden="true"></i>{{'allocated networks' | i}}</h3>
+        <div class="card-body res-overview deployment-networks">
+            {{each networks net}}
+            <dl class="res-facts">
+                <div class="res-fact"><dt>{{'name' | i}}</dt><dd>{{net.name}}</dd></div>
+                {{if net.provider}}<div class="res-fact"><dt>{{'network type' | i}}</dt><dd>{{net.provider}}</dd></div>{{/if}}
+                {{if net.prefix}}<div class="res-fact"><dt>{{'prefix' | i}}</dt><dd>{{net.prefix}}</dd></div>{{/if}}
+                {{if net.vni}}<div class="res-fact"><dt>VXLAN VNI</dt><dd>{{net.vni}}</dd></div>{{/if}}
+                {{if net.mtu}}<div class="res-fact"><dt>MTU</dt><dd>{{net.mtu}}</dd></div>{{/if}}
+            </dl>
+            {{/each}}
+        </div>
+    </section>
+    {{/if}}`;
+
+function environmentTabs(active) {
+    const tabs = [["environments", "bi-sliders", "env configuration"], ["deployments", "bi-play-circle", "project deployments"]];
+    return `<div id="environment-tabs" class="devices-subnav px-0 d-inline-flex align-middle" role="tablist">
+        ${tabs.map(([id, icon, label]) => `
+            <a class="devices-tab${active === id ? " is-active" : ""}" href="#/${id}" data-tab="${id}"
+               role="tab" aria-selected="${active === id}">
+                <i class="bi ${icon}" aria-hidden="true"></i><span>{{'${label}' | i}}</span>
+            </a>`).join("")}
+    </div>`;
+}
 
 class EnvironmentPage extends PolarStarPage {
     constructor(props) {
@@ -394,6 +574,7 @@ class EnvironmentPage extends PolarStarPage {
 
     destroy() {
         super.destroy();
+        hideModal(this.formModal("#env-import-modal"));
         hideModal(this.formModal("#envLogModal"));
         hideModal(this.formModal("#env-bundles-modal"));
     }
@@ -423,7 +604,7 @@ class EnvironmentPage extends PolarStarPage {
             .html(diagnosticsDialog('<pre class="bootstrap-log diag-log mb-0" data-diag-log data-log-output tabindex="0" aria-labelledby="envLogTitle"></pre>'))
             .appendTo(this.id());
         modal.find("[data-diag-title]").attr("id", "envLogTitle")
-            .text(`${I18N.i("bootstrap log")} · ${member || name}`);
+            .text(`${I18N.i(this.environment ? "bootstrap logs" : "bootstrap log")} · ${member || name}`);
         const status = modal.find("[data-diag-status]").text(I18N.i("loading"));
         const output = modal.find("[data-log-output]");
         const refresh = modal.find("[data-diag-refresh]");
@@ -434,7 +615,10 @@ class EnvironmentPage extends PolarStarPage {
                 return;
             }
             refresh.prop("disabled", true);
-            this.api.environmentLog(name, member, (resp) => {
+            const readLog = this.environment
+                ? this.api.environmentDeploymentLog.bind(this.api, this.environment)
+                : this.api.environmentLog.bind(this.api);
+            readLog(name, member, (resp) => {
                 if (!modal[0].isConnected) {
                     return;
                 }
@@ -509,18 +693,21 @@ class EnvironmentPage extends PolarStarPage {
         });
     }
 
-    confirmDelete(name, onDeleted, showError) {
+    confirmDelete(name, onDeleted, showError, environment = this.environment) {
+        const remove = environment
+            ? this.api.deleteEnvironmentDeployment.bind(this.api, environment)
+            : this.api.deleteEnvironment.bind(this.api);
         this.confirm({
-            title: "confirm delete environment",
+            title: environment ? "confirm delete deployment" : "confirm delete environment",
             prompt: "are you sure you want to delete",
             name,
-            hint: "delete environment warning",
+            hint: environment ? "delete deployment warning" : "delete environment warning",
         }, () => {
-            this.api.deleteEnvironment(name, () => {
+            remove(name, () => {
                 if (!this.alive) {
                     return;
                 }
-                Alert.success(this.api.tasks, I18N.i("environment deleted"));
+                Alert.success(this.api.tasks, I18N.i(environment ? "deployment deleted" : "environment deleted"));
                 document.dispatchEvent(new Event("polarstar:stats"));
                 onDeleted();
             }, (err) => {
@@ -529,7 +716,7 @@ class EnvironmentPage extends PolarStarPage {
                 }
                 let message = this.reason(err);
                 if (Number(err && err.status) === 409) {
-                    message = `${message} · ${I18N.i("delete environment while creating")}`;
+                    message = I18N.i(environment ? "delete environment while creating" : "environment in use");
                 }
                 if (showError) {
                     showError(message);
@@ -547,7 +734,10 @@ class EnvironmentPage extends PolarStarPage {
             return;
         }
         button.prop("disabled", true);
-        this.api.retryEnvironment(name, (resp) => {
+        const retry = this.environment
+            ? this.api.retryEnvironmentDeployment.bind(this.api, this.environment)
+            : this.api.retryEnvironment.bind(this.api);
+        retry(name, (resp) => {
             if (!this.alive) {
                 return;
             }
@@ -668,10 +858,7 @@ class EnvironmentPage extends PolarStarPage {
             }
             this.setFormBusy("#environment-clone-modal", false);
             this.closeForm("#environment-clone-modal");
-            resp = resp || {};
-            const taskID = resp.taskId ? String(resp.taskId) : "";
-            Alert.success(this.api.tasks,
-                I18N.i("environment clone queued").replace("{task}", taskID || "—"));
+            Alert.success(this.api.tasks, I18N.i("environment saved"));
             document.dispatchEvent(new Event("polarstar:stats"));
             this.refresh();
         }, (err) => {
@@ -693,7 +880,7 @@ export class Environments extends EnvironmentPage {
     constructor(props) {
         super(Object.assign({
             parent: "#container",
-            title: "environments",
+            title: "environment",
             description: "cluster environments description",
             icon: "bi-box-seam",
             tone: "tone-amber",
@@ -707,7 +894,6 @@ export class Environments extends EnvironmentPage {
         this.createSecrets = [];
         this.sshKeyPicker = null;
         this.createStep = 0;
-        this.createNodes = [];
         this.createTemplates = [];
         this.pendingClone = null;
         this.cloneResources = null;
@@ -724,11 +910,16 @@ export class Environments extends EnvironmentPage {
     }
 
     toolbar() {
-        if (!this.canCreate) {
-            return "";
-        }
+        return environmentTabs("environments");
+    }
+
+    rightToolbar() {
+        if (!this.canCreate) return "";
         return `
-        <button id="create" type="button" class="btn btn-outline-info btn-sm mr-2">
+        <button id="env-import" type="button" class="btn btn-outline-dark btn-sm">
+            <i class="bi bi-cloud-download" aria-hidden="true"></i>{{'import from git' | i}}
+        </button>
+        <button id="create" type="button" class="btn btn-outline-info btn-sm ml-auto">
             <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'create environment' | i}}
         </button>`;
     }
@@ -778,6 +969,7 @@ export class Environments extends EnvironmentPage {
         }
         if (this.canCreate) {
             this.renderCreate();
+            $(this.id("#env-import")).on("click", () => this.openGitImport());
             $(this.id("#create")).off("click").on("click", () => this.openCreate());
         }
         this.bindCloneModal();
@@ -800,14 +992,15 @@ export class Environments extends EnvironmentPage {
                             <th>{{'name' | i}}</th>
                             <th>{{'state' | i}}</th>
                             <th>{{'owner' | i}}</th>
-                            <th>{{'template' | i}}</th>
+                            <th>{{'instances' | i}}</th>
+                            <th>{{'template or image' | i}}</th>
                             <th>{{'project' | i}}</th>
                             <th>{{'deployments' | i}}</th>
                             <th>{{'updated at' | i}}</th>`;
     }
 
     columnCount() {
-        return 8 + (this.writer ? 1 : 0);
+        return 9 + (this.writer ? 1 : 0);
     }
 
     // Batch delete only applies to manager-owned environments that are not in
@@ -884,7 +1077,13 @@ export class Environments extends EnvironmentPage {
                     {{else}}—{{/if}}
                 </td>
                 <td>{{v.owner}}</td>
-                <td>{{v.template}}</td>
+                <td data-env-instances>
+                    {{if v.parameters && v.parameters.rows.length}}
+                    {{v.parameters.rows.length}}
+                    {{if v.parameters.names}}<div class="small text-muted env-summary" title="{{v.parameters.names}}">{{v.parameters.names}}</div>{{/if}}
+                    {{else if v.source}}{{'from git manifest' | i}}{{else}}{{v.members.length}}{{/if}}
+                </td>
+                <td><div class="env-summary" title="{{v.parameters ? v.parameters.sources : v.template}}">{{v.parameters ? v.parameters.sources : v.template}}</div></td>
                 <td>
                     {{if v.projectHref}}
                     <a href="{{v.projectHref}}" target="_blank" rel="noopener noreferrer"
@@ -905,7 +1104,7 @@ export class Environments extends EnvironmentPage {
     }
 
     // Cloning opens the same create wizard pre-filled from the source, so every
-    // copied field (name, node, template, members, project, deploy keys and
+    // copied field (name, template, members, project, deploy keys and
     // post-create commands) stays editable before the copy is submitted.
     openClone(item) {
         if (!item || !item.writable || !item.managed) {
@@ -1118,7 +1317,7 @@ export class Environments extends EnvironmentPage {
                             </dl>
                         </div>
                         {{if managed}}
-                        ${ENVIRONMENT_MEMBERS_TEMPLATE}
+                        ${DEPLOYMENT_MEMBERS_TEMPLATE}
                         {{/if}}
                     </div>
                     <div class="modal-footer">
@@ -1146,6 +1345,18 @@ export class Environments extends EnvironmentPage {
                                 data-dismiss="modal">{{'close' | i}}</button>
                     </div>
                 </div>`, {...item, canDelete, canClone, facts});
+    }
+
+    openGitImport() {
+        if (!this.canCreate || this.formModal("#env-import-modal").length) return;
+        new EnvironmentImportWid({
+            id: this.id("#page-card"), api: this.api,
+            onSaved: () => {
+                if (!this.alive) return;
+                document.dispatchEvent(new Event("polarstar:stats"));
+                this.refresh();
+            },
+        }).show();
     }
 
     // ---- create dialog ----------------------------------------------------
@@ -1226,12 +1437,7 @@ export class Environments extends EnvironmentPage {
                                     </div>
                                     <small class="form-text text-muted mb-2 mt-0" id="env-ttl-hint">{{'environment ttl hint' | i}}</small>
                                     <div class="form-row">
-                                        <div class="form-group col-md-4 mb-0">
-                                            <label for="create-env-node" class="col-form-label-sm">{{'node' | i}}</label>
-                                            <select id="create-env-node" name="node"
-                                                    class="form-control form-control-sm"></select>
-                                        </div>
-                                        <div class="form-group col-md-4 mb-0">
+                                        <div class="form-group col-md-8 mb-0">
                                             <label for="create-env-template" class="col-form-label-sm">{{'template or image' | i}}</label>
                                             <select id="create-env-template" name="template"
                                                     class="form-control form-control-sm" required></select>
@@ -1245,6 +1451,7 @@ export class Environments extends EnvironmentPage {
                                             </select>
                                         </div>
                                     </div>
+                                    <small class="form-text text-muted">{{'placement at deployment' | i}}</small>
                                     <div class="form-group mb-0 mt-2">
                                         <label for="create-env-first-labels" class="col-form-label-sm">{{'first instance labels' | i}}</label>
                                         <div class="input-group input-group-sm">
@@ -1434,10 +1641,10 @@ export class Environments extends EnvironmentPage {
                     <button name="cancel-btn" type="button" class="btn btn-outline-dark btn-sm"
                             data-dismiss="modal">{{'cancel' | i}}</button>
                     <button id="env-wizard-prev" type="button" class="btn btn-outline-dark btn-sm">
-                        <i class="bi bi-chevron-left" aria-hidden="true"></i>{{'previous' | i}}
+                        <i class="bi bi-chevron-left" aria-hidden="true"></i>{{'previous step' | i}}
                     </button>
                     <button id="env-wizard-next" type="button" class="btn btn-outline-info btn-sm">
-                        {{'next' | i}}<i class="bi bi-chevron-right" aria-hidden="true"></i>
+                        {{'next step' | i}}<i class="bi bi-chevron-right" aria-hidden="true"></i>
                     </button>
                     <button id="env-wizard-submit" name="finish-btn" type="button" class="btn btn-outline-success btn-sm">
                         {{'create' | i}}
@@ -1510,10 +1717,6 @@ export class Environments extends EnvironmentPage {
             modal.find(auto ? "[data-auto-preflight-result]" : "[data-project-preflight-result]")
                 .addClass("d-none").text("");
         });
-        modal.find("[name=node]").off("change").on("change", () => {
-            this.loadCreateTemplates();
-            this.populateCreateSecrets();
-        });
         this.showCreateStep(0);
     }
 
@@ -1549,21 +1752,10 @@ export class Environments extends EnvironmentPage {
     }
 
     fillMemberTemplates() {
+        const names = uniqueValues(this.createTemplates.map((item) => item.name));
         const modal = this.formModal("#create-modal");
         modal.find("[data-env-member-row]").each((i, el) => {
             const row = $(el);
-            const placement = row.find("[name=memberNode]");
-            const currentNode = placement.val();
-            placement.empty().append(new Option(I18N.i("inherit environment node"), ""));
-            for (const name of this.createNodes) {
-                placement.append(new Option(name, name));
-            }
-            if (currentNode) {
-                this.ensureOption(placement, currentNode);
-            }
-            const target = placement.val() || modal.find("[name=node]").val();
-            const templates = this.createTemplates.filter((item) => !target || item.node === target);
-            const names = uniqueValues(templates.map((item) => item.name));
             const select = row.find("[name=memberTemplate]");
             const current = select.val();
             select.empty();
@@ -1689,7 +1881,7 @@ export class Environments extends EnvironmentPage {
         const rows = modal.find("#create-env-members");
         const seq = rows.children().length + 2;
         // One member per full-width row. The old half-width input-group let
-        // the node/template/clone selects squeeze the name input to a few
+        // the template/clone selects squeeze the name input to a few
         // pixels; the flex row keeps the name readable and wraps on narrow
         // dialogs.
         const row = $(`<div class="col-12 mb-2" data-env-member-row>
@@ -1697,8 +1889,6 @@ export class Environments extends EnvironmentPage {
                     <input type="text" class="form-control form-control-sm env-member-name"
                            name="memberName" autocomplete="off"
                            placeholder="vm${seq}" aria-label="${I18N.i("instance name")}">
-                    <select class="form-control form-control-sm env-member-node" name="memberNode"
-                            aria-label="${I18N.i("node")}"></select>
                     <select class="form-control form-control-sm env-member-template" name="memberTemplate"
                             aria-label="${I18N.i("template or image")}"></select>
                     <select class="form-control form-control-sm env-member-clone" name="memberClone"
@@ -1731,12 +1921,6 @@ export class Environments extends EnvironmentPage {
             }
         }
         rows.append(row);
-        const placement = row.find("[name=memberNode]");
-        placement.on("change", () => this.fillMemberTemplates());
-        if (member && member.node) {
-            this.ensureOption(placement, member.node);
-            placement.val(String(member.node));
-        }
         this.fillMemberTemplates();
         const select = row.find("select[name=memberTemplate]");
         const wanted = member && (member.template || member.image)
@@ -1776,10 +1960,6 @@ export class Environments extends EnvironmentPage {
                 ...environmentSource(String(row.find("select[name=memberTemplate]").val() || "").trim()),
                 clone: String(row.find("select[name=memberClone]").val() || "linked"),
             };
-            const node = row.find("[name=memberNode]").val();
-            if (node) {
-                member.node = node;
-            }
             const resources = row.data("resources");
             if (resources && typeof resources === "object" && Object.keys(resources).length > 0) {
                 member.resources = resources;
@@ -1861,6 +2041,11 @@ export class Environments extends EnvironmentPage {
             this.showCreateError(I18N.i("deployment source incomplete"));
             return false;
         }
+        if ((pos === 1 && isSSHRepository(Utils.repositoryURL(value("projectUrl"))) && !value("secretRef")) ||
+            (pos === 2 && isSSHRepository(Utils.repositoryURL(value("autoUrl"))) && !value("autoSecretRef") && !value("secretRef"))) {
+            this.showCreateError(I18N.i("ssh deploy key required"));
+            return false;
+        }
         this.showCreateError("");
         return true;
     }
@@ -1921,11 +2106,11 @@ export class Environments extends EnvironmentPage {
             this.applyCloneSecrets();
         }
         this.updateCreateHostnames();
-        this.loadCreateNodes();
+        this.loadCreateTemplates();
         this.loadCreateSecrets();
     }
 
-    // Text fields and repository URLs can be placed immediately. Node, template,
+    // Text fields and repository URLs can be placed immediately. Template,
     // members and deploy keys are filled as their async option lists arrive.
     applyCloneFields(modal) {
         const source = this.pendingClone;
@@ -1959,9 +2144,6 @@ export class Environments extends EnvironmentPage {
             return;
         }
         this.cloneSelectionApplied = true;
-        if (source.nodeName) {
-            this.ensureOption(modal.find("[name=node]"), source.nodeName);
-        }
         const template = modal.find("[name=template]");
         if (source.template && source.template !== "—") {
             const first = (source.members || [])[0];
@@ -2002,7 +2184,7 @@ export class Environments extends EnvironmentPage {
     }
 
     // Deploy keys and saved login public keys live on the nodes; the manager's
-    // aggregated secret list is filtered to the selected node. The dropdowns
+    // aggregated secret list shows where each key is available. The dropdowns
     // keep the free-text fallback semantics: an empty deploy key means a public
     // repository (project) or the project deploy key (automation repository).
     loadCreateSecrets() {
@@ -2027,125 +2209,21 @@ export class Environments extends EnvironmentPage {
 
     populateCreateSecrets() {
         const modal = this.formModal("#create-modal");
-        const node = String(modal.find("[name=node]").val() || "");
-        const items = (Array.isArray(this.createSecrets) ? this.createSecrets : [])
-            .filter((item) => item && item.name && (node === "" || String(item.node || "") === node));
-        const deployKeys = new Map();
-        for (const item of items) {
-            if (String(item.type || "") !== "ssh_deploy_key") {
-                continue;
-            }
-            const name = String(item.name);
-            const nodes = deployKeys.get(name) || [];
-            if (item.node) {
-                nodes.push(String(item.node));
-            }
-            deployKeys.set(name, nodes);
-        }
-        const projectKeys = [];
-        for (const [name, nodes] of deployKeys) {
-            const suffix = node === "" && nodes.length ? ` · ${nodes.join(", ")}` : "";
-            projectKeys.push({name, label: `${name}${suffix}`});
-        }
-        projectKeys.sort((a, b) => a.label.localeCompare(b.label));
-        this.fillKeySelect(modal.find("select[name=secretRef]"),
+        const {projectKeys, savedKeys} = environmentKeys(this.createSecrets);
+        fillKeySelect(modal.find("select[name=secretRef]"),
             I18N.i("public repository no key"), projectKeys);
-        this.fillKeySelect(modal.find("select[name=autoSecretRef]"),
+        fillKeySelect(modal.find("select[name=autoSecretRef]"),
             I18N.i("inherit project deploy key"), projectKeys);
 
-        const savedKeys = [];
-        const seen = new Set();
-        for (const item of items) {
-            if (String(item.type || "") !== "ssh_public_key" || !item.publicKey) {
-                continue;
-            }
-            const publicKey = String(item.publicKey);
-            if (seen.has(publicKey)) {
-                continue;
-            }
-            seen.add(publicKey);
-            let label = String(item.name);
-            if (node === "" && item.node) {
-                label = `${label} · ${String(item.node)}`;
-            }
-            savedKeys.push({name: label, publicKey, type: "ssh_public_key"});
-        }
-        savedKeys.sort((a, b) => a.name.localeCompare(b.name));
         if (this.sshKeyPicker) {
             this.sshKeyPicker.setItems(savedKeys);
         }
         this.applyCloneSecrets();
     }
 
-    fillKeySelect(select, placeholder, keys) {
-        const current = String(select.val() || "");
-        select.empty().append(new Option(placeholder, ""));
-        for (const key of keys) {
-            select.append(new Option(key.label, key.name));
-        }
-        if (current !== "") {
-            // Keep a copied or selected key even when the refreshed catalog no
-            // longer lists it (for example while a cloned environment loads or
-            // the node filter narrows). The server still validates the name.
-            if (!keys.some((key) => key.name === current)) {
-                select.append(new Option(current, current));
-            }
-            select.val(current);
-        } else {
-            select.val("");
-        }
-        select.prop("disabled", false);
-    }
-
-    // The node is optional: the empty option lets the manager place the
-    // environment on a ready node that owns the template.
-    loadCreateNodes() {
-        const modal = this.formModal("#create-modal");
-        const select = modal.find("[name=node]");
-        if (!Permission.canReadCluster()) {
-            select.empty().append(new Option(I18N.i("auto select node"), ""));
-            this.loadCreateTemplates();
-            return;
-        }
-        const seq = ++this.nodeSeq;
-        select.prop("disabled", true).empty()
-            .append(new Option(I18N.i("loading nodes"), ""));
-        this.api.nodes((resp) => {
-            if (!this.alive || seq !== this.nodeSeq) {
-                return;
-            }
-            const names = ((resp && Array.isArray(resp.items)) ? resp.items : [])
-                .filter((node) => node && node.status && node.status.state === "ready")
-                .map((node) => node.name ? String(node.name) : "")
-                .filter((name) => name !== "");
-            this.createNodes = names;
-            select.empty().append(new Option(I18N.i("auto select node"), ""));
-            for (const name of names) {
-                select.append(new Option(name, name));
-            }
-            select.prop("disabled", false);
-            if (this.pendingClone && this.pendingClone.nodeName) {
-                this.ensureOption(select, this.pendingClone.nodeName);
-                this.populateCreateSecrets();
-            }
-            this.loadCreateTemplates();
-        }, (err) => {
-            if (!this.alive || seq !== this.nodeSeq) {
-                return;
-            }
-            this.createNodes = [];
-            select.empty().append(new Option(I18N.i("auto select node"), ""));
-            select.prop("disabled", false);
-            this.loadCreateTemplates();
-            this.alertFailure(err);
-        });
-    }
-
-    // Templates are node scoped: only the selected node's catalog is offered.
-    // With the auto node the whole aggregated catalog is shown (deduplicated).
+    // Sources are shared by name across the node catalogs. Placement is deferred.
     loadCreateTemplates() {
         const modal = this.formModal("#create-modal");
-        const node = String(modal.find("[name=node]").val() || "");
         const select = modal.find("[name=template]");
         const seq = ++this.templateSeq;
         select.prop("disabled", true).empty()
@@ -2161,30 +2239,15 @@ export class Environments extends EnvironmentPage {
                 if (image?.name) templates.push({...image, name: IMAGE_PREFIX + image.name});
             }
             this.createTemplates = templates;
-            if (!Permission.canReadCluster()) {
-                this.createNodes = uniqueValues(templates.map((item) => item.node));
-            }
-            if (!Permission.canReadCluster() && node === "") {
-                // Offer only the node names already present in the catalog.
-                const nodes = modal.find("[name=node]");
-                nodes.find("option:not(:first)").remove();
-                for (const name of uniqueValues(templates.map((item) => item.node))) {
-                    nodes.append(new Option(name, name));
-                }
-            }
             const seen = new Set();
             select.empty();
             for (const item of templates) {
-                if (node && item.node !== node) {
-                    continue;
-                }
                 const name = String(item.name);
                 if (seen.has(name)) {
                     continue;
                 }
                 seen.add(name);
-                const suffix = node === "" && item.node ? ` · ${String(item.node)}` : "";
-                select.append(new Option(architectureLabel(sourceLabel(name) + suffix, item.arch), name));
+                select.append(new Option(architectureLabel(sourceLabel(name), item.arch), name));
             }
             if (seen.size === 0) {
                 select.append(new Option(I18N.i("no available templates"), ""));
@@ -2242,14 +2305,9 @@ export class Environments extends EnvironmentPage {
     }
 
     // Repository access tests run on a node through the manager's node proxy,
-    // so the node resolves its own deploy key. With auto placement the test
-    // uses the first ready node that owns the selected template.
+    // so the node resolves its own deploy key. This check does not set placement.
     preflightNode() {
         const modal = this.formModal("#create-modal");
-        const node = String(modal.find("[name=node]").val() || "");
-        if (node) {
-            return node;
-        }
         const template = String(modal.find("[name=template]").val() || "");
         const candidates = (this.createTemplates || [])
             .filter((item) => item && String(item.name || "") === template && item.node)
@@ -2257,7 +2315,7 @@ export class Environments extends EnvironmentPage {
         if (candidates.length > 0) {
             return candidates[0];
         }
-        return (this.createNodes || [])[0] || "";
+        return this.createTemplates.find(item => item.node)?.node || "";
     }
 
     testCreateRepository(kind) {
@@ -2283,6 +2341,10 @@ export class Environments extends EnvironmentPage {
         let secretRef = String(modal.find(`[name=${auto ? "autoSecretRef" : "secretRef"}]`).val() || "").trim();
         if (auto && secretRef === "") {
             secretRef = String(modal.find("[name=secretRef]").val() || "").trim();
+        }
+        if (isSSHRepository(url) && !secretRef) {
+            show(false, I18N.i("ssh deploy key required"));
+            return;
         }
         const body = {
             url: url,
@@ -2314,7 +2376,6 @@ export class Environments extends EnvironmentPage {
         }
         const modal = this.formModal("#create-modal");
         const name = String(modal.find("[name=name]").val() || "").trim();
-        const node = String(modal.find("[name=node]").val() || "");
         const template = String(modal.find("[name=template]").val() || "");
         const projectURL = Utils.repositoryURL(modal.find("[name=projectUrl]").val());
         const sourceURL = Utils.repositoryURL(modal.find("[name=sourceUrl]").val());
@@ -2341,6 +2402,13 @@ export class Environments extends EnvironmentPage {
             this.showCreateStep(1);
             this.showCreateError(I18N.i("deployment source incomplete"));
             return;
+        }
+        for (const step of [1, 2]) {
+            if (!this.validateCreateStep(step)) {
+                this.showCreateStep(step);
+                this.showCreateError(I18N.i("ssh deploy key required"));
+                return;
+            }
         }
         const project = {url: projectURL};
         const ref = String(modal.find("[name=projectRef]").val() || "").trim();
@@ -2391,9 +2459,6 @@ export class Environments extends EnvironmentPage {
             if (members[0].labels) body.labels = members[0].labels;
             if (members[0].dataDisks) body.dataDisks = members[0].dataDisks;
         }
-        if (node !== "") {
-            body.node = node;
-        }
         if (sshKeys.length > 0) {
             body.sshKeys = sshKeys;
         }
@@ -2435,9 +2500,57 @@ export class Environments extends EnvironmentPage {
     }
 }
 
-// One managed environment: its definition, the cluster task and the member
-// guest(s) the manager placed. The detail route keeps the operator in the
-// PolarStar shell and links the member guest to the existing guest page.
+// Cross-Env deployment list. The detail page owns deployment actions.
+export class Deployments extends PolarStarPage {
+    constructor(props) {
+        super({...props, title: "environment", description: "cluster environments description",
+            icon: "bi-box-seam", tone: "tone-amber", filter: "filter deployments",
+            loading: "loading", empty: "no deployments", failed: "failed to load deployments",
+            count: "deployments count"});
+        this.writer = false;
+        this.render();
+        this.loading();
+    }
+
+    toolbar() {
+        return environmentTabs("deployments");
+    }
+
+    fetch(done, fail) {
+        this.api.deployments(done, fail);
+    }
+
+    normalize(resp) {
+        return super.normalize(resp).map(item => normalizeEnvironment({...item, deployment: true, managed: true}));
+    }
+
+    headers() {
+        return `<th>{{'name' | i}}</th><th>{{'state' | i}}</th>
+            <th>{{'owner' | i}}</th><th>{{'node' | i}}</th>
+            <th>{{'instance' | i}}</th><th>{{'task' | i}}</th><th>{{'updated at' | i}}</th>`;
+    }
+
+    columnCount() {
+        return 7;
+    }
+
+    renderRows(items) {
+        $(this.id("#table-body")).html(this.compile(`
+            {{each items v}}
+            <tr class="js-row" data-name="{{v.name}}" data-environment="{{v.environment}}">
+                <td><a href="{{v.detailHref}}">{{v.name}}</a></td>
+                <td><span class="{{v.stateClass}}" data-state="{{v.state}}">{{v.stateLabel}}</span></td>
+                <td>{{v.owner}}</td><td>{{v.node}}</td>
+                <td>{{each v.instances inst idx}}{{if idx}}, {{/if}}
+                    {{if inst.href}}<a href="{{inst.href}}">{{inst.text}}</a>{{else}}{{inst.text}}{{/if}}
+                {{/each}}</td>
+                <td><code>{{v.taskID || '—'}}</code></td>
+                <td class="text-nowrap" title="{{v.updatedAt}}">{{v.updatedText}}</td>
+            </tr>
+            {{/each}}`, {items}));
+    }
+}
+
 export class EnvironmentDetail extends EnvironmentPage {
     // {
     //    parent: "#container",
@@ -2446,7 +2559,7 @@ export class EnvironmentDetail extends EnvironmentPage {
     constructor(props) {
         super(Object.assign({}, props, {
             parent: "#container",
-            title: "environment details",
+            title: props.environment ? "deployment" : "env configuration",
             description: "cluster environments description",
             icon: "bi-box-seam",
             tone: "tone-amber",
@@ -2457,6 +2570,7 @@ export class EnvironmentDetail extends EnvironmentPage {
             filter: "filter cluster environments",
         }));
         this.name = String(props.name || "");
+        this.environment = props.environment || "";
         this.api = new ClusterApi({silent: true});
         this.view = null;
         this.render();
@@ -2464,7 +2578,7 @@ export class EnvironmentDetail extends EnvironmentPage {
     }
 
     loading() {
-        this.title(I18N.i("environment details"));
+        this.title(I18N.i(this.environment ? "deployment" : "env configuration"));
         $(this.id("#refresh")).off("click").on("click", () => this.refresh());
         this.bindCloneModal();
         this.bindDeployModal();
@@ -2488,25 +2602,26 @@ export class EnvironmentDetail extends EnvironmentPage {
     template() {
         return this.compile(`
         <div id="index">
-        <div id="environment-detail" class="card shadow">
+        <div id="environment-detail" class="card shadow" data-detail-kind="{{if isDeployment}}deployment{{else}}parameters{{/if}}">
             <div class="card-header">
                 <div class="row align-items-center">
                     <div class="col-auto mr-2">
-                        <a class="btn btn-outline-dark btn-sm" href="#/environments">
-                            <i class="bi bi-arrow-left" aria-hidden="true"></i>{{'environments' | i}}
+                        <a class="btn btn-outline-dark btn-sm" href="{{backHref}}">
+                            <i class="bi bi-arrow-left" aria-hidden="true"></i>{{backLabel | i}}
                         </a>
                     </div>
                     <div class="col-auto mr-auto">
                         <div class="page-head">
-                            <span class="page-mark tone-amber"><i class="bi bi-box-seam" aria-hidden="true"></i></span>
+                            {{if isDeployment}}
+                            <span class="page-mark tone-emerald"><i class="bi bi-play-circle" aria-hidden="true"></i></span>
+                            {{else}}
+                            <span class="page-mark tone-amber"><i class="bi bi-sliders" aria-hidden="true"></i></span>
+                            {{/if}}
                             <span class="page-head-text">
                                 <span class="page-head-line">
                                     <span class="page-head-title" id="env-title">{{name}}</span>
-                                    <span class="page-head-node" id="env-node" title="{{'node' | i}} {{node}}">
-                                        <i class="bi bi-hdd-rack" aria-hidden="true"></i>{{node}}
-                                    </span>
                                 </span>
-                                <span class="page-head-desc" id="env-subtitle">{{'environment details' | i}}</span>
+                                <span class="page-head-desc" id="env-subtitle">{{if isDeployment}}{{'deployment' | i}}{{else}}{{'env configuration' | i}}{{/if}}</span>
                             </span>
                         </div>
                     </div>
@@ -2521,29 +2636,37 @@ export class EnvironmentDetail extends EnvironmentPage {
             <div id="env-body" class="card-body"></div>
         </div>
         ${BUNDLES_MODAL}
+        <div id="guest-ssh-modal" class="modal fade detail-modal" tabindex="-1" role="dialog" aria-hidden="true"></div>
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         ${this.writer ? this.cloneModalHTML() : ""}
-        ${this.writer ? `<div id="environment-deploy-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true">
-            <div class="modal-dialog modal-dialog-centered" role="document"><div class="modal-content">
+        ${this.writer ? `<div id="environment-deploy-modal" class="modal" tabindex="-1" role="dialog" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered modal-lg create-modal create-modal-scrollable environment-create-modal" role="document"><div class="modal-content">
                 <div class="modal-header"><h5 class="modal-title">{{'create deployment' | i}}</h5>
                     <button type="button" class="close" data-dismiss="modal" aria-label="{{'close' | i}}"><span>&times;</span></button></div>
-                <div class="modal-body">
-                    <div class="alert alert-danger d-none" data-deploy-error></div>
-                    <label for="environment-deploy-name">{{'deployment name' | i}}</label>
-                    <input id="environment-deploy-name" class="form-control form-control-sm" autocomplete="off">
-                </div>
+                <div class="alert alert-danger mx-3 mt-3 mb-0 d-none" role="alert" data-deploy-error></div>
+                <div class="modal-body" data-deploy-form></div>
                 <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-dark btn-sm mr-auto" data-deploy-reset>{{'reset' | i}}</button>
                     <button type="button" class="btn btn-outline-dark btn-sm" data-dismiss="modal">{{'cancel' | i}}</button>
-                    <button type="button" class="btn btn-outline-success btn-sm" data-deploy-submit>{{'deploy' | i}}</button>
+                    <button type="button" class="btn btn-outline-dark btn-sm" data-deploy-prev disabled>
+                        <i class="bi bi-chevron-left" aria-hidden="true"></i>{{'previous step' | i}}
+                    </button>
+                    <button type="button" class="btn btn-outline-info btn-sm" data-deploy-next disabled>
+                        {{'next step' | i}}<i class="bi bi-chevron-right" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="btn btn-outline-success btn-sm" data-deploy-submit hidden disabled>{{'deploy' | i}}</button>
                 </div>
             </div></div>
         </div>` : ""}
-        </div>`, {name: this.name, node: ""});
+        </div>`, {name: this.name, isDeployment: Boolean(this.environment), backHref: this.environment ? "#/deployments" : "#/environments",
+            backLabel: this.environment ? "project deployments" : "env configuration"});
     }
 
     destroy() {
         window.clearTimeout(this.bootstrapTimer);
         super.destroy();
+        hideModal(this.formModal("#env-renew-modal"));
+        hideModal(this.formModal("#guest-ssh-modal"));
     }
 
     // Follow provisioning and guest initialization without replacing an open
@@ -2552,19 +2675,23 @@ export class EnvironmentDetail extends EnvironmentPage {
         if (!this.alive || seq !== this.seq || !this.view?.managed) return;
         if (!["creating", "bootstrapping", "bootstrap_unknown"].includes(this.view.state) &&
             !this.view.members.some((m) => m.state === "bootstrapping")) return;
-        const busy = () => document.hidden || $(".modal.show").length ||
-            $(this.id("#env-renew")).is(":visible");
+        const busy = () => document.hidden || $(".modal.show").length;
         this.bootstrapTimer = window.setTimeout(() => {
             if (busy()) return this.trackBootstrap(seq);
-            this.api.environment(this.name, (resp) => {
+            this.readDeployment((view) => {
                 if (!this.alive || seq !== this.seq) return;
                 if (!busy()) {
-                    this.view = normalizeEnvironment(resp);
+                    this.view = view;
                     this.apply(this.view);
                 }
                 this.trackBootstrap(seq);
             }, () => this.trackBootstrap(seq));
         }, 5000);
+    }
+
+    readDeployment(done, fail) {
+        this.api.environmentDeployment(this.environment, this.name, (resp) =>
+            done(normalizeEnvironment({...resp, deployment: true, environment: this.environment})), fail);
     }
 
     refresh() {
@@ -2575,6 +2702,17 @@ export class EnvironmentDetail extends EnvironmentPage {
         $(this.id("#env-body")).html(`<div class="text-center text-muted py-4">
             <span class="spinner-border spinner-border-sm mr-2" role="status" aria-hidden="true"></span>
             ${I18N.i("loading")}</div>`);
+        if (this.environment) {
+            this.readDeployment((view) => {
+                if (!this.alive || seq !== this.seq) return;
+                this.view = view;
+                this.apply(view);
+                this.trackBootstrap(seq);
+            }, (err) => {
+                if (this.alive && seq === this.seq) this.renderError(err);
+            });
+            return;
+        }
         this.api.environment(this.name, (resp) => {
             if (!this.alive || seq !== this.seq) {
                 return;
@@ -2610,21 +2748,56 @@ export class EnvironmentDetail extends EnvironmentPage {
 
     apply(view) {
         const name = view.name || this.name;
-        this.node = String(view.node || "");
-        this.title(`${name} · ${this.node}`.replace(/ · $/, ""));
+        const kind = I18N.i(view.definition ? "env configuration" : "deployment");
+        this.title(`${name} · ${kind}`);
         $(this.id("#env-title")).text(name);
-        $(this.id("#env-node")).empty()
-            .attr("title", `${I18N.i("node")} ${this.node}`)
-            .append($("<i>", {"class": "bi bi-hdd-rack", "aria-hidden": "true"}), document.createTextNode(this.node));
-        $(this.id("#env-subtitle")).text(view.owner);
+        const subtitle = $(this.id("#env-subtitle")).text(kind);
+        if (this.environment) {
+            const source = view.envHref ? $("<a>", {href: view.envHref}).text(this.environment)
+                : document.createTextNode(this.environment);
+            subtitle.append(" · ", source);
+            if (view.revision) subtitle.append(` · v${view.revision}`);
+        }
         $(this.id("#env-state")).attr("class", `res-state ${view.stateClass}`)
             .attr("data-state", view.state).text(view.stateLabel);
         $(this.id("#env-body")).html(this.compile(this.detailTemplate, view));
         $(this.id("[data-environment-bundles]")).on("click", (event) =>
             this.openBundles(view, event.currentTarget));
         this.bindMemberLogs($(this.id("#env-body")), name);
+        $(this.id("[data-member-ssh]")).on("click", (event) => {
+            const member = view.members[event.currentTarget.dataset.memberSsh];
+            if (member?.canSSH && member.instanceHref) openSSH(this, member.instance, member.node);
+        });
         this.bindActions();
-        this.loadTask(view.taskID, $(this.id("#env-task-state")));
+        if (view.definition) this.loadInstanceSizes(view);
+        else this.loadTask(view.taskID, $(this.id("#env-task-state")));
+    }
+
+    loadInstanceSizes(view) {
+        const rows = view.parameters.rows;
+        if (!Permission.canReadCatalog() || !rows.some(row => row.template)) return;
+        const cells = $(this.id("#env-parameter-instances [data-instance-size]"));
+        this.api.templates({limit: 1000}, resp => {
+            if (!this.alive || this.view !== view) return;
+            const templates = new Map();
+            for (const entry of resp.items || []) {
+                if (!templates.has(entry.name)) templates.set(entry.name, []);
+                templates.get(entry.name).push(entry);
+            }
+            rows.forEach((row, index) => {
+                const entries = templates.get(row.template);
+                if (!entries?.length) return;
+                const variants = templateVariants(entries);
+                const cell = cells.eq(index).empty();
+                for (const variant of variants) {
+                    const nodes = variants.length > 1 ? variant.nodes.join(", ") : "";
+                    $("<div>").text([nodes, variant.spec].filter(Boolean).join(" · ")).appendTo(cell);
+                    if (variant.source) $("<div>", {class:"small text-muted"}).text(variant.source).appendTo(cell);
+                }
+            });
+        }, () => {
+            // Keep the template reference when catalog access is unavailable.
+        });
     }
 
     get detailTemplate() {
@@ -2633,7 +2806,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         <div class="card-body-hdl" {{if writable}}id="env-actions"{{/if}}>
             <span class="text-nowrap">
                 {{if deployment && writable}}
-                <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-controls="env-renew" aria-expanded="false">
+                <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
                     <i class="bi bi-calendar-plus" aria-hidden="true"></i>{{'renew environment' | i}}
                 </button>
                 {{/if}}
@@ -2644,19 +2817,16 @@ export class EnvironmentDetail extends EnvironmentPage {
                 {{/if}}
             </span>
             {{if writable}}
-                {{if managed}}
                 {{if definition}}
                 <button data-action="deploy" type="button" class="btn btn-outline-success btn-sm">
                     <i class="bi bi-play-fill" aria-hidden="true"></i>{{'deploy' | i}}
                 </button>
-                {{/if}}
-                {{if state === 'failed'}}
-                <button data-action="retry" type="button" class="btn btn-outline-warning btn-sm">
-                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
-                </button>
-                {{/if}}
                 <button data-action="clone" type="button" class="btn btn-outline-info btn-sm">
                     <i class="bi bi-files" aria-hidden="true"></i>{{'clone environment' | i}}
+                </button>
+                {{else if deployment && state === 'failed'}}
+                <button data-action="retry" type="button" class="btn btn-outline-warning btn-sm">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
                 </button>
                 {{/if}}
                 <button data-action="delete" type="button" class="btn btn-outline-danger btn-sm">
@@ -2665,176 +2835,205 @@ export class EnvironmentDetail extends EnvironmentPage {
             {{/if}}
         </div>
         {{/if}}
-        {{if expiryWarning}}<div class="alert alert-warning" role="alert">{{expiryWarning}} · {{expiresAt}}. {{'environment ttl hint' | i}}</div>{{/if}}
-        {{if deployment && writable}}
-        <form id="env-renew" class="d-none mb-3">
-            <label for="env-renew-days">{{'renew from today' | i}}</label>
-            <div class="input-group input-group-sm">
-                <input id="env-renew-days" type="number" min="1" max="365" value="365" required class="form-control">
-                <div class="input-group-append">
-                    <button type="submit" class="btn btn-outline-info">{{'renew environment' | i}}</button>
-                </div>
-            </div>
-            <small class="text-muted">{{'environment ttl hint' | i}}</small>
-        </form>
-        {{/if}}
         <div id="env-error" class="alert alert-danger d-none" role="alert"></div>
-        <div class="res-overview">
-            <div class="res-head">
-                <span class="res-name">{{name}}</span>
-                <span class="res-state {{stateClass}}" data-state="{{state}}">{{stateLabel}}</span>
-            </div>
-            <div class="res-metrics{{if !managed}} res-metrics-4{{/if}}">
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'state' | i}}</span>
-                    <span class="res-metric-value">{{stateLabel}}</span>
-                    <span class="res-metric-sub">{{owner}}</span>
-                </div>
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'task' | i}}</span>
-                    <span class="res-metric-value res-code">{{taskID !== '' ? taskID : '—'}}</span>
-                    <span class="res-metric-sub" id="env-task-state">—</span>
-                </div>
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'template' | i}}</span>
-                    <span class="res-metric-value">{{template}}</span>
-                    <span class="res-metric-sub">{{clone !== '' ? clone : '—'}}</span>
-                </div>
-                {{if !managed}}
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'instance' | i}}</span>
-                    <span class="res-metric-value">
-                        {{each instances inst idx}}
-                        {{if idx > 0}}, {{/if}}
-                        {{if inst.href}}<a href="{{inst.href}}" title="{{inst.title}}">{{inst.text}}</a>{{else}}{{inst.text}}{{/if}}
-                        {{if inst.log}}
-                        <button type="button" class="btn btn-link btn-sm p-0 ml-1"
-                                data-member-log="{{inst.member}}" title="{{'view bootstrap log' | i}}"
-                                aria-label="{{'view bootstrap log' | i}}" aria-haspopup="dialog">
-                            <i class="bi bi-file-text" aria-hidden="true"></i>
-                        </button>
-                        {{/if}}
-                        {{/each}}
-                    </span>
-                    <span class="res-metric-sub">{{createdText}}</span>
-                </div>
-                {{/if}}
-            </div>
-            {{if error}}
-            <div class="alert alert-danger mt-2 mb-0" role="alert">
-                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-                <span class="small">{{error}}</span>
-            </div>
-            {{/if}}
-            <dl class="res-facts">
-                <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>
-                <div class="res-fact"><dt>{{'node' | i}}</dt><dd>{{node}}</dd></div>
-                <div class="res-fact"><dt>{{'clone mode' | i}}</dt><dd>{{clone !== '' ? clone : '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'image' | i}}</dt><dd>{{image !== '' ? image : '—'}}</dd></div>
-                {{if managed}}<div class="res-fact"><dt>{{'expires' | i}}</dt><dd>{{expiresAt || '—'}}</dd></div>{{/if}}
-                <div class="res-fact"><dt>{{'created at' | i}}</dt><dd>{{createdAt !== '' ? createdAt : '—'}}</dd></div>
-            </dl>
-        </div>
-        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'project' | i}}</h3>
-        <div class="res-overview">
-            <dl class="res-facts">
-                <div class="res-fact">
-                    <dt>{{'project url' | i}}</dt>
-                    <dd>
-                        {{if projectHref}}
-                        <a href="{{projectHref}}" target="_blank" rel="noopener noreferrer">{{projectURL}}</a>
-                        {{else}}{{projectURL !== '' ? projectURL : '—'}}{{/if}}
-                    </dd>
-                </div>
-                <div class="res-fact"><dt>{{'git ref' | i}}</dt><dd>{{projectRef !== '' ? projectRef : '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'guest path' | i}}</dt><dd>{{projectPath !== '' ? projectPath : '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'deploy key' | i}}</dt><dd>{{secretRef !== '' ? secretRef : '—'}}</dd></div>
-                {{if postCreate}}
-                <div class="res-fact res-fact-wide">
-                    <dt>{{'post create command' | i}}</dt>
-                    <dd><pre class="res-code small mb-0">{{postCreate}}</pre></dd>
-                </div>
-                {{/if}}
-            </dl>
-            {{if autoURL}}
-            <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'automation repository' | i}}</h3>
-            <dl class="res-facts">
-                <div class="res-fact"><dt>{{'automation repo url' | i}}</dt><dd>{{autoURL}}</dd></div>
-                <div class="res-fact"><dt>{{'automation git ref' | i}}</dt><dd>{{autoRef !== '' ? autoRef : '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'automation guest path' | i}}</dt><dd>{{autoPath !== '' ? autoPath : '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'automation scripts dir' | i}}</dt><dd>{{autoDir !== '' ? autoDir : '—'}}</dd></div>
-                <div class="res-fact"><dt>{{'automation deploy key' | i}}</dt><dd>{{autoSecretRef !== '' ? autoSecretRef : '—'}}</dd></div>
-            </dl>
-            {{/if}}
-        </div>
         {{if definition}}
-        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'deployments' | i}}</h3>
-        <div class="card-body-tbl"><table class="table table-striped">
-            <thead><tr><th>{{'name' | i}}</th><th>{{'state' | i}}</th><th>{{'task' | i}}</th>
-                <th>{{'node' | i}}</th><th>{{'instance' | i}}</th><th></th></tr></thead>
-            <tbody>
-            {{if !deployments || deployments.length === 0}}
-            <tr><td colspan="6" class="text-center text-muted">{{'no deployments' | i}}</td></tr>
-            {{/if}}
-            {{each deployments deployment}}
-            <tr data-deployment="{{deployment.name}}">
-                <td>{{deployment.name}}<div class="small text-muted">Env v{{deployment.revision}}</div></td>
-                <td><span class="{{deployment.stateClass}}" data-state="{{deployment.state}}">{{deployment.stateLabel}}</span>
-                    {{if deployment.error}}<div class="small text-danger">{{deployment.error}}</div>{{/if}}</td>
-                <td><code>{{deployment.taskID || '—'}}</code></td><td>{{deployment.node}}</td>
-                <td>{{each deployment.instances inst idx}}{{if idx}}, {{/if}}{{inst.text}}{{/each}}</td>
-                <td class="text-nowrap">
-                    {{if deployment.state === 'failed'}}<button class="btn btn-outline-warning btn-sm" data-deployment-action="retry">{{'retry' | i}}</button>{{/if}}
-                    <button class="btn btn-outline-danger btn-sm" data-deployment-action="delete">{{'delete' | i}}</button>
-                </td>
-            </tr>
-            {{/each}}
-            </tbody>
-        </table></div>
+        ${ENVIRONMENT_PARAMETERS_TEMPLATE}
         {{else}}
-        ${ENVIRONMENT_MEMBERS_TEMPLATE}
+        ${DEPLOYMENT_STATUS_TEMPLATE}
+        ${DEPLOYMENT_MEMBERS_TEMPLATE}
+        {{/if}}
+        {{if projectURL || postCreate}}
+        <section class="card env-detail-card">
+            <h3 class="card-header"><i class="bi bi-code-slash" aria-hidden="true"></i>{{if deployment}}{{'deployed project' | i}}{{else}}{{'project' | i}}{{/if}}</h3>
+            <div class="card-body res-overview">
+                <dl class="res-facts">
+                    <div class="res-fact">
+                        <dt>{{'project url' | i}}</dt>
+                        <dd>
+                            {{if projectHref}}
+                            <a href="{{projectHref}}" target="_blank" rel="noopener noreferrer">{{projectURL}}</a>
+                            {{else}}{{if projectURL}}{{projectURL}}{{else}}{{'from git manifest' | i}}{{/if}}{{/if}}
+                        </dd>
+                    </div>
+                    <div class="res-fact"><dt>{{'git ref' | i}}</dt><dd>{{if projectRef}}{{projectRef}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
+                    <div class="res-fact"><dt>{{'guest path' | i}}</dt><dd>{{projectPath || '~/repo'}}</dd></div>
+                    <div class="res-fact"><dt>{{'deploy key' | i}}</dt><dd>{{if secretRef}}{{secretRef}}{{else}}{{'none' | i}}{{/if}}</dd></div>
+                    {{if postCreate}}
+                    <div class="res-fact res-fact-wide">
+                        <dt>{{'post create command' | i}}</dt>
+                        <dd><pre class="res-code small mb-0">{{postCreate}}</pre></dd>
+                    </div>
+                    {{/if}}
+                </dl>
+            </div>
+        </section>
+        {{/if}}
+        {{if autoURL}}
+        <section class="card env-detail-card">
+            <h3 class="card-header"><i class="bi bi-terminal" aria-hidden="true"></i>{{'automation repository' | i}}</h3>
+            <div class="card-body res-overview">
+                <dl class="res-facts">
+                    <div class="res-fact"><dt>{{'automation repo url' | i}}</dt><dd>{{autoURL}}</dd></div>
+                    <div class="res-fact"><dt>{{'automation git ref' | i}}</dt><dd>{{if autoRef}}{{autoRef}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
+                    <div class="res-fact"><dt>{{'automation guest path' | i}}</dt><dd>{{autoPath || '~/star-auto'}}</dd></div>
+                    <div class="res-fact"><dt>{{'automation scripts dir' | i}}</dt><dd>{{autoDir || '.star/auto'}}</dd></div>
+                    <div class="res-fact"><dt>{{'automation deploy key' | i}}</dt><dd>{{if autoSecretRef || secretRef}}{{autoSecretRef || secretRef}}{{else}}{{'none' | i}}{{/if}}</dd></div>
+                </dl>
+            </div>
+        </section>
+        {{/if}}
+        {{if definition}}
+        <section class="card env-detail-card">
+            <h3 class="card-header"><i class="bi bi-play-circle" aria-hidden="true"></i>{{'deployments' | i}}</h3>
+            <div class="card-body card-body-tbl"><table class="table table-striped">
+                <thead><tr><th>{{'name' | i}}</th><th>{{'state' | i}}</th><th>{{'task' | i}}</th>
+                    <th>{{'node' | i}}</th><th>{{'instance' | i}}</th><th></th></tr></thead>
+                <tbody>
+                {{if !deployments || deployments.length === 0}}
+                <tr><td colspan="6" class="text-center text-muted">{{'no deployments' | i}}</td></tr>
+                {{/if}}
+                {{each deployments deployment}}
+                <tr data-deployment="{{deployment.name}}">
+                    <td><a href="{{deployment.detailHref}}">{{deployment.name}}</a><div class="small text-muted">Env v{{deployment.revision}}</div></td>
+                    <td><span class="{{deployment.stateClass}}" data-state="{{deployment.state}}">{{deployment.stateLabel}}</span>
+                        {{if deployment.error}}<div class="small text-danger">{{deployment.error}}</div>{{/if}}</td>
+                    <td><code>{{deployment.taskID || '—'}}</code></td><td>{{deployment.node}}</td>
+                    <td>{{each deployment.instances inst idx}}{{if idx}}, {{/if}}{{inst.text}}{{/each}}</td>
+                    <td class="text-nowrap">
+                        {{if deployment.writable}}
+                        {{if deployment.state === 'failed'}}<button class="btn btn-outline-warning btn-sm" data-deployment-action="retry">{{'retry' | i}}</button>{{/if}}
+                        <button class="btn btn-outline-danger btn-sm" data-deployment-action="delete">{{'delete' | i}}</button>
+                        {{/if}}
+                    </td>
+                </tr>
+                {{/each}}
+                </tbody>
+            </table></div>
+        </section>
         {{/if}}`;
+    }
+
+    loadPlacement(modal, name) {
+        const host = modal.find("[data-deploy-form]").empty();
+        const pending = $("<span>", {class: "small text-muted"}).text(I18N.i("loading nodes")).appendTo(host);
+        modal.find("[data-deploy-submit]").prop({disabled: true, hidden: true});
+        modal.find("[data-deploy-next]").prop({disabled: true, hidden: false});
+        modal.find("[data-deploy-prev], [data-deploy-reset]").prop("disabled", true);
+        this.deployForm = null;
+        this.api.environmentPlacement(this.name, choices => {
+            if (!this.alive || !pending[0].isConnected) return;
+            this.deployForm = new EnvironmentDeployWid({host, name, api: this.api, choices});
+            modal.find("[data-deploy-reset]").prop("disabled", false);
+            modal.find("#environment-deploy-name").trigger("focus").select();
+        }, err => {
+            if (!this.alive || !pending[0].isConnected) return;
+            pending.remove();
+            modal.find("[data-deploy-error]").removeClass("d-none").text(this.reason(err));
+        });
     }
 
     bindDeployModal() {
         const modal = this.formModal("#environment-deploy-modal");
         if (!modal.length) return;
         this.bindFormDismiss(modal);
-        modal.find("[data-deploy-submit]").off("click.polarstar").on("click.polarstar", () => {
-            const name = String(modal.find("#environment-deploy-name").val() || "").trim();
+        modal.off("input.deploy change.deploy").on("input.deploy change.deploy", ":input", () =>
+            modal.find("[data-deploy-error]").addClass("d-none"));
+        modal.find("[data-deploy-reset]").off("click.polarstar").on("click.polarstar", () => {
+            modal.find("[data-deploy-error]").addClass("d-none");
+            this.deployForm.render();
+        });
+        const navigation = modal.find("[data-deploy-prev], [data-deploy-next], [data-deploy-submit]");
+        navigation.off("click.polarstar").on("click.polarstar", event => {
+            const button = event.currentTarget;
+            if (!this.deployForm || button.disabled || button.hidden) return;
             const error = modal.find("[data-deploy-error]").addClass("d-none").text("");
-            if (!name) {
-                error.removeClass("d-none").text(I18N.i("deployment name required"));
+            let body;
+            try {
+                if (button.hasAttribute("data-deploy-prev")) return this.deployForm.move(-1);
+                if (button.hasAttribute("data-deploy-next")) return this.deployForm.move(1);
+                body = this.deployForm.request();
+            } catch (err) {
+                error.removeClass("d-none").text(err.message);
                 return;
             }
-            const submit = modal.find("[data-deploy-submit]").prop("disabled", true);
-            this.api.createEnvironmentDeployment(this.name, {name}, (resp) => {
-                submit.prop("disabled", false);
+            const controls = modal.find(":input:enabled").prop("disabled", true);
+            this.api.createEnvironmentDeployment(this.name, body, (resp) => {
+                if (!this.alive) return;
+                controls.prop("disabled", false);
                 this.closeForm("#environment-deploy-modal");
                 Alert.success(this.api.tasks, I18N.i("deployment queued").replace("{task}", resp?.taskId || "—"));
+                document.dispatchEvent(new Event("polarstar:stats"));
                 this.refresh();
             }, (err) => {
-                submit.prop("disabled", false);
+                if (!this.alive) return;
+                controls.prop("disabled", false);
                 error.removeClass("d-none").text(this.reason(err));
             });
         });
     }
 
-    bindActions() {
-        $(this.id("#env-renew")).on("submit", (event) => {
+    openRenew(trigger) {
+        if (!this.view?.deployment || !this.view.writable || this.formModal("#env-renew-modal").length) return;
+        const modal = $(this.compile(`
+            <div id="env-renew-modal" class="modal" tabindex="-1" role="dialog"
+                 aria-labelledby="env-renew-title" aria-modal="true">
+                <div class="modal-dialog modal-dialog-centered" role="document">
+                    <form id="env-renew" class="modal-content">
+                        <div class="modal-header">
+                            <h5 id="env-renew-title" class="modal-title text-break">{{'renew deployment' | i}} · {{name}}</h5>
+                            <button type="button" class="close" data-dismiss="modal" aria-label="{{'close' | i}}">
+                                <span aria-hidden="true">&times;</span>
+                            </button>
+                        </div>
+                        <div class="modal-body">
+                            {{if expiresAt}}<p class="text-muted">{{'expires' | i}} · {{expiresAt}}</p>{{/if}}
+                            <label for="env-renew-days">{{'environment ttl days' | i}}</label>
+                            <input id="env-renew-days" type="number" class="form-control" min="1" max="365"
+                                   step="1" value="365" required aria-describedby="env-renew-hint">
+                            <small id="env-renew-hint" class="form-text text-muted">{{'renew from today' | i}}</small>
+                            <div id="env-renew-error" class="alert alert-danger mt-3 mb-0 d-none" role="alert"></div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-outline-dark btn-sm" data-dismiss="modal">{{'cancel' | i}}</button>
+                            <button type="submit" class="btn btn-outline-info btn-sm">{{'renew environment' | i}}</button>
+                        </div>
+                    </form>
+                </div>
+            </div>`, this.view)).appendTo(this.id());
+        const days = modal.find("#env-renew-days");
+        const error = modal.find("#env-renew-error");
+        const controls = modal.find(":input");
+        modal.one("shown.bs.modal", () => days.trigger("focus").select());
+        modal.on("hide.bs.modal", event => {
+            if (this.alive && days.prop("disabled")) event.preventDefault();
+        });
+        modal.one("hidden.bs.modal", () => {
+            modal.remove();
+            if (this.alive && trigger.isConnected) trigger.focus({preventScroll: true});
+        });
+        days.on("input", () => error.addClass("d-none").text(""));
+        modal.find("form").on("submit", event => {
             event.preventDefault();
-            const form = $(event.currentTarget);
-            const submit = form.find("button");
-            if (submit.prop("disabled")) return;
-            submit.prop("disabled", true);
-            this.api.renewEnvironment(this.name, form.find("input").val() + "d", () => {
-                if (this.alive) this.refresh();
-            }, (err) => {
-                if (!this.alive || !form[0].isConnected) return;
-                submit.prop("disabled", false);
-                $(this.id("#env-error")).removeClass("d-none").text(this.reason(err));
+            if (days.prop("disabled") || !days[0].reportValidity()) return;
+            controls.prop("disabled", true);
+            error.addClass("d-none").text("");
+            this.api.renewEnvironmentDeployment(this.environment, this.name, days[0].valueAsNumber + "d", () => {
+                if (!this.alive) return;
+                controls.prop("disabled", false);
+                hideModal(modal);
+                Alert.success(this.api.tasks, I18N.i("deployment renewed"));
+                this.refresh();
+            }, err => {
+                if (!this.alive) return;
+                controls.prop("disabled", false);
+                error.removeClass("d-none").text(this.reason(err));
+                days.trigger("focus").select();
             });
         });
+        this.openModal(modal);
+    }
+
+    bindActions() {
         $(this.id("#env-actions"))
             .off("click.polarstar", "[data-action]")
             .on("click.polarstar", "[data-action]", (e) => {
@@ -2847,13 +3046,14 @@ export class EnvironmentDetail extends EnvironmentPage {
                 const deployment = String(button.closest("[data-deployment]").attr("data-deployment") || "");
                 const action = String(button.attr("data-deployment-action") || "");
                 if (!deployment) return;
-                button.prop("disabled", true);
                 if (action === "retry") {
+                    button.prop("disabled", true);
                     this.api.retryEnvironmentDeployment(this.name, deployment, () => this.refresh(),
                         (err) => { button.prop("disabled", false); $(this.id("#env-error")).removeClass("d-none").text(this.reason(err)); });
                 } else if (action === "delete") {
-                    this.api.deleteEnvironmentDeployment(this.name, deployment, () => this.refresh(),
-                        (err) => { button.prop("disabled", false); $(this.id("#env-error")).removeClass("d-none").text(this.reason(err)); });
+                    this.confirmDelete(deployment, () => this.refresh(), (message) => {
+                        $(this.id("#env-error")).removeClass("d-none").text(message);
+                    }, this.name);
                 }
             });
     }
@@ -2861,17 +3061,17 @@ export class EnvironmentDetail extends EnvironmentPage {
     onAction(button) {
         const action = String(button.attr("data-action") || "");
         if (action === "renew") {
-            const form = $(this.id("#env-renew")).toggleClass("d-none");
-            button.attr("aria-expanded", String(!form.hasClass("d-none")));
-            if (!form.hasClass("d-none")) form.find("input").trigger("focus");
+            this.openRenew(button[0]);
             return;
         }
         if (action === "deploy") {
             const modal = this.formModal("#environment-deploy-modal");
             modal.find("[data-deploy-error]").addClass("d-none").text("");
-            modal.find("#environment-deploy-name").val(`${this.name}-1`);
+            const existing = new Set(this.view.deployments.map(run => run.name));
+            let index = 1;
+            while (existing.has(`${this.name}-${index}`)) index++;
+            this.loadPlacement(modal, `${this.name}-${index}`);
             this.openModal(modal);
-            modal.find("#environment-deploy-name").trigger("focus").select();
             return;
         }
         if (action === "clone") {
@@ -2893,7 +3093,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         }
         const name = this.view ? (this.view.name || this.name) : this.name;
         this.confirmDelete(name, () => {
-            window.location.hash = "#/environments";
+            window.location.hash = this.environment ? "#/deployments" : "#/environments";
         }, (message) => {
             $(this.id("#env-error")).removeClass("d-none").text(message);
         });

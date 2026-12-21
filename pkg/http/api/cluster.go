@@ -267,8 +267,22 @@ func probeAll() {
 	wg.Wait()
 }
 
+// Only standalone managers can configure a Switch.
+func OpenLANConfigurable() bool { return !localNodeEnabled }
+
+func OpenLANEnabled() bool {
+	if !OpenLANConfigurable() {
+		return false
+	}
+	if os.Getenv("POLARSTAR_OPENLAN_DIR") != "" {
+		return true
+	}
+	settings, err := service.SERVICE.Cluster.OpenLANConnection()
+	return err == nil && settings.Manual
+}
+
 func (Cluster) Router(router *mux.Router) {
-	if !localNodeEnabled && os.Getenv("POLARSTAR_OPENLAN_DIR") != "" {
+	if OpenLANConfigurable() {
 		router.HandleFunc("/api/v1/cluster/openlan", Cluster{}.OpenLAN).Methods("GET", "PUT")
 		router.HandleFunc("/api/v1/cluster/openlan/plan", Cluster{}.OpenLAN).Methods("POST")
 		router.HandleFunc("/api/v1/cluster/openlan/profile", Cluster{}.OpenLANProfile).Methods("POST")
@@ -321,12 +335,15 @@ func (Cluster) Router(router *mux.Router) {
 	// Env definitions are reusable configuration; Deployments below them own
 	// guest/network runtime state. The legacy /environments surface remains the
 	// compatibility API for already-integrated automation clients.
+	router.HandleFunc("/api/v1/cluster/deployments", Cluster{}.Deployments).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/envs", Cluster{}.EnvironmentDefinitions).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/envs", Cluster{}.CreateEnvironmentDefinition).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/envs/import", Cluster{}.ImportEnvironmentDefinition).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/envs/{name}", Cluster{}.EnvironmentDefinition).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/envs/{name}", Cluster{}.UpdateEnvironmentDefinition).Methods("PUT")
 	router.HandleFunc("/api/v1/cluster/envs/{name}", Cluster{}.DeleteEnvironmentDefinition).Methods("DELETE")
 	router.HandleFunc("/api/v1/cluster/envs/{name}/clone", Cluster{}.CloneEnvironmentDefinition).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/placement", Cluster{}.EnvironmentPlacement).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments", Cluster{}.EnvironmentDeployments).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments", Cluster{}.CreateEnvironmentDeployment).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments/{deployment}", Cluster{}.EnvironmentDeployment).Methods("GET")

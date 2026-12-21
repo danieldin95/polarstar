@@ -680,9 +680,9 @@ instance's bootstrap output.
 The manager rejects node-specific tokens.
 
 Pages are hash routes: `#/dashboard` (the default), `#/cluster`, `#/guests`,
-`#/networks`, `#/datastores`, `#/environments`, `#/catalog`, `#/audit` and the
+`#/networks`, `#/datastores`, `#/environments`, `#/deployments`, `#/catalog`, `#/audit` and the
 administrator-only `#/openlan` and `#/users`. Detail views carry the owning node and the resource: `#/guests/<node>/<uuid>`, `#/networks/<node>/<name>`,
-`#/datastores/<node>/<name>` and `#/environments/<name>`. Old `#/automation`
+`#/datastores/<node>/<name>`, `#/environments/<name>` and `#/deployments/<env>/<name>`. Old `#/automation`
 links redirect to `#/catalog`; the short-lived
 `#/automation?tab=environments` URL redirects to the standalone Environments
 page.
@@ -714,6 +714,10 @@ the bottom left to view the manager version or log out. Choose **About PolarStar
 to see the commit, license, documentation and source links in a dialog.
 Press Esc or click outside the dialog to return to your current view.
 
+PolarStar defaults to the dark theme. Use the sun or moon button beside the
+account area to switch themes without leaving the page. The browser remembers
+the selection for the console and the PolarStar login page.
+
 The aggregated list pages (Guests, Networks, Datastores, Environments) show an
 **updated** timestamp and warn when data is partial: a yellow banner lists each
 unreachable node with its error code, and data served from the stale window adds
@@ -729,7 +733,10 @@ read-only sessions. Eight KPI cards show ready nodes over the registered total,
 running guests over the aggregate, allocated
 vCPU and memory (with the running share), datastore allocation over capacity,
 active networks over the total, and the guest-template / registered-image
-counts; each card links to its management page. Below them, **Node health**
+counts. Each card links to its management page.
+**Project Deployments** shows the visible total and counts by state. Click the row to open
+the deployment list. If the request fails, the dashboard shows that statistics are unavailable.
+Below it, **Node health**
 lists each node's probe state, guest count, CPU usage, memory usage, combined
 datastore usage, version and last-seen time. A dash marks a missing measurement.
 A green dot marks each ready node. When the node list is current, complete and
@@ -752,20 +759,15 @@ metadata, state/version, URL, node ID and every `key=value` label; whitespace-
 separated terms are ANDed (for example `site=lab gpu=a100`), and unmatched input
 shows a no-matching-entries row. Clicking a node name (or **Details** in the
 actions menu) opens the dedicated `#/cluster/<name>` node detail page for every
-signed-in viewer, including guest password sessions. The page mirrors the
-environment detail page: a header with the state badge and **Refresh**, an
-overview with four metric cards (state, instances, CPU and memory), then
-multi-column `.res-fact` cards grouped under **Registration** (node ID, URL,
-owner, visibility, auth type, username, insecure, role, tenant), **Runtime**
-(version, commit, last seen), **Labels & capabilities**, and **Storage**
-(datastore storage/capacity). CPU and memory utilisation are shown to two
-decimal places. The page grows with its content and
-is not capped by the list tables' 340px card height. Catalog resource/task
-details keep the centered `detail-kv-only` dialog for their label/value facts
-(their instance tables, action bars and lists keep their normal full-width
-layout); that catalog dialog keeps the fixed `modal-lg` 800px cap (shrinking to
-94vw on narrow viewports) and `min(720px, 100%)` label/value width. The
-service-token metadata is not part of the node detail page.
+signed-in viewer, including guest password sessions. The header shows the
+node state and a **Refresh** button. Five cards group the node details.
+**Overview** shows state, instance counts, CPU and memory, with utilisation
+shown to two decimal places. **Registration** lists the node ID, URL, owner,
+visibility, authentication type, username, insecure setting, role and tenant.
+**Runtime** shows the version, commit and last contact time. **Labels &
+capabilities** lists the node's labels and supported features. **Storage**
+shows available and total capacity in GiB for each datastore.
+Service-token metadata stays private.
 
 | Column | Content |
 | --- | --- |
@@ -893,21 +895,28 @@ registered on that node's image library; an active guest is rejected with
 
 ### OpenLAN page
 
-On a standalone PolarStar manager, administrators see **Access Network** above
-**Virtual networks** on the **Networks** page. The upper panel shows VPN status,
-the address pool, published routes, the current account and lease expiry.
-Select the network name **polar** to open **OpenLAN** (`#/openlan`). The sidebar keeps **Networks**
-selected. Use **← Networks** to return to the list. Check the VPN listener, address pool, SNAT
-mode and published routes. Select nodes and choose **Preview** to review
-route additions and withdrawals before applying. Clients may need to
+On a standalone manager, administrators can open **Connection settings** in the
+upper right of **Networks → Access Network** before OpenLAN is configured.
+For an isolated Switch, enter its HTTPS URL (hostname or IP address) and token.
+The CA certificate is optional. Leave it blank to use the saved or mounted CA.
+If neither is available, PolarStar uses the system trust store.
+**Insecure** skips server certificate verification for this connection.
+It is off by default and intended for testing.
+**Test connection** leaves settings unchanged. **Test and save** activates the connection.
+Host mode requires a mounted policy. Once connected, **Access Network** shows
+VPN status, the address pool, current bridge address, published routes, current account and lease expiry.
+Select **OpenLAN Web Console** to open the standalone console in a new tab.
+Select **polar** to open the built-in **OpenLAN** page (`#/openlan`). The sidebar keeps **Networks**
+selected. Use **← Networks** to return to the list. Check the VPN listener, current bridge address, address pool, SNAT
+mode and published routes. Select all nodes whose routes should be published and click **Apply**. Clients may need to
 reconnect. Disabling OpenVPN withdraws all routes on the dedicated network.
 New networks use `snat=openvpn` by default. Host mode locks the pool, next hops
 and SNAT selector. Manage firewall rules and SSH grants in OpenLAN. See the
 [deployment guide (Chinese)](openlan.md).
 
 The management page shows the OpenLAN network `polar`. Open
-**Connection settings** to test and save the local HTTPS URL, token and CA.
-Leave the token blank to keep it. A new URL or CA requires a new token.
+**Connection settings** to test and save the HTTPS URL, token and optional CA.
+Leave the token blank to keep it. Re-enter the token if you change the URL or CA or enable **Insecure**.
 If the test confirms that `polar` is missing, create it there and then select
 **Create OpenVPN**. New networks default to a single bridge address,
 `169.254.169.254/32`. Existing networks keep their configured address.
@@ -979,6 +988,10 @@ device, MAC, IP, model, type, source) and **Leases** (IP, MAC, hostname,
 prefix, type). Statistics are best effort: a node that cannot report them
 leaves the counters at `--`.
 
+On network and datastore detail pages, **Refresh** and a browser reload keep
+the active tab. The URL records the selection in `?tab=ports`, `?tab=leases` or
+`?tab=volumes`. Opening a resource without a tab starts at **Overview**.
+
 ### Datastores page
 
 The Datastores page lists storage pools across nodes: **Node**, **Name** (links
@@ -996,25 +1009,55 @@ several volumes and delete them with one confirmation; each removal is routed
 to the owning node and a batch reports its `succeeded/failed` summary. Creating
 a datastore is not available from PolarStar; use the node Dashboard.
 
-### Environments page
+### Environments
 
-The Environments page aggregates project environments — a guest template plus a
-git project — across nodes: **Node**, **Name**, **State** (with the cluster
-task ID underneath while the environment is being created), **Owner**,
-**Template**, **Project** (URL and ref; only http(s) URLs become links),
-**Instance** (every instance links to its guest, separated by commas)
-and **Created at**. A managed environment name opens its dedicated
-`#/environments/<name>` detail page (the same pattern as guests and
-datastores); node-local environments keep a read-only detail dialog because the
-manager has no owned record for them.
+Select **Environments** in the sidebar and switch between **Environment Parameters**
+and **Project Deployments** using the tabs above the list. **Environment Parameters**
+lists reusable configurations and their instances without assigning nodes.
+Both tabs keep the **Environment** heading. Open a configuration to inspect
+instance labels, template or image, CPU and memory, minimum disk size when
+specified by a template, clone mode, data disks and networks. Different versions
+of a template on different nodes may supply different resource defaults.
+Saving or cloning an Env creates no instances. Open a configuration and choose
+**Deploy** to start a named deployment. By default, the manager chooses nodes.
+You can also select a node per instance or reset all choices to automatic.
+Opening **Deploy** copies the current parameters, including Git defaults, into
+an editable form. Review the lifetime, instance templates, clone modes, labels,
+data disks, network prefixes, repositories, login keys and startup commands.
+Use **Next** and **Previous** or select a step. An orange asterisk marks a
+required field or step, and a circle marks an optional one. **Deploy** appears
+on the last step. Choose **Reset** to restore the opening values. Submitting uses this copy
+without fetching the manifest again. Changes apply only to this deployment.
 
-**Create environment** uses orange asterisks for required steps (**Environment**
+In **Environment Parameters**, choose **Import from Git**. Enter an HTTPS
+repository URL and an optional branch or tag, then select **Scan Repository**.
+PolarStar lists regular files named `env.<project>.json` in the repository root,
+such as `env.ceph.json`. It skips subdirectories and symbolic links. Check one or more
+files or use the header checkbox to select all valid files. Review the names
+and JSON parameters, then choose **Import Selected**. You can correct and retry
+failed rows without importing successful rows again. If the manifest omits
+`name`, the project part of the filename supplies the default. Saving creates a
+copy without starting a deployment or tracking future repository changes.
+HTTPS imports default to an HTTPS project URL. If you use an SSH Git URL, select
+a deploy key. An SSH automation repository may reuse the project key. Add SSH
+login public keys separately under **Guest configuration · SSH**.
+
+**Project Deployments** lists all runs you can access. Search by deployment,
+environment, node or instance. Open a deployment to see the source environment
+and revision, task progress, instance placement and expiration. The instance
+table shows each guest's node, IP addresses, state and bootstrap log. The
+network and project cards show the settings used for that deployment.
+Select the source environment name to open its current parameters. Deleting a deployment
+keeps the Env available for another run. Deleting an Env leaves existing
+deployments and their instances intact. Their original environment name stays
+visible. Creating another Env with that name does not link it to earlier runs.
+
+**Create Environment** uses orange asterisks for required steps (**Environment**
 and **Git repository**) and gray circles for optional steps (**Automation
 repository** and **Guest configuration**). Hover over an icon for its label. Enter an
-environment name, select a template and supply the project URL. **Auto-select
-node** lets the manager choose a ready node with the template. **Linked** and
+environment name, select a template and supply the project URL. Node placement happens at deployment time. **Linked** and
 **Full** control how the disk is cloned. You can also specify a Git ref, guest
-path, deploy key, post-create commands and SSH public keys. The manager queues a cluster task and
+path, deploy key, post-create commands and SSH public keys. On deployment the manager queues a cluster task and
 returns its ID, so creation continues in the background; the list shows the
 task ID under the state, and the detail page/dialog shows the task's state,
 stage, progress and error.
@@ -1040,8 +1083,7 @@ previews the hostnames. Clones keep a custom first name and use the new
 environment name for a default first name. A single VM with a default name
 keeps the original flat request.
 
-**Add instance** adds another VM. Each instance can use its own node,
-template or image, and clone mode.
+**Add instance** adds another VM. Each instance can use its own template or image and clone mode.
 Instance names must be unique within the environment. All instances share the
 project, deploy key, automation repository, post-create commands and SSH keys.
 The manager creates instances sequentially in one `ct-` task, cleans up earlier
@@ -1055,9 +1097,14 @@ and each instance must join at least one configured network. Cloning preserves
 the selections, names, prefixes and MTUs and allocates new VNIs. Nodes hosting
 multiple private NICs must advertise `environment-multi-network`.
 
+In deployment details, select **SSH access** next to **Bootstrap logs** in the instance
+row to copy the command, launch a local client or open WebSSH when available.
+The connection uses the guest's current node and requires guest access.
+
 **TTL (days)** defaults to 365. Choose 1–365 days when creating the environment.
 The list and detail page warn you during the last seven days. Select **Renew**
-on the detail page and enter the number of days from today. The new expiry
+on the deployment detail page. In the dialog, check the current expiry, enter
+the number of days from today and select **Renew** to confirm. The new expiry
 must be later than the current expiry and at most 365 days from renewal.
 The manager reclaims expired environments, their guests and private networks.
 Existing environments keep their original expiry, including no expiry.
@@ -1082,9 +1129,9 @@ reclaims the node segments.
 This example uses two VMs. For multiple workers, OVN or PostgreSQL, see the
 [project environment guide (Chinese)](project-enviroment.md).
 
-1. In **Environments → Create environment**, enter `k8s-dev`, set **First
-   instance name** to `master` and select `node-a`. Use **Add instance** to add
-   `worker` on `node-b`. Choose an available Ubuntu 24.04 template on each host.
+1. In **Environments → Create Environment**, enter `k8s-dev`, set **First
+   instance name** to `master` and use **Add instance** to add `worker`.
+   Choose an Ubuntu 24.04 template available on both hosts.
    Set `master=true` on the first instance and `worker=true` on the second.
 2. Use **Add network** to create a private VXLAN with subnet `10.77.0.0/24`, MTU
    `1450` and automatic VNI allocation. The hosts must be able to reach each
@@ -1092,7 +1139,8 @@ This example uses two VMs. For multiple workers, OVN or PostgreSQL, see the
    and the worker gets `10.77.0.3`.
 3. Set the project to [polar-env](https://github.com/danieldin95/polar-env). Check repository and deploy
    key access on both hosts. In **Guest configuration → Post-create commands**,
-   enter `k8s/auto` and add your SSH public key for login.
+   enter `k8s/auto` and add your SSH public key for login. Save the parameters.
+   Select **Deploy**, place `master` on `node-a` and `worker` on `node-b`, then submit.
    When the field contains just a project file path, LightStar makes the file
    executable and runs it directly. For scripts, the guest OS invokes the
    interpreter declared on the first line, for example `#!/bin/bash` or
@@ -1180,6 +1228,12 @@ with five tabs: **Guest Templates**, **Image Library**, **Deploy Keys**,
 (`#/catalog?tab=templates|images|secrets|auth|tasks`). Every aggregated row
 starts with the **Node** that owns it, so the tables need no node filter; a
 search box filters the current resource tab and a refresh button reloads it.
+
+Templates, images, deploy keys and tasks show 10 rows per page by default.
+Choose 5, 10, 20 or 50 rows. Search covers all pages of the active tab.
+Changing pages, switching tabs or filtering clears the current selection.
+Open a name or task ID to see an overview and resource-specific cards in
+a dialog. Task cards show progress, errors and the items processed.
 
 | Tab | Columns |
 | --- | --- |
@@ -1279,6 +1333,18 @@ uses `virbr0` on the source and `virbr1` on the target, the copy keeps
 network name from the source bridge. Missing or ambiguous mappings fail the
 template copy. A standalone bridge requires a matching standalone bridge on
 the target. Existing templates with the same name are skipped.
+
+When adding or cloning a template, set an optional **Console password** for
+recovery. New guests using the template's default account share this password.
+Use a trusted template, keep the password private and store it separately.
+The node stores a bcrypt hash. The details page only shows whether a password
+is configured. SSH password login stays disabled. Existing guests are unchanged.
+
+This requires a Linux image supporting bcrypt and cloud-init `hashed_passwd`.
+A different login user, a custom seed ISO or a replacement `users` section
+overrides the template setting. To move a password-enabled template to another
+node, use **Clone template** and enter a new password. **Distribute** skips
+copying the credential and reports an error for that template.
 
 **Clone template** opens an editable copy from the template row menu or its
 details. The suggested name is `<name>-copy`. Edit the version, image, OS,
@@ -1410,7 +1476,7 @@ aggregated lists are filtered before pagination, and a direct read of a guest it
 does not own returns `instance_not_found`. It can open the **Access Tokens**
 page, manage its own **Codex Auth** tab, create/manage/delete its own
 environments, and create/manage/delete its own catalog resources (templates,
-images, deploy keys); its environment page shows **Create environment** and
+images, deploy keys); its environment page shows **Create Environment** and
 the catalog page shows Add buttons and actions only on rows it owns. It can
 also operate and delete its own guests (start/shutdown/reset/force off/delete),
 change their owner/visibility (owner stays itself), export an image from its

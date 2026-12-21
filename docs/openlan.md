@@ -8,13 +8,28 @@ LightStar 节点与实例无需安装 OpenLAN，也无需配置 VPN 地址池的
 
 ## 部署前检查
 
-根据 Switch 的网络模式选择一个 PolarStar 连接配置。管理 API 仅供本机访问。
+根据 Switch 的网络模式选择一个 PolarStar 连接配置。示例默认通过本机地址访问管理 API，也支持管理节点可达的远程 HTTPS 地址。
 如 Switch 使用其他端口，设置 `OPENLAN_API_PORT`。
 
 | Switch 网络模式 | PolarStar 连接配置 | 管理 API 默认地址 |
 | --- | --- | --- |
 | 宿主网络（254） | [docker-compose.openlan-host.yml](../docker/docker-compose.openlan-host.yml) | `https://127.0.0.1:10000` |
 | Docker 网桥 | [docker-compose.polarstar-openlan.yml](../docker/docker-compose.polarstar-openlan.yml) | `https://localhost:11000` |
+
+两个配置都会设置 `POLARSTAR_OPENLAN_DIR`，让独立 PolarStar 读取挂载的连接凭据。
+未挂载凭据时，也可通过「网络 → 接入网络 → 连接设置」手动接入独立网桥模式的 Switch。
+填写 HTTPS 地址（域名或 IP，可带端口）和 Token，测试并保存后生效。CA 证书可选。
+留空时优先使用已保存的 CA，其次使用挂载的 `ca.crt`，两者都没有时使用系统信任库。
+`Insecure` 默认关闭。勾选后仍使用 HTTPS，但跳过服务端证书校验，仅建议在测试环境中使用。
+未指定互联参数时采用
+Docker 示例的网关 `172.31.255.1` 和网段 `172.31.255.0/29`。自定义部署请设置
+`POLARSTAR_OPENLAN_GATEWAY` 和 `POLARSTAR_OPENLAN_TRANSIT`。宿主模式仍需挂载 `host.json`。
+「接入网络」中的「OpenLAN Web 控制台」默认指向远程 Switch 的 HTTPS 地址。
+若 API 使用回环地址，链接使用浏览器访问 PolarStar 的主机名和当前 Switch 的 HTTPS 端口。
+若使用独立域名或反向代理，可在启动 PolarStar 前设置
+`POLARSTAR_OPENLAN_CONSOLE_URL=https://openlan.example.org/`。地址只接受 HTTPS，请勿附带凭据、查询参数或片段。
+Docker 网桥示例只向宿主机回环地址发布管理端口，远程浏览器需使用可达的控制台入口。
+控制台链接不会更改端口绑定，也不会传递 PolarStar 的登录凭据。
 
 **新建 `polar` 默认使用 `169.254.169.254/32`，并开启 `snat=openvpn`**。
 已有网络保留原网桥地址。PolarStar 只管理专用网络 `polar`，不要复用业务网络。
@@ -133,7 +148,7 @@ OpenVPN 默认只发布到 `127.0.0.1:1194/tcp`。对外开放前先配置访问
 ### 可选的 PolarStar 接入
 
 在同一台管理机上，给 PolarStar 加载 Docker 网桥模式的连接配置。保持原 Compose
-项目名和其他覆盖文件。使用「连接设置」提供 Switch 的 CA 和专用 Token，
+项目名和其他覆盖文件。使用「连接设置」提供 Switch 的专用 Token 和可选的 CA，
 也可参考上文的凭据挂载方式，使用实际的 Switch 容器名。此模式无需 `host.json`。
 
 ```bash
@@ -147,14 +162,14 @@ docker compose -f docker/docker-compose.polarstar.yml \
 
 ## 开通访问
 
-1. 以管理员身份打开「网络 → 接入网络 → polar → 连接设置」。使用挂载的凭据，或填写本机
-   HTTPS URL、仅限 `polar` 的 `network-admin` Token 和 CA。测试确认 `polar` 缺失时再新建。
+1. 以管理员身份打开「网络 → 接入网络」，点击右上角的「连接设置」。使用挂载的凭据，或填写
+   HTTPS URL、仅限 `polar` 的 `network-admin` Token 和可选的 CA。测试确认 `polar` 缺失时再新建。
    若创建需要更高权限，可提供一次性 Token。测试成功后保存连接。
 2. 在 OpenLAN 的 `polar` 网络中配置并保存默认拒绝策略。**防火墙规则由 OpenLAN 管理**。
    PolarStar 不安装宿主防火墙服务，也不按用户维护放行列表。
 3. 在管理页新建或编辑 OpenVPN。TCP 可填 `:1194` 监听全部 IPv4 接口，
    或使用具体的 `IPv4:端口`。端口范围为 1024–65535。宿主模式下载配置时使用策略中的主机 IP。
-   选择要发布的全部节点，确认 SNAT 显示 `scope · openvpn`，预览后应用。
+   选择要发布的全部节点，确认 SNAT 显示 `scope · openvpn`，点击「应用」。
    漏选已发布的节点会撤回其路由。监听或路由变更可能需要客户端重连。
 4. 点击「下载配置 → 同步认证并下载」。首次下载也可从「接入网络」面板发起。
    系统按当前登录名签发账户，
@@ -178,7 +193,7 @@ docker compose -f docker/docker-compose.polarstar.yml \
 PolarStar 管理，系统会拒绝覆盖。
 
 自定义连接使用 `cluster.key` 加密，保存到 `cluster/openlan.enc`，优先于只读挂载。
-Token 留空沿用原值，修改 URL 或 CA 需重新输入 Token。轮换时更新对应来源，
+Token 留空沿用原值，修改 URL、CA 或开启 `Insecure` 需重新输入 Token。轮换时更新对应来源，
 验证成功再吊销旧 Token。两个容器应使用相同时区。
 
 ## 跨节点路径
@@ -211,8 +226,8 @@ OpenVPN 客户端 192.168.232.2
 
 ### 常用检查
 
-- 管理连接失败时检查本机 HTTPS 地址、CA、Token 权限和有效期。节点服务 Token
-  至少需要 `node:networks:r`。预览后配置变化会返回 `409`，刷新并重新预览。
+- 管理连接失败时检查 HTTPS 地址、证书信任配置、Token 权限和有效期。节点服务 Token
+  至少需要 `node:networks:r`。应用失败时按提示检查节点私网和监听地址。
 - 在 Switch 容器内运行 `openlan acl --name polar rule list` 查看授权，
   用 `ip route` 检查下一跳。新建网络不会自动替用户授权 SSH。
 - 停用后确认监听和专用路由已撤销，再吊销专用 Token，从 PolarStar 的部署命令中移除

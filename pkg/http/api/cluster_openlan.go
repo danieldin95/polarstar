@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 // Serialize reads and applies because a switch update spans several API calls.
 var openLANLock sync.Mutex
+var errOpenLANNotConfigured = errors.New("OpenLAN connection not configured")
 
 type openLANRequest struct {
 	Nodes         []string `json:"nodes"`
@@ -41,7 +43,7 @@ func (Cluster) OpenLAN(w http.ResponseWriter, r *http.Request) {
 	defer openLANLock.Unlock()
 	client, err := newOpenLANClient()
 	if err != nil {
-		ErrorJson(w, 503, "openlan_unavailable", err.Error())
+		openLANClientError(w, err)
 		return
 	}
 	defer client.Close()
@@ -103,9 +105,22 @@ func (Cluster) OpenLAN(w http.ResponseWriter, r *http.Request) {
 	}
 	ResponseJson(w, struct {
 		openlan.State
-		HostPolicy *openlan.HostPolicy `json:"hostPolicy,omitempty"`
-		Network    string              `json:"network"`
-	}{state, client.HostPolicy(), "polar"})
+		HostPolicy  *openlan.HostPolicy `json:"hostPolicy,omitempty"`
+		Network     string              `json:"network"`
+		ConsoleURL  string              `json:"consoleURL,omitempty"`
+		ConsolePort string              `json:"consolePort"`
+	}{state, client.HostPolicy(), "polar", openLANConsoleURL(client), client.HTTPSPort()})
+}
+
+// The browser may reach the Switch through a different HTTPS origin. Never
+// pass embedded credentials or a query string through to the dashboard.
+func openLANConsoleURL(client *openlan.Client) string {
+	u, err := url.Parse(strings.TrimSpace(os.Getenv("POLARSTAR_OPENLAN_CONSOLE_URL")))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return client.RemoteConsoleURL()
+	}
+	return u.String()
 }
 
 func newOpenLANClient() (*openlan.Client, error) {
@@ -113,7 +128,18 @@ func newOpenLANClient() (*openlan.Client, error) {
 	if err != nil {
 		return nil, errors.New("cannot read OpenLAN connection settings")
 	}
+	if os.Getenv("POLARSTAR_OPENLAN_DIR") == "" && !settings.Manual {
+		return nil, errOpenLANNotConfigured
+	}
 	return openLANClient(settings)
+}
+
+func openLANClientError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errOpenLANNotConfigured) {
+		ErrorJson(w, 404, "openlan_not_configured", err.Error())
+		return
+	}
+	ErrorJson(w, 503, "openlan_unavailable", err.Error())
 }
 
 func (Cluster) OpenLANLease(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +194,7 @@ func withOpenLANUser(w http.ResponseWriter, r *http.Request, action func(context
 	}
 	client, err := newOpenLANClient()
 	if err != nil {
-		ErrorJson(w, 503, "openlan_unavailable", err.Error())
+		openLANClientError(w, err)
 		return
 	}
 	defer client.Close()
@@ -199,8 +225,14 @@ func openLANClient(settings service.OpenLANConnection) (*openlan.Client, error) 
 	if settings.URL == "" {
 		settings.URL = os.Getenv("POLARSTAR_OPENLAN_URL")
 	}
-	return openlan.NewWithCredentials(settings.URL, os.Getenv("POLARSTAR_OPENLAN_DIR"),
-		os.Getenv("POLARSTAR_OPENLAN_GATEWAY"), os.Getenv("POLARSTAR_OPENLAN_TRANSIT"), settings.Token, settings.CA)
+	dir := os.Getenv("POLARSTAR_OPENLAN_DIR")
+	gateway, transit := os.Getenv("POLARSTAR_OPENLAN_GATEWAY"), os.Getenv("POLARSTAR_OPENLAN_TRANSIT")
+	if dir == "" && gateway == "" && transit == "" {
+		// Match the isolated Switch compose defaults. Host mode still requires
+		// a mounted policy and cannot be selected by the browser.
+		gateway, transit = "172.31.255.1", "172.31.255.0/29"
+	}
+	return openlan.NewWithTLS(settings.URL, dir, gateway, transit, settings.Token, settings.CA, settings.Insecure)
 }
 
 func planOpenLAN(ctx context.Context, client *openlan.Client, nodes []schema.ClusterNode, snat, subnet string) (openlan.State, error) {

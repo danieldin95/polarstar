@@ -823,6 +823,9 @@ func (r *catalogCopyRun) copyTemplateInterface(source schema.ClusterNode, nic *s
 }
 
 func (r *catalogCopyRun) copyTemplate(source schema.ClusterNode, template schema.Template) error {
+	if template.ConsolePasswordSet {
+		return errors.New("template has a console password. Clone it on the target node and enter a new password")
+	}
 	interfaces := append([]schema.Interface(nil), template.Interfaces...)
 	for i := range interfaces {
 		if err := r.copyTemplateInterface(source, &interfaces[i]); err != nil {

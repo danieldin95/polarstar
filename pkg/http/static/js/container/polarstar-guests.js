@@ -43,6 +43,50 @@ export function stateLabel(state) {
     return label === value ? value : label;
 }
 
+export function listPager(prefix = "") {
+    return `
+    <div id="${prefix}pager" class="polarstar-pager d-none">
+        <span id="${prefix}pager-info" class="text-muted small"></span>
+        <div class="d-flex align-items-center">
+            <label class="text-muted small mb-0 mr-1" for="${prefix}page-size">{{'rows per page' | i}}</label>
+            <select id="${prefix}page-size" class="form-control form-control-sm polarstar-page-size mr-3"
+                    aria-label="{{'rows per page' | i}}">
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+            </select>
+            <nav aria-label="{{'page' | i}}">
+                <ul class="pagination pagination-sm mb-0">
+                    <li id="${prefix}page-prev" class="page-item">
+                        <a class="page-link" href="javascript:void(0)"
+                           title="{{'previous' | i}}">&lsaquo;</a>
+                    </li>
+                    <li class="page-item disabled">
+                        <span id="${prefix}page-current" class="page-link">—</span>
+                    </li>
+                    <li id="${prefix}page-next" class="page-item">
+                        <a class="page-link" href="javascript:void(0)"
+                           title="{{'next' | i}}">&rsaquo;</a>
+                    </li>
+                </ul>
+            </nav>
+        </div>
+    </div>`;
+}
+
+export function updateListPager(pager, total, page, size) {
+    pager.toggleClass("d-none", !total);
+    if (!total) return;
+    const start = (page - 1) * size;
+    const pages = Math.ceil(total / size);
+    pager.find("[id$=pager-info]").text(`${start + 1}–${Math.min(start + size, total)} / ${total}`);
+    pager.find("[id$=page-current]").text(`${I18N.i("page")} ${page} / ${pages}`);
+    pager.find("[id$=page-prev]").toggleClass("disabled", page <= 1);
+    pager.find("[id$=page-next]").toggleClass("disabled", page >= pages);
+    pager.find("select").val(String(size));
+}
+
 // Shared skeleton of the three PolarStar management pages: a dense card with a
 // filterable table, the partial-data banner, the read-error state and the
 // confirmation dialog for destructive operations. It lives with the guests
@@ -52,7 +96,7 @@ export class PolarStarPage extends Container {
     //    parent: "#container",
     //    title: "guests",
     //    description: "cluster guests description",
-    //    icon: "bi-window",
+    //    icon: "guest-vm-icon",
     //    tone: "tone-sky",
     //    filter: "filter cluster guests",
     //    loading: "loading cluster guests",
@@ -145,6 +189,23 @@ export class PolarStarPage extends Container {
     destroy() {
         this.alive = false;
         this.seq = 0;
+    }
+
+    // The detail body is replaced on refresh. Keep the selected pill in the
+    // current history entry so a browser reload restores the same view too.
+    bindDetailTabs(body) {
+        const [path, query] = window.location.hash.split("?");
+        const params = new URLSearchParams(query);
+        const tabs = body.find("[data-detail-tab]");
+        const selected = tabs.filter((_, el) => el.dataset.detailTab === params.get("tab"));
+        if (selected.length) selected.tab("show");
+        tabs.on("show.bs.tab", event => {
+            const tab = event.target.dataset.detailTab;
+            if (tab === "overview") params.delete("tab");
+            else params.set("tab", tab);
+            const search = params.toString();
+            history.replaceState(history.state, "", path + (search ? "?" + search : ""));
+        });
     }
 
     // ---- guest owner -----------------------------------------------------
@@ -335,6 +396,10 @@ export class PolarStarPage extends Container {
     // The management pages may add a button to the toolbar and a modal of their
     // own; both are optional extension points of the shared card layout.
     toolbar() {
+        return "";
+    }
+
+    rightToolbar() {
         return "";
     }
 
@@ -540,21 +605,7 @@ export class PolarStarPage extends Container {
         } else {
             this.renderRows(pageItems);
         }
-        this.renderPager(total, start, end, pages);
-    }
-
-    renderPager(total, start, end, pages) {
-        const pager = $(this.id("#pager"));
-        if (total === 0) {
-            pager.addClass("d-none");
-            return;
-        }
-        pager.removeClass("d-none");
-        $(this.id("#pager-info")).text(`${start + 1}–${end} / ${total}`);
-        $(this.id("#page-current")).text(`${I18N.i("page")} ${this.page} / ${pages}`);
-        $(this.id("#page-prev")).toggleClass("disabled", this.page <= 1);
-        $(this.id("#page-next")).toggleClass("disabled", this.page >= pages);
-        $(this.id("#page-size")).val(String(this.pageSize));
+        updateListPager($(this.id("#pager")), total, this.page, this.pageSize);
     }
 
     hidePager() {
@@ -783,6 +834,7 @@ export class PolarStarPage extends Container {
                         <button id="refresh" type="button" class="btn btn-outline-dark btn-sm">
                             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'refresh' | i}}
                         </button>
+                        ${this.rightToolbar()}
                     </div>
                 </div>
                 ${this.writer ? `<div id="batch-bar" class="polarstar-batch d-none" role="region"
@@ -805,34 +857,7 @@ export class PolarStarPage extends Container {
                         </tbody>
                     </table>
                 </div>
-                <div id="pager" class="polarstar-pager d-none">
-                    <span id="pager-info" class="text-muted small"></span>
-                    <div class="d-flex align-items-center">
-                        <label class="text-muted small mb-0 mr-1" for="page-size">{{'rows per page' | i}}</label>
-                        <select id="page-size" class="form-control form-control-sm polarstar-page-size mr-3"
-                                aria-label="{{'rows per page' | i}}">
-                            <option value="5">5</option>
-                            <option value="10">10</option>
-                            <option value="20">20</option>
-                            <option value="50">50</option>
-                        </select>
-                        <nav aria-label="{{'page' | i}}">
-                            <ul class="pagination pagination-sm mb-0">
-                                <li id="page-prev" class="page-item">
-                                    <a class="page-link" href="javascript:void(0)"
-                                       title="{{'previous' | i}}">&lsaquo;</a>
-                                </li>
-                                <li class="page-item disabled">
-                                    <span id="page-current" class="page-link">—</span>
-                                </li>
-                                <li id="page-next" class="page-item">
-                                    <a class="page-link" href="javascript:void(0)"
-                                       title="{{'next' | i}}">&rsaquo;</a>
-                                </li>
-                            </ul>
-                        </nav>
-                    </div>
-                </div>
+                ${listPager()}
             </div>
         </div>
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
@@ -858,7 +883,7 @@ export class Guests extends PolarStarPage {
             parent: "#container",
             title: "guests",
             description: "cluster guests description",
-            icon: "bi-window",
+            icon: "guest-vm-icon",
             tone: "tone-sky",
             filter: "filter cluster guests",
             loading: "loading cluster guests",
@@ -1180,7 +1205,7 @@ export class Guests extends PolarStarPage {
         $(this.id("#table-body")).html(this.compile(`
             {{if (items.length === 0)}}
             <tr id="empty-row"><td colspan="${this.columnCount()}" class="text-center text-muted">
-                <i class="bi bi-window" aria-hidden="true"></i>
+                <i class="bi guest-vm-icon" aria-hidden="true"></i>
                 {{'no cluster guests' | i}}
             </td></tr>
             {{/if}}

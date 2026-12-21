@@ -15,6 +15,7 @@ type EnvironmentDeploymentSource struct {
 // definition never creates guests or reserves network resources. Deployments
 // take an immutable snapshot of one revision when they are started.
 type ClusterEnvironmentDefinition struct {
+	ID              string                       `json:"id,omitempty"`
 	Name            string                       `json:"name"`
 	Owner           string                       `json:"owner"`
 	Revision        int                          `json:"revision"`
@@ -43,9 +44,17 @@ type ClusterEnvironmentDefinitionRequest struct {
 // Source overrides the Env's default source. Overrides uses JSON Merge Patch
 // semantics; objects merge recursively and arrays replace the base value.
 type ClusterEnvironmentDeploymentCreate struct {
-	Name      string                       `json:"name"`
-	Source    *EnvironmentDeploymentSource `json:"source,omitempty"`
-	Overrides json.RawMessage              `json:"overrides,omitempty"`
+	Node string `json:"node,omitempty"`
+	// Parameters is a complete editable snapshot. When present it replaces
+	// both the stored parameters and repository source for this deployment.
+	Parameters  json.RawMessage              `json:"parameters,omitempty"`
+	EnvID       string                       `json:"envId,omitempty"`
+	EnvRevision int                          `json:"envRevision,omitempty"`
+	Name        string                       `json:"name"`
+	Source      *EnvironmentDeploymentSource `json:"source,omitempty"`
+	Overrides   json.RawMessage              `json:"overrides,omitempty"`
+	// MemberNodes assigns instances without replacing the members array.
+	MemberNodes map[string]string `json:"memberNodes,omitempty"`
 }
 
 // ClusterEnvironmentMember is one virtual machine of a cluster environment.
@@ -75,6 +84,7 @@ type ClusterEnvironmentMember struct {
 // environment. The node remains the source of truth for the guest; this record
 // is the cluster metadata (owner, state, task and member placement).
 type ClusterEnvironmentRecord struct {
+	EnvID         string                       `json:"envId,omitempty"`
 	Name          string                       `json:"name"`
 	Environment   string                       `json:"environment,omitempty"`
 	EnvRevision   int                          `json:"envRevision,omitempty"`

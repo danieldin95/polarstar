@@ -1,5 +1,7 @@
+import {clearTemplatePassword, readTemplatePassword, templatePasswordFields} from "../widget/automation/templatepassword.js";
 import {architectureOptions, architectureLabel} from "../lib/architecture.js";
 import {Container} from "./container.js";
+import {listPager, updateListPager} from "./polarstar-guests.js";
 import {ClusterApi} from "../api/clusterapi.js";
 import {I18N} from "../lib/i18n.js";
 import {Utils} from "../lib/utils.js";
@@ -83,6 +85,22 @@ const CATALOG_DETAIL = {
     tasks: "task details",
 };
 
+function detailCard(icon, title, fields, extra = "", count = null) {
+    const rows = fields.map(([label, value]) => {
+        const code = ["sha256", "fingerprint", "public key", "file"].includes(label);
+        const wide = code || ["interfaces", "task target"].includes(label);
+        const text = value == null || value === "" ? "—" : value;
+        return `<div class="res-fact${wide ? " res-fact-wide" : ""}">
+            <dt>${escapeHtml(I18N.i(label))}</dt>
+            <dd${code ? ' class="res-code"' : ""}>${escapeHtml(text)}</dd>
+        </div>`;
+    }).join("");
+    return `<section class="card">
+        <h6 class="card-header"><i class="bi ${icon}" aria-hidden="true"></i>${escapeHtml(I18N.i(title))}${count === null ? "" : ` (${count})`}</h6>
+        <div class="card-body">${rows ? `<dl class="res-facts">${rows}</dl>` : ""}${extra}</div>
+    </section>`;
+}
+
 // Task stages are the manager's resource pass names plus "done"; unknown
 // stages stay readable instead of showing the i18n key.
 function distributeStageLabel(stage, state) {
@@ -131,6 +149,8 @@ export class Catalog extends Container {
         this.errors = [];
         this.partial = false;
         this.needle = "";
+        this.page = 1;
+        this.pageSize = 10;
         this.seq = 0;
         this.alive = true;
         this.onHash = () => this.syncRoute();
@@ -193,12 +213,19 @@ export class Catalog extends Container {
             }
         });
         $(this.id("#catalog-refresh")).off("click").on("click", () => this.load());
+        $(this.id("#catalog-page-prev")).on("click", e => {
+            if (!e.currentTarget.classList.contains("disabled")) this.changePage(this.page - 1);
+        });
+        $(this.id("#catalog-page-next")).on("click", e => {
+            if (!e.currentTarget.classList.contains("disabled")) this.changePage(this.page + 1);
+        });
+        $(this.id("#catalog-page-size")).on("change", event => {
+            this.pageSize = Number(event.currentTarget.value) || 10;
+            this.changePage(1);
+        });
         $(this.id("#catalog-filter")).off("input").on("input", (e) => {
             this.needle = String($(e.currentTarget).val() || "").trim().toLowerCase();
-            // A filtered-out row must not stay in a batch: clear the selection
-            // with the visible set, like the other PolarStar lists.
-            this.clearSelection();
-            this.renderTable();
+            this.changePage(1);
         });
         // Resource detail is read-only and open to every signed-in viewer. The
         // dialog is rebuilt into #catalog-detail-host on each open, so its
@@ -333,6 +360,7 @@ export class Catalog extends Container {
             return;
         }
         this.tab = tab;
+        this.page = 1;
         this.needle = "";
         this.selection.clear();
         const filter = $(this.id("#catalog-filter"));
@@ -378,20 +406,37 @@ export class Catalog extends Container {
             this.renderBanner();
             this.renderTable();
         };
-        const options = {limit: 1000};
-        switch (this.tab) {
-        case "images":
-            this.api.images(options, done, fail);
-            break;
-        case "secrets":
-            this.api.secrets(options, done, fail);
-            break;
-        case "tasks":
-            this.loadCatalogTasks(options, done, fail);
-            break;
-        default:
-            this.api.templates(options, done, fail);
-        }
+        if (this.tab === "tasks") this.loadCatalogTasks(done, fail);
+        else this.loadCatalogRows(this.tab, done, fail);
+    }
+
+    // Search and the combined manager/node task list need the complete set.
+    // Aggregated endpoints return at most 1,000 items per request.
+    loadCatalogRows(resource, done, fail) {
+        const seq = this.seq;
+        const items = [];
+        const errors = new Map();
+        let total;
+        let partial = false;
+        const next = () => this.api[resource]({limit: 1000, offset: items.length}, resp => {
+            if (!this.alive || seq !== this.seq) return;
+            const page = Array.isArray(resp?.items) ? resp.items : [];
+            const meta = resp?.metadata || {};
+            total ??= Number(meta.total) || page.length;
+            partial ||= !!meta.partial;
+            for (const err of resp?.errors || []) errors.set(JSON.stringify(err), err);
+            items.push(...page);
+            if (page.length && items.length < total) {
+                next();
+                return;
+            }
+            done({items, errors: [...errors.values()], metadata: {...meta, partial}});
+        }, err => {
+            if (!items.length) return fail(err);
+            const message = ClusterApi.reason(err || {});
+            done({items, errors: [...errors.values(), {node: "", message}], metadata: {partial: true}});
+        });
+        next();
     }
 
     // The auth tab is not an aggregated node catalog: credentials live in the
@@ -402,6 +447,7 @@ export class Catalog extends Container {
         this.renderBanner();
         $(this.id("#catalog-filter-wrap")).addClass("d-none");
         $(this.id("#catalog-table")).addClass("d-none");
+        $(this.id("#catalog-pager")).addClass("d-none");
         const selector = this.id("#catalog-auth-panel");
         $(selector).removeClass("d-none");
         if (!this.authPanel) {
@@ -427,7 +473,7 @@ export class Catalog extends Container {
     // (catalog distribute, cluster environment create, …). Manager tasks are
     // listed first and tagged with TASK_MANAGER_NODE so selection/deletion can
     // route each row to the right endpoint.
-    loadCatalogTasks(options, done, fail) {
+    loadCatalogTasks(done, fail) {
         const state = {node: null, nodeErr: null, manager: null, managerErr: null, left: 2};
         const finish = () => {
             if (--state.left > 0) {
@@ -468,7 +514,7 @@ export class Catalog extends Container {
             });
         };
         if (Permission.canReadCluster()) {
-            this.api.nodeTasks(options, (resp) => {
+            this.loadCatalogRows("nodeTasks", (resp) => {
                 state.node = resp || {};
                 finish();
             }, (err) => {
@@ -1604,9 +1650,7 @@ export class Catalog extends Container {
                         <button type="button" class="close" data-dismiss="modal"
                                 aria-label="${escapeAttr(I18N.i("close"))}"><span aria-hidden="true">&times;</span></button>
                     </div>
-                    <div class="modal-body detail-kv-only">
-                        <div id="catalog-detail-body">${this.detailHTML(item)}</div>
-                    </div>
+                    <div class="modal-body" id="catalog-detail-body">${this.detailHTML(item)}</div>
                     <div class="modal-footer">
                         <div id="catalog-detail-actions" class="mr-auto">${actions}</div>
                         <button id="catalog-detail-close" type="button"
@@ -1615,57 +1659,6 @@ export class Catalog extends Container {
                 </div>
             </div>
         </div>`;
-    }
-
-    detailRows(item) {
-        switch (this.tab) {
-        case "images":
-            return [
-                ["node", item.node],
-                ["name", item.name],
-                ["owner", item.owner || "—"],
-                ["visibility", item.public ? I18N.i("public") : I18N.i("private")],
-                ["datastore", item.datastore],
-                ["file", item.file],
-                ["format", item.format],
-                ["size", this.bytes(item.size)],
-                ["protected", item.protected ? I18N.i("yes") : I18N.i("no")],
-                ["sha256", item.sha256],
-                ["arch", item.arch || "—"],
-                ["os family", item.osFamily],
-                ["default user", item.defaultUser],
-                ["created at", this.timestamp(item.createdAt)],
-            ];
-        case "secrets":
-            return [
-                ["node", item.node],
-                ["name", item.name],
-                ["owner", item.owner || "—"],
-                ["visibility", item.public ? I18N.i("public") : I18N.i("private")],
-                ["type", item.type],
-                ["fingerprint", item.fingerprint],
-                ["created at", this.timestamp(item.createdAt)],
-                ["public key", item.publicKey],
-            ];
-        default:
-            return [
-                ["node", item.node],
-                ["name", item.name],
-                ["owner", item.owner || "—"],
-                ["visibility", item.public ? I18N.i("public") : I18N.i("private")],
-                ["version", item.version],
-                ["image", item.image],
-                ["arch", item.arch || "—"],
-                ["os family", item.osFamily],
-                ["default user", item.defaultUser],
-                ["cpu", item.defaultCpu],
-                ["memory", item.defaultMem == null ? "—" : `${item.defaultMem} MiB`],
-                ["min disk", item.minDisk],
-                ["protected", item.protected ? I18N.i("yes") : I18N.i("no")],
-                ["created at", this.timestamp(item.createdAt)],
-                ["interfaces", this.interfacesText(item.interfaces)],
-            ];
-        }
     }
 
     interfacesText(interfaces) {
@@ -1681,16 +1674,33 @@ export class Catalog extends Container {
     }
 
     detailHTML(item) {
-        if (this.tab === "tasks") {
-            return this.taskDetailHTML(item);
+        if (this.tab === "tasks") return this.taskDetailHTML(item);
+        const overview = detailCard("bi-info-circle", "overview", [
+            ["name", item.name], ["node", item.node], ["owner", item.owner],
+            ["visibility", I18N.i(item.public ? "public" : "private")],
+            this.tab === "secrets" ? ["type", item.type] : ["protected", I18N.i(item.protected ? "yes" : "no")],
+            ["created at", this.timestamp(item.createdAt)],
+        ]);
+        if (this.tab === "secrets") {
+            return overview + detailCard("bi-key", "public key", [
+                ["fingerprint", item.fingerprint], ["public key", item.publicKey],
+            ]);
         }
-        const rows = this.detailRows(item).map(([label, value]) => {
-            const text = String(value == null || value === "" ? "—" : value);
-            const code = ["sha256", "fingerprint", "public key", "file"].indexOf(label) >= 0;
-            return `<dt class="col-sm-4">${escapeHtml(I18N.i(label))}</dt>
-                <dd class="col-sm-8${code ? " res-code" : ""}" style="word-break:break-all">${escapeHtml(text)}</dd>`;
-        }).join("");
-        return `<dl class="row mb-0">${rows}</dl>`;
+        const os = detailCard("bi-display", "operating system", [
+            ["os family", item.osFamily], ["arch", item.arch], ["default user", item.defaultUser],
+            ...(this.tab === "templates" ? [["console password", I18N.i(item.consolePasswordSet ? "configured" : "not configured")]] : []),
+        ]);
+        if (this.tab === "images") {
+            return overview + os + detailCard("bi-hdd", "image file", [
+                ["datastore", item.datastore], ["format", item.format], ["size", this.bytes(item.size)],
+                ["file", item.file], ["sha256", item.sha256],
+            ]);
+        }
+        return overview + detailCard("bi-cpu", "resources", [
+            ["cpu", item.defaultCpu], ["memory", item.defaultMem == null ? "—" : `${item.defaultMem} MiB`],
+            ["min disk", item.minDisk], ["image", item.image], ["version", item.version],
+            ["interfaces", this.interfacesText(item.interfaces)],
+        ]) + os;
     }
 
     taskDetailHTML(item) {
@@ -1699,45 +1709,31 @@ export class Catalog extends Container {
         const stateLabel = state ? (I18N.i(stateKey) === stateKey ? String(item.state) : I18N.i(stateKey)) : "—";
         const progress = Math.max(0, Math.min(100, Number(item.progress) || 0));
         const tone = state === "failed" ? "bg-danger" : state === "done" ? "bg-success" : "bg-info";
-        const fields = [
-            ["node", item.node],
-            ["task id", item.id],
-            ["operation", item.op],
+        const overview = detailCard("bi-info-circle", "overview", [
+            ["task id", item.id], ["node", item.node], ["user", item.user],
+            ["operation", item.op], ["state", stateLabel], ["task stage", item.stage],
             ["task target", item.target],
-            ["state", stateLabel],
-            ["task stage", item.stage],
-            ["user", item.user],
-            ["created at", this.timestamp(item.createdAt)],
-            ["task started", this.timestamp(item.startedAt)],
-            ["finished", this.timestamp(item.finishedAt)],
-            ["error code", item.errorCode],
-        ].map(([label, value]) => {
-            const text = String(value == null || value === "" ? "—" : value);
-            return `<dt class="col-sm-4">${escapeHtml(I18N.i(label))}</dt>
-                <dd class="col-sm-8" style="word-break:break-all">${escapeHtml(text)}</dd>`;
-        }).join("");
+        ]);
         const items = Array.isArray(item.items) ? item.items : [];
         const list = items.length
-            ? `<ul class="mb-0">${items.map((value) => `<li style="word-break:break-all">${escapeHtml(String(value))}</li>`).join("")}</ul>`
+            ? `<ul class="pl-3 mb-0">${items.map((value) => `<li style="word-break:break-all">${escapeHtml(String(value))}</li>`).join("")}</ul>`
             : `<p class="text-muted mb-0">${escapeHtml(I18N.i("task no items"))}</p>`;
         const failure = item.error || item.errorCode
-            ? `<div class="alert alert-danger" role="alert">
+            ? `<div class="alert alert-danger mt-2 mb-0" role="alert">
                     <strong>${escapeHtml(I18N.i("task failure reason"))}</strong>
                     ${item.error ? `<div style="white-space:pre-wrap">${escapeHtml(String(item.error))}</div>` : ""}
-                    ${item.errorCode ? `<code>${escapeHtml(String(item.errorCode))}</code>` : ""}
+                    ${item.errorCode ? `<div>${escapeHtml(I18N.i("error code"))} · <code>${escapeHtml(item.errorCode)}</code></div>` : ""}
                </div>`
             : "";
-        return `<dl class="row mb-2">${fields}</dl>
-            <div class="mb-3">
-                <div class="progress" style="height:8px" role="progressbar" aria-valuenow="${progress}"
-                     aria-valuemin="0" aria-valuemax="100" aria-label="${escapeAttr(I18N.i("progress"))}">
-                    <div class="progress-bar ${tone}" style="width:${progress}%"></div>
-                </div>
-                <small class="text-muted">${escapeHtml(I18N.i("progress"))}: ${progress}%</small>
+        const meter = `<div class="progress mt-3" style="height:8px" role="progressbar" aria-valuenow="${progress}"
+                aria-valuemin="0" aria-valuemax="100" aria-label="${escapeAttr(I18N.i("progress"))}">
+                <div class="progress-bar ${tone}" style="width:${progress}%"></div>
             </div>
-            ${failure}
-            <h6>${escapeHtml(I18N.i("task items"))} (${items.length})</h6>
-            ${list}`;
+            <small class="text-muted">${progress}%</small>`;
+        return overview + detailCard("bi-graph-up", "progress", [
+            ["created at", this.timestamp(item.createdAt)], ["task started", this.timestamp(item.startedAt)],
+            ["finished", this.timestamp(item.finishedAt)],
+        ], meter + failure) + detailCard("bi-list-check", "task items", [], list, items.length);
     }
 
     detailActionsHTML(item) {
@@ -1904,11 +1900,12 @@ export class Catalog extends Container {
     // Shared success path for image and template creation: the dialog closes,
     // the operator gets a toast and the current tab plus the rail counters are
     // refreshed.
-    afterCreate(kind) {
+    afterCreate(kind, missingPassword = false) {
         this.addBusy = false;
         hideModal($(this.id(`#catalog-add-${kind}-modal`)));
         const key = kind === "secret" ? "deploy key created" : `${kind} created`;
-        Alert.success(this.api.tasks, I18N.i(key));
+        if (missingPassword) Alert.warn(this.api.tasks, I18N.i("template password unsupported"));
+        else Alert.success(this.api.tasks, I18N.i(key));
         document.dispatchEvent(new Event("polarstar:stats"));
         this.load();
     }
@@ -2117,6 +2114,8 @@ export class Catalog extends Container {
     // ---- add template ----------------------------------------------------
 
     bindAddTemplate() {
+        const modal = $(this.id("#catalog-add-template-modal"));
+        modal.off("hidden.bs.modal.password").on("hidden.bs.modal.password", () => clearTemplatePassword(modal));
         $(this.id("#catalog-add-template-image")).off("change.polarstar")
             .on("change.polarstar", () => this.updateAddTemplateSubmit());
         $(this.id("#catalog-add-template-networks")).off("change.polarstar", "select")
@@ -2254,6 +2253,7 @@ export class Catalog extends Container {
 
     openAddTemplate(original = null) {
         if (original && (this.tab !== "templates" || !this.manage || !this.ownedByViewer(original))) return;
+        clearTemplatePassword($(this.id("#catalog-add-template-modal")));
         this.cloneSource = original;
         ++this.templateImageSeq;
         this.addBusy = false;
@@ -2363,6 +2363,11 @@ export class Catalog extends Container {
             defaultCpu: Number($(this.id("#catalog-add-template-cpu")).val()) || 0,
             defaultMem: Number($(this.id("#catalog-add-template-mem")).val()) || 0,
         };
+        const passwordError = readTemplatePassword($(this.id("#catalog-add-template-modal")), body);
+        if (passwordError) {
+            this.addError("template", passwordError);
+            return;
+        }
         const minDisk = String($(this.id("#catalog-add-template-mindisk")).val() || "").trim();
         const minDiskUnit = String($(this.id("#catalog-add-template-mindisk-unit")).val() || "GiB").trim() || "GiB";
         if (minDisk) {
@@ -2385,9 +2390,9 @@ export class Catalog extends Container {
         body.interfaces = interfaces;
         this.addBusy = true;
         $(this.id("#catalog-add-template-submit")).prop("disabled", true);
-        this.api.postJSON(this.proxyPath(node, "api/v1/template"), body, () => {
+        this.api.postJSON(this.proxyPath(node, "api/v1/template"), body, (created) => {
             if (this.alive) {
-                this.afterCreate("template");
+                this.afterCreate("template", body.consolePassword && !created?.consolePasswordSet);
             }
         }, (err) => {
             if (!this.alive) {
@@ -2681,6 +2686,12 @@ export class Catalog extends Container {
         return `${n.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
     }
 
+    changePage(page) {
+        this.page = page;
+        this.clearSelection();
+        this.renderTable();
+    }
+
     renderTable(emptyText) {
         const body = $(this.id("#catalog-body"));
         const columns = this.columns();
@@ -2690,15 +2701,20 @@ export class Catalog extends Container {
                     aria-label="${I18N.i("select all rows")}"></th>`
             : `<th>${escapeHtml(I18N.i(column))}</th>`).join(""));
         const needle = this.needle;
-        const rows = this.items.map((item) => ({item, cells: this.row(item)}))
-            .filter(({cells}) => !needle || cells.some((value) => String(value || "").toLowerCase().includes(needle)));
+        const rows = needle ? this.items.filter(item =>
+            this.row(item).some(value => String(value ?? "").toLowerCase().includes(needle))) : this.items;
+        if (!emptyText) {
+            this.page = Math.max(1, Math.min(this.page, Math.ceil(rows.length / this.pageSize)));
+        }
+        updateListPager($(this.id("#catalog-pager")), rows.length, this.page, this.pageSize);
         if (rows.length === 0) {
             body.html(`<tr><td colspan="${columns.length}" class="text-center text-muted py-4">
                 ${escapeHtml(emptyText || I18N.i("no data to display"))}</td></tr>`);
             this.updateBatchBar();
             return;
         }
-        body.html(rows.map(({item, cells}) => this.renderRow(item, cells)).join(""));
+        const start = (this.page - 1) * this.pageSize;
+        body.html(rows.slice(start, start + this.pageSize).map(item => this.renderRow(item, this.row(item))).join(""));
         this.updateBatchBar();
     }
 
@@ -2805,6 +2821,7 @@ export class Catalog extends Container {
                         <tbody id="catalog-body"></tbody>
                     </table>
                 </div>
+                ${listPager("catalog-")}
             </div>
         </div>
         ${this.manage ? `<div id="catalog-distribute-modal" class="modal fade" tabindex="-1" role="dialog"
@@ -3007,6 +3024,9 @@ export class Catalog extends Container {
                                 <input id="catalog-add-template-user" type="text"
                                        class="form-control form-control-sm" autocomplete="off" placeholder="root">
                             </div>
+                        </div>
+                        <div class="form-row">
+                            ${templatePasswordFields}
                         </div>
                         <div class="form-row">
                             <div class="form-group col-md-6">

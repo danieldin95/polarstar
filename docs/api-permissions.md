@@ -214,6 +214,23 @@ secret:r/rw
 
 ### 3.3.3 Guest 管理自己的环境、catalog 资源与客户机（manager，2026-12-19）
 
+`GET /api/v1/cluster/envs` 和 `GET /api/v1/cluster/deployments` 分别列出环境参数和项目部署。
+`POST /api/v1/cluster/envs/import` 需要环境写权限。提交 `url`（HTTPS 仓库地址）及可选的 `ref`（分支或标签），
+返回根目录下所有 `env.<项目名>.json` 普通文件，按文件名排序。每个 `files[]` 条目包含 `path`，
+有效清单提供 `draft`，无效清单提供 `error`。单文件上限为 1 MiB，单次预读上限为 16 MiB。
+仅返回路径时可携带同一仓库和 `path` 再次请求。扫描不会保存参数，确认后逐项将选中的 `draft` 提交至 `POST /api/v1/cluster/envs`。
+保存或复制环境参数时会移除 `node` 和 `members[].node`。历史参数或仓库清单中的节点也不会用于新部署。
+`POST /api/v1/cluster/envs/{name}/placement` 使用部署写权限，返回 `defaults`、`envId`、`envRevision`、实例名和可选的就绪节点，不分配资源。
+Dashboard 将编辑后的完整 `defaults` 作为 `parameters` 提交，携带来源标识和版本。单实例使用 `node`，
+多实例使用 `memberNodes`。提交完整副本时不能同时指定 `source` 或 `overrides`，服务端不会再次拉取仓库。
+项目 SSH 仓库需要 `project.auth.type=ssh_deploy_key` 和 `project.auth.secretRef`，自动化 SSH 仓库可以沿用该密钥。
+删除环境参数后，已有项目部署仍按部署所有者校验，原路径可用于查询、重试、续期和删除。
+向 `POST /api/v1/cluster/envs/{name}/deployments` 提交 `{"name":"run-1"}` 即可自动放置。
+可用 `overrides.node` 指定默认节点，或用 `memberNodes` 按实例名选择节点，例如 `{"db":"node-a","web":"node-b"}`。
+指定节点不会替换原有实例参数。
+Guest 密码会话和仅具有 `env:rw` 的令牌只能读取所属账号的数据。
+`cluster:r` 可跨账号查看配置和部署，部署操作仍需写权限。
+
 - **范围**：仅 PolarStar 管理面（10011）的 guest 密码会话；节点 listener 的 guest 密码会话仍只读（节点 Codex/目录管理仍由 admin 或带 scope 的 token 负责）。guest-owned token 的权限不变，仍按显式 scope（`env:rw`、`catalog:rw`、`image:rw` 等）控制。
 - **环境**：manager guest 密码会话可以 `GET /api/v1/cluster/environments`（只看到自己的环境）、创建（`POST /api/v1/cluster/environments`，owner 固定为自己）、查看/日志、重命名式克隆（`POST .../{name}/clone`）、重试失败创建（`POST .../{name}/retry`）和删除（`DELETE .../{name}`，包括批量删除）自己名下的环境；其他 owner 的记录返回 404。创建向导的 `*/proxy/api/v1/environment/preflight` 也对该会话放行；环境创建仍只允许引用自己可见（自己或 public）的模板/镜像/密钥。
 - **Catalog**：manager guest 密码会话可以在节点代理上创建自己的模板/镜像/部署密钥（`POST /api/v1/nodes/{node}/proxy/api/v1/{template,image,secret,...}`）、读取/下载自己的镜像数据与部署密钥公钥、删除自己的资源、对自己资源执行 `catalog/copy`（分发）和 `PUT /api/v1/cluster/{resource}/{id}/owner`（owner 只能为自己，可切换 public/private）；manager 用所有权账本记录 owner=guest，节点侧仍由 manager service token 执行。他人资源在列表/详情中不可见或只读；guest 资源行显示行内操作，公开/他人资源不显示操作；catalog 任务历史对 guest 保持只读（不显示选择框/删除）。**私钥材料不经通用节点代理暴露**：`/proxy/api/v1/secret/{name}/private-key` 对非管理员会话/令牌统一 403（即使是 owner 或 public secret）；catalog copy 在 manager 内部直接用节点 service token 读取私钥，不经过该代理。**datastore 策略**：镜像是跨 owner 共享的基础设施写入目标，image 创建/上传与 catalog copy 的目标 datastore 仍按调用者可选择的 datastore 名称执行（与既有 `image:rw` token 行为一致，不额外按 datastore owner 拒绝）；guest UI 的 Add image 使用过滤后的聚合 datastore 列表（只显示 guest 可见的 datastore，不调用节点本地 legacy 列表），模板/镜像/密钥的引用仍按 owner/public 校验。
@@ -434,9 +451,12 @@ token 且有 env:rw                      -> 本账号托管环境读写、引导
 | Catalog 分发 | `POST /api/v1/cluster/catalog/copy`（202 + `ct-` 任务，op `cluster.catalog.copy`） |
 | 健康 | `GET /api/v1/cluster/health` |
 
-启用 [OpenLAN 组件](openlan.md)的独立 PolarStar 提供 `GET/PUT /api/v1/cluster/openlan`。
-`POST /api/v1/cluster/openlan/plan` 只预览，不修改 Switch。Dashboard 将预览返回的
-`revision` 随 PUT 提交，当前配置或目标网段发生变化时返回 `409 openlan_changed`。
+独立 PolarStar 的管理员可在首次接入前使用下方的 [OpenLAN 连接设置](openlan.md)接口。
+未挂载凭据且尚未保存连接时，`GET/PUT /api/v1/cluster/openlan` 返回 `404 openlan_not_configured`。
+成功响应中的 `consolePort` 是 Switch 的 HTTPS 端口。若返回 `consoleURL`，Dashboard 优先用该地址打开独立控制台。
+Dashboard 点击「应用」直接提交 PUT，服务端在写入前校验配置。
+API 客户端可选用 `POST /api/v1/cluster/openlan/plan` 预览。若随 PUT 提交预览返回的
+`revision`，当前配置或目标网段发生变化时返回 `409 openlan_changed`。
 读取和写入均要求管理员身份。使用 API Token 时还须有 `admin` scope。节点服务 Token
 需有 `node:networks:r`。只在管理端读取 OpenLAN 的专用 `network-admin` Token，范围限 `polar`。
 
@@ -447,9 +467,9 @@ token 且有 env:rw                      -> 本账号托管环境读写、引导
 
 | 接口 | 操作 |
 | --- | --- |
-| `GET /connection` | 查看本机 URL、网络名称、网桥地址及凭据来源。不会返回密钥或证书内容 |
-| `POST /connection/test` | 验证候选连接，不写入配置 |
-| `PUT /connection` | 验证后保存 `url`、`token` 和可选的 `ca`。传 `{"reset":true}` 恢复部署配置 |
+| `GET /connection` | 查看 HTTPS 地址、网络名称、网桥地址、凭据来源及 `insecure` 状态。首次手动配置只需 URL 和 Token，CA 可选。不会返回密钥或证书内容 |
+| `POST /connection/test` | 验证候选连接，不写入配置。与保存和创建接口一样，支持远程 HTTPS 地址和可选的 `ca`、`insecure` |
+| `PUT /connection` | 验证后保存连接。默认校验证书，`insecure=true` 跳过校验。修改 URL、CA 或开启 `insecure` 须重新传入 Token。传 `{"reset":true}` 恢复部署配置 |
 | `POST /connection/create` | 确认缺失后创建专用网络，默认网桥 `169.254.169.254/32`，开启 `snat=openvpn`。可选的 `createToken` 仅本次使用 |
 | `GET /lease` | 只查询当前登录名对应的 `用户名@polar`，返回 `account`、`exists`、`expired` 和可选的 RFC 3339 时间 `leaseTime`。可续期时 `renewal` 提供 `baseDate`、`defaultDate`、`maxDate` |
 | `POST /lease/renew` | 提交查询到的 `leaseTime` 和 `renewDate`（`YYYY-MM-DD`）。日期必须晚于基准日，最远为今天后 365 天，越界返回 `422`。默认日期顺延 7 天并受上限约束。账户缺失或租期已变化返回 `409 openlan_lease_changed` |

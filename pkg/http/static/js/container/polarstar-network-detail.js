@@ -165,7 +165,8 @@ export class NetworkDetail extends PolarStarPage {
         $(this.id("#net-subtitle")).text(`${view.bridgeText} · ${view.modeText}`);
         $(this.id("#net-state")).attr("class", `res-state ${view.stateClass}`)
             .attr("data-state", state).text(view.stateLabel);
-        $(this.id("#net-body")).html(this.compile(this.detailTemplate, view));
+        const body = $(this.id("#net-body")).html(this.compile(this.detailTemplate, view));
+        this.bindDetailTabs(body);
         this.bindActions();
     }
 
@@ -194,13 +195,13 @@ export class NetworkDetail extends PolarStarPage {
         <div class="card-tab">
             <ul class="nav nav-pills justify-content-start pb-1 card-header" role="tablist">
                 <li class="nav-item" role="presentation">
-                    <a class="nav-link active" id="net-overview-tab" data-toggle="pill" href="#net-overview" role="tab">{{'overview' | i}}</a>
+                    <a class="nav-link active" id="net-overview-tab" data-detail-tab="overview" data-toggle="pill" href="#net-overview" role="tab">{{'overview' | i}}</a>
                 </li>
                 <li class="nav-item" role="presentation">
-                    <a class="nav-link" id="net-ports-tab" data-toggle="pill" href="#net-ports" role="tab">{{'ports' | i}}</a>
+                    <a class="nav-link" id="net-ports-tab" data-detail-tab="ports" data-toggle="pill" href="#net-ports" role="tab">{{'ports' | i}}</a>
                 </li>
                 <li class="nav-item" role="presentation">
-                    <a class="nav-link" id="net-leases-tab" data-toggle="pill" href="#net-leases" role="tab">{{'leases' | i}}</a>
+                    <a class="nav-link" id="net-leases-tab" data-detail-tab="leases" data-toggle="pill" href="#net-leases" role="tab">{{'leases' | i}}</a>
                 </li>
             </ul>
             <div class="tab-content">

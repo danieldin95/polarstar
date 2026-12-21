@@ -17,6 +17,7 @@ type openLANConnectionRequest struct {
 	URL         string `json:"url"`
 	Token       string `json:"token"`
 	CA          string `json:"ca"`
+	Insecure    *bool  `json:"insecure"`
 	Reset       bool   `json:"reset"`
 	CreateToken string `json:"createToken"`
 }
@@ -38,18 +39,26 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defaultURL, _ := openlan.NormalizeURL(os.Getenv("POLARSTAR_OPENLAN_URL"))
+	dir, gateway := os.Getenv("POLARSTAR_OPENLAN_DIR"), os.Getenv("POLARSTAR_OPENLAN_GATEWAY")
+	if dir == "" && !settings.Manual {
+		settings = service.OpenLANConnection{}
+	}
 	currentURL := settings.URL
 	if currentURL == "" {
 		currentURL = defaultURL
 	}
 	if r.Method == "GET" {
-		bridge, err := openlan.BridgeAddress(os.Getenv("POLARSTAR_OPENLAN_DIR"), os.Getenv("POLARSTAR_OPENLAN_GATEWAY"))
+		if gateway == "host" && dir == "" {
+			ErrorJson(w, 503, "openlan_unavailable", "host mode requires a mounted OpenLAN policy")
+			return
+		}
+		bridge, err := openlan.BridgeAddress(dir, gateway)
 		if err != nil {
 			ErrorJson(w, 503, "openlan_unavailable", err.Error())
 			return
 		}
 		ResponseJson(w, map[string]any{"url": currentURL, "defaultURL": defaultURL, "network": "polar", "bridge": bridge,
-			"custom": settings != (service.OpenLANConnection{}), "customCA": settings.CA != ""})
+			"manual": dir == "", "insecure": settings.Insecure, "custom": settings != (service.OpenLANConnection{}), "customCA": settings.CA != ""})
 		return
 	}
 	var body openLANConnectionRequest
@@ -70,8 +79,12 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		token := strings.TrimSpace(body.Token)
 		ca := strings.TrimSpace(body.CA)
-		if (endpoint != currentURL || (ca != "" && ca != settings.CA)) && token == "" {
-			ErrorJson(w, 422, "openlan_token_required", "supply a new token when changing the endpoint or CA")
+		insecure := settings.Insecure && endpoint == currentURL
+		if body.Insecure != nil {
+			insecure = *body.Insecure
+		}
+		if (endpoint != currentURL || (ca != "" && ca != settings.CA) || (insecure && !settings.Insecure)) && token == "" {
+			ErrorJson(w, 422, "openlan_token_required", "re-enter the token when changing the endpoint or CA or enabling Insecure")
 			return
 		}
 		if ca != "" {
@@ -87,6 +100,8 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 		if endpoint != defaultURL || settings.Token != "" || settings.CA != "" {
 			settings.URL = endpoint
 		}
+		settings.Insecure = insecure
+		settings.Manual = dir == ""
 	}
 	client, err := openLANClient(settings)
 	if err != nil {

@@ -274,11 +274,12 @@ func buildInstanceXML(conf *schema.Instance, guestDir string, created *[]string)
 	// cloud-init NoCloud seed (SSH keys and first-boot configuration).
 	if conf.CloudInit != nil {
 		initCfg := cloudinit.Config{
-			NetworkConfig: conf.CloudInit.NetworkConfig,
-			Hostname:      conf.CloudInit.Hostname,
-			User:          conf.CloudInit.User,
-			SSHKeys:       conf.CloudInit.SSHKeys,
-			UserData:      conf.CloudInit.UserData,
+			ConsolePasswordHash: conf.CloudInit.ConsolePasswordHash,
+			NetworkConfig:       conf.CloudInit.NetworkConfig,
+			Hostname:            conf.CloudInit.Hostname,
+			User:                conf.CloudInit.User,
+			SSHKeys:             conf.CloudInit.SSHKeys,
+			UserData:            conf.CloudInit.UserData,
 		}
 		if initCfg.Hostname == "" {
 			initCfg.Hostname = conf.Name

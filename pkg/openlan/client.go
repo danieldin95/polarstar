@@ -1,5 +1,4 @@
-// Package openlan manages the dedicated polar network on the local switch.
-// It uses a dedicated token and only accepts local HTTPS endpoints.
+// Package openlan manages the dedicated polar network over HTTPS.
 package openlan
 
 import (
@@ -12,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -37,45 +37,64 @@ func New(endpoint, dir, gateway, transit string) (*Client, error) {
 
 func NormalizeURL(endpoint string) (string, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") ||
-		u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
-		return "", errors.New("expected a loopback OpenLAN HTTPS endpoint")
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.EscapedPath() != "/") || u.RawQuery != "" || u.ForceQuery ||
+		strings.Contains(endpoint, "#") || strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("expected an OpenLAN HTTPS URL with a hostname or IP and optional port")
 	}
-	base := "https://" + u.Hostname()
-	if u.Port() != "" {
-		port, err := strconv.ParseUint(u.Port(), 10, 16)
+	host, portText := strings.ToLower(u.Hostname()), u.Port()
+	if strings.ContainsAny(host, ":%") || strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" || !strings.HasPrefix(u.Host, "[") {
+			return "", errors.New("invalid OpenLAN IPv6 address")
+		}
+		host = ip.String()
+	}
+	u.Host = host
+	if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	}
+	if portText != "" {
+		port, err := strconv.ParseUint(portText, 10, 16)
 		if err != nil || port == 0 {
 			return "", errors.New("invalid OpenLAN port")
 		}
-		base += ":" + strconv.Itoa(int(port))
+		u.Host = net.JoinHostPort(host, strconv.Itoa(int(port)))
 	}
-	return base, nil
+	u.Path = ""
+	return u.String(), nil
 }
 
 func NewWithCredentials(endpoint, dir, gateway, transit, token, caPEM string) (*Client, error) {
+	return NewWithTLS(endpoint, dir, gateway, transit, token, caPEM, false)
+}
+
+func NewWithTLS(endpoint, dir, gateway, transit, token, caPEM string, insecure bool) (*Client, error) {
 	endpoint, err := NormalizeURL(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	if dir == "" {
-		return nil, errors.New("missing OpenLAN credential directory")
+	if dir == "" && (gateway == "host" || token == "") {
+		return nil, errors.New("provide an OpenLAN token or mount the credential directory")
 	}
 	var gw netip.Addr
 	var segment netip.Prefix
 	var host *HostPolicy
-	serverName := "127.0.0.1"
+	u, _ := url.Parse(endpoint)
+	serverName := u.Hostname()
 	// The Switch image certificate names localhost. Keep its TLS identity
 	// while pinning the actual connection to IPv4 loopback, without DNS.
-	if rest, ok := strings.CutPrefix(endpoint, "https://localhost"); ok {
-		serverName = "localhost"
-		endpoint = "https://127.0.0.1" + rest
+	if serverName == "localhost" {
+		endpoint = "https://127.0.0.1" + strings.TrimPrefix(endpoint, "https://localhost")
 	}
 	if gateway == "host" {
 		host, err = loadHostPolicy(dir)
 		if err != nil {
 			return nil, err
 		}
-		serverName = "localhost"
+		if serverName == "127.0.0.1" {
+			serverName = "localhost"
+		}
 	} else {
 		gw, err = netip.ParseAddr(gateway)
 		if err != nil || !gw.Is4() || !gw.IsPrivate() {
@@ -87,12 +106,23 @@ func NewWithCredentials(endpoint, dir, gateway, transit, token, caPEM string) (*
 		}
 	}
 	ca := []byte(caPEM)
-	if caPEM == "" {
-		ca, err = os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if caPEM == "" && dir != "" && !insecure {
+		var readErr error
+		ca, readErr = os.ReadFile(filepath.Join(dir, "ca.crt"))
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return nil, errors.New("cannot read OpenLAN CA")
+		}
+		if readErr == nil && len(ca) == 0 {
+			return nil, errors.New("invalid OpenLAN CA")
+		}
 	}
-	roots := x509.NewCertPool()
-	if err != nil || !roots.AppendCertsFromPEM(ca) {
-		return nil, errors.New("missing or invalid OpenLAN CA")
+	// A nil RootCAs uses the system trust store. An explicit CA replaces it.
+	var roots *x509.CertPool
+	if len(ca) > 0 {
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(ca) {
+			return nil, errors.New("invalid OpenLAN CA")
+		}
 	}
 	if token == "" {
 		var data []byte
@@ -103,7 +133,10 @@ func NewWithCredentials(endpoint, dir, gateway, transit, token, caPEM string) (*
 		return nil, errors.New("missing or invalid OpenLAN token file")
 	}
 	client := &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}},
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12,
+			InsecureSkipVerify: insecure, // Explicit per-connection administrator setting.
+		}},
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -111,6 +144,25 @@ func NewWithCredentials(endpoint, dir, gateway, transit, token, caPEM string) (*
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+// RemoteConsoleURL lets a browser use a remote Switch directly. A loopback
+// endpoint instead needs the hostname used to reach the manager.
+func (c *Client) RemoteConsoleURL() string {
+	u, _ := url.Parse(c.endpoint)
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && ip.IsLoopback() {
+		return ""
+	}
+	return c.endpoint
+}
+
+// HTTPSPort returns the Switch port without exposing the manager's loopback host.
+func (c *Client) HTTPSPort() string {
+	u, _ := url.Parse(c.endpoint) // validated by NormalizeURL
+	if port := u.Port(); port != "" {
+		return port
+	}
+	return "443"
+}
 
 type Route struct {
 	Prefix  string `json:"prefix"`

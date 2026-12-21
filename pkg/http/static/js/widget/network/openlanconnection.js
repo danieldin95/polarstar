@@ -26,34 +26,40 @@ export function editOpenLAN(page, saved, missing = false) {
           </div>
         </div>`));
     const message = (text, tone = "muted") => modal.find("#ol-feedback").attr("class", "small text-" + tone).text(text);
-    const failure = (e, reason) => message(e.status === 404 ? I18N.i("ol setup") : reason, "danger");
+    const failure = (e, reason) => e.status === 404 ? message(I18N.i("ol setup")) : message(reason, "danger");
     modal.one("hidden.bs.modal", () => {
         modal.find(":input").val("");
         modal.modal("dispose").remove();
     }).modal({backdrop: "static", keyboard: false});
     page.api.openLANConnection(info => {
         if (!modal[0].isConnected) return;
+        const first = info.manual && !info.custom;
         modal.find("#ol-access-fields").html(page.compile(`
           <p class="mb-1">{{'ol belongs' | i}} <strong>{{network}}</strong> · {{'ol policy bridge' | i}} <code>{{bridge}}</code></p>
           <p class="small text-muted mb-1">{{'ol bridge hint' | i}}</p>
+          {{if manual}}<p class="small text-muted mb-1">{{'ol isolated setup' | i}}</p>{{/if}}
           <p class="small text-muted">{{'ol create hint' | i}}</p>
           <div class="form-group">
             <label for="ol-url">OpenLAN API URL</label>
             <input type="url" id="ol-url" class="form-control form-control-sm" autocomplete="off"
-                value="{{url}}" placeholder="https://127.0.0.1:10000">
+                value="{{url}}" placeholder="https://openlan.example.org:10000">
             <small class="text-muted">{{'ol url hint' | i}}</small>
           </div>
           <div class="form-group">
             <label for="ol-token">Token · network-admin</label>
             <input id="ol-token" class="form-control form-control-sm" type="password"
-                autocomplete="new-password" placeholder="{{'ol keep' | i}}">
+                autocomplete="new-password" {{if first}}required{{else}}placeholder="{{'ol keep' | i}}"{{/if}}>
           </div>
-          <details class="mb-3">
-            <summary>CA · PEM · {{if customCA}}{{'ol customized' | i}}{{else}}{{'ol default' | i}}{{/if}}</summary>
+          <div class="form-group">
+            <label class="mb-0"><input type="checkbox" id="ol-insecure" {{if insecure}}checked{{/if}}> {{'ol insecure' | i}}</label>
+            <small class="d-block text-muted">{{'ol insecure hint' | i}}</small>
+          </div>
+          <details class="mb-3" {{if first}}open{{/if}}>
+            <summary>CA · PEM · {{'optional' | i}}{{if customCA}} · {{'ol customized' | i}}{{/if}}</summary>
             <textarea class="form-control form-control-sm mt-2" rows="3" id="ol-ca" aria-label="CA PEM"
-                spellcheck="false" autocomplete="off" placeholder="{{'ol keep' | i}}"></textarea>
+                spellcheck="false" autocomplete="off" placeholder="{{'ol ca hint' | i}}"></textarea>
           </details>
-          {{if custom}}
+          {{if custom && !manual}}
             <label class="mb-3"><input id="ol-reset" type="checkbox"> {{'ol reset' | i}} · {{defaultURL}}</label>
           {{/if}}
           <div id="ol-create-box" class="alert alert-warning" hidden>
@@ -64,18 +70,20 @@ export function editOpenLAN(page, saved, missing = false) {
             <button type="button" id="ol-create" class="btn btn-sm btn-outline-dark">
                 {{'ol create' | i}} · {{network}} · {{bridge}}
             </button>
-          </div>`, info));
+          </div>`, {...info, first}));
         const createBox = modal.find("#ol-create-box").prop("hidden", !missing);
         const reset = () => modal.find("#ol-reset").is(":checked");
+        const insecure = () => modal.find("#ol-insecure").is(":checked");
         let busy = false;
         const lock = active => {
             busy = active;
             modal.find(":input").prop("disabled", active);
-            modal.find("#ol-url,#ol-token,#ol-ca").prop("disabled", active || reset());
+            modal.find("#ol-url,#ol-token,#ol-insecure").prop("disabled", active || reset());
+            modal.find("#ol-ca").prop("disabled", active || reset() || insecure());
         };
         lock(false);
         message("");
-        modal.find("#ol-url,#ol-token,#ol-ca,#ol-reset").on("input change", () => {
+        modal.find("#ol-url,#ol-token,#ol-ca,#ol-insecure,#ol-reset").on("input change", () => {
             lock(false);
             createBox.prop("hidden", true);
             modal.find("#ol-once").val("");
@@ -86,7 +94,11 @@ export function editOpenLAN(page, saved, missing = false) {
             const action = e.currentTarget.id;
             const input = id => modal.find(id).val().trim();
             const body = reset() ? {reset: true} :
-                {url: input("#ol-url"), token: input("#ol-token"), ca: input("#ol-ca")};
+                {url: input("#ol-url"), token: input("#ol-token"), insecure: insecure(), ca: insecure() ? "" : input("#ol-ca")};
+            if (first && (!body.url || !body.token)) {
+                message(I18N.i("ol credentials required"), "danger");
+                return;
+            }
             if (action === "ol-create") body.createToken = input("#ol-once");
             const call = {"ol-test":"testOpenLANConnection", "ol-save":"saveOpenLANConnection",
                 "ol-create":"createOpenLANNetwork"}[action];
@@ -95,6 +107,7 @@ export function editOpenLAN(page, saved, missing = false) {
             page.api[call](body, () => {
                 if (!modal[0].isConnected) return;
                 if (action === "ol-save") {
+                    document.documentElement.dataset.openlanEnabled = "true";
                     modal.modal("hide");
                     saved();
                     return;

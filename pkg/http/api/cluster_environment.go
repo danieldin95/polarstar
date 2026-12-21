@@ -49,11 +49,11 @@ func (Cluster) CreateClusterEnvironment(w http.ResponseWriter, r *http.Request) 
 
 func (Cluster) createClusterEnvironment(w http.ResponseWriter, r *http.Request, user schema.User,
 	req schema.ClusterEnvironmentCreate) {
-	Cluster{}.createClusterDeployment(w, r, user, req, req.Name, 1, nil)
+	Cluster{}.createClusterDeployment(w, r, user, req, schema.ClusterEnvironmentDefinition{}, nil)
 }
 
 func (Cluster) createClusterDeployment(w http.ResponseWriter, r *http.Request, user schema.User,
-	req schema.ClusterEnvironmentCreate, environment string, revision int,
+	req schema.ClusterEnvironmentCreate, definition schema.ClusterEnvironmentDefinition,
 	source *schema.EnvironmentDeploymentSource) {
 	if len(req.Networks) > 0 {
 		clusterVNIReservation.Lock()
@@ -64,8 +64,9 @@ func (Cluster) createClusterDeployment(w http.ResponseWriter, r *http.Request, u
 		ErrorJson(w, status, code, err.Error())
 		return
 	}
-	record.Environment = environment
-	record.EnvRevision = revision
+	record.Environment = definition.Name
+	record.EnvID = definition.ID
+	record.EnvRevision = definition.Revision
 	record.Source = source
 	created := task.CreatePrefix("ct-", "cluster.environment.create", user.Name)
 	task.Update(created.Id, func(item *task.Task) { item.Target = record.Name })
@@ -302,7 +303,21 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 			unplaced = append(unplaced, members[i])
 		}
 	}
-	if len(unplaced) > 0 {
+	if len(unplaced) > 1 && len(req.Networks) > 0 {
+		// Private VXLANs allow separate placement. Share one catalog snapshot
+		// per node even when the deployment has many instances.
+		facts := make(placementFacts)
+		for i := range members {
+			if members[i].Node != "" {
+				continue
+			}
+			name, status, code, err := facts.pick(members[i : i+1])
+			if err != nil {
+				return schema.ClusterEnvironmentRecord{}, status, code, fmt.Errorf("instance %q: %w", members[i].Name, err)
+			}
+			members[i].Node = name
+		}
+	} else if len(unplaced) > 0 {
 		name, status, code, err := pickClusterEnvironmentNode(unplaced)
 		if err != nil {
 			return schema.ClusterEnvironmentRecord{}, status, code, err
@@ -463,7 +478,13 @@ const (
 	placementNative
 )
 
+type placementFacts map[string]schema.NodeFacts
+
 func pickClusterEnvironmentNode(members []schema.ClusterEnvironmentMember) (string, int, string, error) {
+	return make(placementFacts).pick(members)
+}
+
+func (cache placementFacts) pick(members []schema.ClusterEnvironmentMember) (string, int, string, error) {
 	best, rank := "", placementIncompatible
 	for _, node := range service.SERVICE.Cluster.List() {
 		if node.Disabled || node.Status.Drain || node.Status.State == schema.NodeStateDraining || node.Status.Quarantined || node.Status.Maintenance ||
@@ -474,7 +495,7 @@ func pickClusterEnvironmentNode(members []schema.ClusterEnvironmentMember) (stri
 			node.Status.State == schema.NodeStateUnreachable {
 			continue
 		}
-		if score := environmentPlacement(node, members); score > rank {
+		if score := cache.rank(node, members); score > rank {
 			best, rank = node.Name, score
 			if rank == placementNative {
 				break
@@ -488,17 +509,23 @@ func pickClusterEnvironmentNode(members []schema.ClusterEnvironmentMember) (stri
 		fmt.Errorf("no ready node can host the environment")
 }
 
-func environmentPlacement(node schema.ClusterNode, members []schema.ClusterEnvironmentMember) int {
+func (cache placementFacts) rank(node schema.ClusterNode, members []schema.ClusterEnvironmentMember) int {
 	for _, member := range members {
 		if len(member.DataDisks) > 0 && !slices.Contains(node.Capabilities, schema.EnvironmentDataDisksCapability) {
 			return placementIncompatible
 		}
 	}
-	facts := schema.NodeFacts{}
-	ctx, cancel := context.WithTimeout(context.Background(), clusterReadTimeout)
-	defer cancel()
-	if err := nodeRequestJSONContext(ctx, node, http.MethodGet,
-		"/api/v1/node/facts?include=catalog", nil, &facts, clusterReadTimeout); err != nil || facts.Catalog == nil {
+	facts, ok := cache[node.Name]
+	if !ok {
+		ctx, cancel := context.WithTimeout(context.Background(), clusterReadTimeout)
+		defer cancel()
+		if err := nodeRequestJSONContext(ctx, node, http.MethodGet,
+			"/api/v1/node/facts?include=catalog", nil, &facts, clusterReadTimeout); err != nil {
+			facts = schema.NodeFacts{}
+		}
+		cache[node.Name] = facts
+	}
+	if facts.Catalog == nil {
 		return placementNoCatalog
 	}
 	rank := placementNative
@@ -760,11 +787,15 @@ func requestedClusterEnvironment(w http.ResponseWriter, r *http.Request) (schema
 
 // ClusterEnvironment returns one managed environment record.
 func (Cluster) ClusterEnvironment(w http.ResponseWriter, r *http.Request) {
-	_, record, ok := requestedClusterEnvironment(w, r)
+	user, record, ok := requestedClusterEnvironment(w, r)
 	if !ok {
 		return
 	}
 	items := []schema.ClusterEnvironment{managedClusterEnvironmentItem(record)}
+	if record.EnvRevision > 0 {
+		def, found := clusterEnvironmentDefinitionStore().Get(record.Environment)
+		items[0].Detached = !found || def.ID != record.EnvID || !definitionVisible(user, def.Owner, false)
+	}
 	enrichEnvironmentBootstrap(r.Context(), items, clusterReadTimeout)
 	ResponseJson(w, items[0])
 }
@@ -1186,6 +1217,7 @@ func managedClusterEnvironmentItem(record schema.ClusterEnvironmentRecord) schem
 		}
 	}
 	return schema.ClusterEnvironment{
+		EnvRevision: record.EnvRevision,
 		Node:        node,
 		Environment: env,
 		Managed:     true,

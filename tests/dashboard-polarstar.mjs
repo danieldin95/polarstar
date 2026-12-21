@@ -43,6 +43,8 @@ function renderShell(role, scopes = "") {
         /\{\{\s*if eq \.User\.Type "admin"\s*\}\}([\s\S]*?)\{\{\s*end\s*\}\}/g,
         (_, block) => (admin ? block : ""));
     return html
+        .replaceAll("{{.OpenLANEnabled}}", String(admin))
+        .replaceAll("{{.OpenLANConfigurable}}", String(admin))
         .replaceAll("{{.User.Name}}", admin ? "admin" : "guest")
         .replaceAll("{{.User.Type}}", role)
         .replaceAll("{{.User.ScopeAttr}}", scopes)
@@ -240,12 +242,14 @@ const olNodes = {
     "node-b": {prefix: "192.168.251.0/24", nexthop: "100.100.5.250"},
 };
 const olVPN = {listen: "100.100.5.254:1194", subnet: "192.168.232.0/24", protocol: "tcp", state: "running"};
-const olState = nodes => ({snat: "openvpn", openvpn: olVPN, routes: nodes.map(name => ({
+const olState = nodes => ({consolePort: "10000", bridgeAddress:"192.168.231.1/24", snat: "openvpn", openvpn: olVPN, routes: nodes.map(name => ({
     ...olNodes[name], metric: 600, nexthop: name === "node-a" ? "192.168.231.1" : "100.100.5.250",
 })), hostPolicy: {nodes: olNodes, vpn: olVPN.subnet}});
 let olCurrent = olState(Object.keys(olNodes));
 let olVisible = false;
 let olMissing = false;
+let olConfigured = true;
+let olEnabled = true;
 let olLease = {account:"admin@polar", exists:false, expired:false};
 const olConnection = {url: "https://127.0.0.1:10000", network: "polar", bridge: "192.168.231.1/24"};
 let memberLog = "booting\n".repeat(100);
@@ -279,6 +283,18 @@ const mime = {".js": "text/javascript", ".css": "text/css", ".json": "applicatio
 function reply(res, value, status = 200) {
     res.writeHead(status, {"Content-Type": "application/json"});
     res.end(JSON.stringify(value));
+}
+
+function replyCatalog(res, url, data) {
+    if (!process.argv.includes("--catalog-pages")) return reply(res, data);
+    const tasks = url.pathname.endsWith("/node-tasks");
+    const total = tasks ? 1003 : 23;
+    const offset = Number(url.searchParams.get("offset"));
+    const limit = Number(url.searchParams.get("limit")) || 100;
+    const items = Array.from({length: total}, (_, i) => data.items[i] || {
+        ...data.items[0], [tasks ? "id" : "name"]: "extra-" + (i + 1),
+    }).slice(offset, offset + limit);
+    reply(res, {items, metadata:{total, offset, size:items.length}});
 }
 
 const server = createServer(async (req, res) => {
@@ -329,19 +345,15 @@ const server = createServer(async (req, res) => {
     requests.push({method: req.method, path: pathname + url.search, body, role,
         contentType: req.headers["content-type"] || ""});
     if (pathname.startsWith("/api/v1/cluster/openlan/connection")) {
-        if (req.method === "GET") reply(res, olConnection);
+        if (req.method === "GET") reply(res, olEnabled ? olConnection : {...olConnection, manual: true, url: ""});
         else if (pathname.endsWith("/create")) {
             olMissing = false;
             reply(res, {connected: true});
         } else if (olMissing) reply(res, {error: {code: "openlan_network_missing"}}, 422);
-        else reply(res, {connected: true});
-        return;
-    }
-    if (pathname === "/api/v1/cluster/openlan/plan") {
-        const input = JSON.parse(body);
-        const desired = olState(input.nodes);
-        desired.openvpn = {...olVPN, listen: input.listen.replace(/^:/, "0.0.0.0:")};
-        reply(res, {current: olCurrent, desired, revision: "test-plan"});
+        else {
+            if (req.method === "PUT") olEnabled = olConfigured = true;
+            reply(res, {connected: true});
+        }
         return;
     }
     if (pathname === "/api/v1/cluster/openlan/lease") {
@@ -367,8 +379,14 @@ const server = createServer(async (req, res) => {
         return;
     }
     if (pathname === "/api/v1/cluster/openlan") {
-        if (olMissing) return reply(res, {error: {code: "openlan_network_missing"}}, 422);
-        if (req.method === "PUT") olCurrent = olState(JSON.parse(body).nodes);
+        if (!olEnabled) return reply(res, {}, 404);
+        if (!olConfigured) return reply(res, {error: {code: "openlan_unavailable"}}, 503);
+        if (olMissing) return reply(res, {error: {code: "openlan_network_missing"}}, 502);
+        if (req.method === "PUT") {
+            const input = JSON.parse(body);
+            if (input.listen === "invalid") return reply(res, {error: {code: "invalid_openlan_plan", message: "Invalid listener"}}, 422);
+            olCurrent = olState(input.nodes);
+        }
         reply(res, olCurrent);
         return;
     }
@@ -614,7 +632,7 @@ const server = createServer(async (req, res) => {
             return;
         }
         if (pathname.endsWith("/proxy/api/v1/template")) {
-            reply(res, {name: "tpl-new", version: "v1", image: "ubuntu"}, 201);
+            reply(res, {name: "tpl-new", version: "v1", image: "ubuntu", consolePasswordSet: !!JSON.parse(body).consolePassword}, 201);
             return;
         }
         if (pathname.endsWith("/proxy/api/v1/secret")) {
@@ -746,6 +764,44 @@ const server = createServer(async (req, res) => {
         reply(res, {code: 0, message: "success"});
         return;
     }
+    if (req.method === "POST" && pathname === "/api/v1/cluster/envs" && JSON.parse(body).name === "taken") {
+        return reply(res, {error: {code: "already_exists", message: "environment already exists"}}, 409);
+    }
+    if (req.method === "POST" && pathname.startsWith("/api/v1/cluster/envs/")) {
+        if (pathname === "/api/v1/cluster/envs/other/deployments/run-c/renew") {
+            const {ttl} = JSON.parse(body);
+            if (ttl === "1d") return reply(res, {error: {
+                code: "invalid_ttl", message: "renewal must extend the current expiry",
+            }}, 422);
+            assert.equal(ttl, "90d");
+            environments[0].expiresAt = new Date(Date.now() + 90 * 86400000).toISOString();
+            return reply(res, {name:"run-c", expiresAt:environments[0].expiresAt});
+        }
+        if (pathname.endsWith("/import")) {
+            const {ref, path} = JSON.parse(body);
+            if (!ref) return reply(res, {files:[]});
+            if (path === "env.web.json") return reply(res, {files:[{path,draft:{name:"web",parameters:{template:"web"}}}]});
+            return reply(res, {files:[
+                {path:"env.bad.json",error:"Invalid manifest"},
+                {path:"env.ceph.json",draft:{name:"ceph",parameters:{template:"ubuntu"}}},
+                {path:"env.project.json",draft:{name:"repo-env",parameters:{template:"ubuntu", ttl:"3h",
+                    project:{url:"https://example.org/demo.git"},
+                    members:[{name:"db", labels:{role:"db"}}, {name:"web", dataDisks:[]}]}}},
+                {path:"env.web.json"}
+            ]});
+        }
+        if (pathname.endsWith("/placement")) {
+            const members = pathname.includes("/shared/") ? ["db","web"] : [];
+            return reply(res, {nodes:["node-a","node-b"], members, envRevision:3, envId:"saved-id",
+                defaults:{template:"ubuntu", clone:"linked", ttl:"4h", sshKeys:["ssh-ed25519 AAAABASE"],
+                    project:{url:"https://example.org/app.git", ref:"main", path:"/srv/app", postCreate:"./start",
+                        auto:{url:"https://example.org/auto.git",dir:".star/auto"}},
+                    members:members.map(name => ({name,labels:{role:name},dataDisks:[]})),
+                    networks:[{name:"lab",prefix:"10.16.0.0/24",mtu:1400}]}});
+
+        }
+        if (pathname.endsWith("/deployments")) return reply(res, {taskId: "ct-test"}, 202);
+    }
     if (req.method !== "GET") {
         // One datastore and one volume removal fail so the partial-failure
         // summary can be verified on both tables.
@@ -815,6 +871,41 @@ const server = createServer(async (req, res) => {
         res.end(lines.join("\n") + "\n");
         return;
     }
+    if (req.method === "GET" && (pathname.startsWith("/api/v1/cluster/envs") ||
+        pathname === "/api/v1/cluster/deployments")) {
+        const envs = ["shared", "other"].map((name, i) => ({
+            name, owner: "admin", revision: 3, createdAt:"2026-12-21T03:36:58Z",
+            parameters: i ? {template:"ubuntu"} : {
+                template:"ubuntu-24.04", ttl:"4h", dataDisks:[{sizeGiB:8}],
+                project:{url:"git@example.org:app.git", ref:"main", auth:{type:"ssh_deploy_key",secretRef:"ci-key"}, postCreate:"./start"},
+                members:[{name:"db",labels:{role:"db"}},{name:"web",dataDisks:[],clone:"full",labels:{role:"web"}}],
+                networks:[{name:"app-net",prefix:"10.16.0.0/24",provider:"vxlan-mesh",mtu:1450}],
+            }, deploymentCount: i ? 1 : 2,
+        }));
+        const runs = ["run-a", "run-b", "run-c"].map((name, i) => ({
+            ...environments[0], name, owner: "admin", environment: i === 2 ? "other" : "shared",
+            envRevision: i + 1, spec: {},
+        }));
+        const [, , , , resource, env, child, run] = pathname.split("/");
+        if (resource === "deployments") {
+            const items = runs.map(({name, environment, envRevision, owner, members, taskId, state}) =>
+                ({name, environment, envRevision, owner, members, taskId,
+                    state: name === "run-b" ? "failed" : name === "run-c" ? "creating" : state}));
+            return reply(res, {items, total: items.length});
+        }
+        if (!env) return reply(res, {items: envs, total: envs.length});
+        if (!child) return reply(res, envs.find(item => item.name === env));
+        const items = runs.filter(item => item.environment === env);
+        if (!run) return reply(res, {items, total: items.length});
+        if (pathname.endsWith("/log")) {
+            return reply(res, {log: `${run} / ${url.searchParams.get("member")}`});
+        }
+        return reply(res, {...environments[0], name: run, owner: "admin",
+            envRevision: items.find(item => item.name === run)?.envRevision,
+            members: environments[0].members.map((member, i) => ({
+                ...member, ips: ["10.77.0." + (i + 2)], node: i ? "node-b" : "node-a",
+            }))});
+    }
     switch (pathname) {
     case "/api/v1/cluster/instances/g-1":
         reply(res, {
@@ -881,6 +972,11 @@ const server = createServer(async (req, res) => {
     case "/api/v1/cluster/instances/g-1/ssh":
         // This node has no WebSSH link.
         reply(res, {host: "192.168.122.10", port: 22, user: "root"});
+        return;
+    case "/api/v1/cluster/instances/g-4/ssh":
+        assert.equal(url.searchParams.get("node"), "node-b");
+        reply(res, {host: "10.77.0.3", port: 2222, user: "ubuntu",
+            webssh: "/static/sshy/index.html?target=10.77.0.3%3A2222&user=ubuntu"});
         return;
     case "/api/v1/cluster/instances/g-9/ssh":
         reply(res, {host: "192.168.122.10", port: 22, user: "root",
@@ -1013,10 +1109,10 @@ const server = createServer(async (req, res) => {
         ]});
         return;
     case "/api/v1/cluster/health":
-        reply(res, {});
+        reply(res, {generatedAt: "2026-12-21T14:17:04+08:00"});
         return;
     case "/api/v1/cluster/templates":
-        reply(res, {items: [
+        replyCatalog(res, url, {items: [
             {node: "node-a", name: "ubuntu-24.04", image: "ubuntu", arch: "aarch64", version: "v1",
                 owner: "admin", defaultCpu: 2, defaultMem: 2048, protected: false,
                 osFamily: "ubuntu", defaultUser: "ubuntu", minDisk: "10GiB",
@@ -1034,14 +1130,14 @@ const server = createServer(async (req, res) => {
         ]});
         return;
     case "/api/v1/cluster/images":
-        reply(res, {items: [
+        replyCatalog(res, url, {items: [
             {node: "node-a", name: "ubuntu", datastore: "datastore@01", file: "ubuntu.img", arch: "aarch64",
                 owner: "guest", format: "qcow2", size: 104857600, sha256: "abc123", osFamily: "ubuntu",
                 defaultUser: "ubuntu", createdAt: "2026-12-13T10:00:00+08:00"},
         ]});
         return;
     case "/api/v1/cluster/secrets":
-        reply(res, {items: [
+        replyCatalog(res, url, {items: [
             {node: "node-a", name: "ci-key", type: "ssh_deploy_key", owner: "admin", public: false,
                 fingerprint: "SHA256:abc", createdAt: "2026-12-13T10:00:00+08:00",
                 publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA ci-key"},
@@ -1102,7 +1198,7 @@ const server = createServer(async (req, res) => {
         ], total: 2});
         return;
     case "/api/v1/cluster/node-tasks":
-        reply(res, {items: [
+        replyCatalog(res, url, {items: [
             {node: "node-a", id: "t-1", op: "environment.create", target: "env-1",
                 state: "done", progress: 100, createdAt: "2026-12-13T10:00:00+08:00"},
             {node: "node-a", id: "t-2", op: "image.download", target: "ubuntu",
@@ -1158,7 +1254,7 @@ const server = createServer(async (req, res) => {
 const profile = await mkdtemp(resolve(tmpdir(), "polarstar-batch-"));
 let chrome, ws;
 let browserErrors = 0;
-try {
+checks: try {
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
     const url = `http://127.0.0.1:${server.address().port}/#/guests`;
     const guestUrl = `http://127.0.0.1:${server.address().port}/guest/#/guests`;
@@ -1247,6 +1343,780 @@ try {
         {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
     await send("Page.navigate", {url}, sessionId);
     await waitFor("$('#table-body .js-row').length === 3");
+    const settle = () => evaluate(`Promise.all(document.getAnimations()
+        .filter(animation => animation instanceof CSSTransition)
+        .map(animation => animation.finished))`);
+    if (process.argv.includes("--theme")) {
+        const checkTableFrame = (theme, container) => check(
+            theme + " " + container + " insets the table and closes the final row", `(() => {
+                const table = document.querySelector('${container} .card-body-tbl > .table');
+                const frame = table.parentElement.getBoundingClientRect();
+                const card = table.closest('.card, .dash-card');
+                const outer = card.getBoundingClientRect();
+                const header = card.querySelector('.card-header, .dash-card-head').getBoundingClientRect();
+                const box = table.getBoundingClientRect();
+                const first = table.rows[0].cells[0];
+                const last = $(table).find('tbody tr:visible').last()[0].lastElementChild;
+                const start = first.getBoundingClientRect(), end = last.getBoundingClientRect();
+                const style = getComputedStyle(first);
+                return Math.min(frame.left - outer.left, outer.right - frame.right,
+                    frame.top - header.bottom, outer.bottom - frame.bottom) >= 8 &&
+                    start.top === box.top && start.left === box.left &&
+                    Math.abs(end.bottom - box.bottom) <= 1 && end.right === box.right &&
+                    getComputedStyle(table).borderBottom === '1px solid ' + style.borderBottomColor &&
+                    style.borderRightWidth === '1px' && style.borderBottomWidth === '1px';
+            })()`);
+        // Compare rendered colours instead of pinning a particular palette.
+        const luminance = color => color.match(/\d+/g).slice(0, 3).reduce((sum, value, i) => {
+            const channel = Number(value) / 255;
+            const linear = channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+            return sum + linear * [.2126, .7152, .0722][i];
+        }, 0);
+        const contrast = async (selector, surface = selector) => {
+            const [ink, fill] = await evaluate(`[$('${selector}').css('color'), $('${surface}').css('background-color')]`);
+            const a = luminance(ink), b = luminance(fill);
+            assert.ok((Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 4.5,
+                `${selector} has low contrast: ${ink} on ${fill}`);
+        };
+        await check("the console starts dark", `
+            document.documentElement.dataset.theme === 'dark' &&
+            $('#polarstar-theme .bi-sun').is(':visible')`);
+        const canvas = await evaluate("$('body').css('background-color')");
+        assert.ok(luminance(canvas) < .008, "dark theme keeps the near-black canvas");
+        await click("#table-body .js-select");
+        for (const theme of ["dark", "light"]) {
+            if (theme === "light") await click("#polarstar-theme");
+            await settle();
+            await checkTableFrame(theme, "#page-card");
+            await contrast("#page-card .page-head-desc", "#page-card > .card-header");
+            await contrast("#page-card thead th");
+            await contrast("#filter");
+            await check(theme + " row menus are borderless without changing Refresh", `
+                $('#table-body .table-row-more').css('border-top-width') === '0px' &&
+                $('#refresh').css('border-top-width') === '1px'`);
+            await click("#table-body .table-row-more");
+            await check(theme + " expanded row menu stays borderless", `
+                $('#table-body .table-row-menu.show:visible').length === 1 &&
+                $('#table-body .table-row-more[aria-expanded=true]').css('border-top-width') === '0px'`);
+            await click("#table-body .table-row-more");
+            await check(theme + " actions distinguish primary, secondary, destructive and disabled buttons", `
+                $('#table-body .js-select:checked').length === 1 &&
+                $('[data-batch-action=shutdown]').is(':disabled') &&
+                new Set(['#create', '#refresh', '[data-batch-action=delete]', '[data-batch-action=shutdown]']
+                    .map(s => $(s).css('background-color'))).size === 4`);
+            for (const selector of ["#create", "#refresh", "[data-batch-action=delete]"]) {
+                await contrast(selector);
+            }
+        }
+        await evaluate("location.hash = '#/guests/node-a/g-9'");
+        await waitFor("$('#guest-more:visible').length");
+        for (const theme of ["light", "dark"]) {
+            if (theme === "dark") await click("#polarstar-theme");
+            await settle();
+            await check(theme + " guest More has no frame or resting fill", `
+                $('#guest-more').css('border-top-width') === '0px' &&
+                $('#guest-more').css('background-color') === 'rgba(0, 0, 0, 0)'`);
+            await click("#guest-more");
+            await check(theme + " guest More opens without a border", `
+                $('#guest-more-menu.show:visible').length === 1 &&
+                $('#guest-more').css('border-top-width') === '0px'`);
+            await click("#guest-more");
+        }
+        await click("#polarstar-theme");
+        await click("#polarstar-collapse");
+        await click("#polarstar-tabs [data-tab=dashboard]");
+        await waitFor("$('#dashboard-nodes .is-info').length && $('#dashboard-guest-usage .is-ok').length");
+        await check("light theme follows navigation with the rail collapsed", `
+            $('html').hasClass('polarstar-collapsed') && $('#polarstar-theme .bi-moon').is(':visible') &&
+            localStorage.getItem('polarstar.theme') === 'light'`);
+        await evaluate("window.beforeThemeReload = true");
+        await send("Page.reload", {}, sessionId);
+        await waitFor("!window.beforeThemeReload && $('#dashboard-nodes .is-info').length && $('#dashboard-guest-usage .is-ok').length");
+        await check("the desktop refresh action fits beside the Dashboard heading", `
+            $('#dashboard-refresh').offset().top < $('.page-head').offset().top + $('.page-head').outerHeight()`);
+        for (const theme of ["light", "dark"]) {
+            if (theme === "dark") await click("#polarstar-theme");
+            await settle();
+            await checkTableFrame(theme, "#dashboard-node-health");
+            await checkTableFrame(theme, "#dashboard-guest-usage");
+            await check(theme + " dashboard keeps the metrics and matches storage bars to the usage scale", `
+                $('html').css('color-scheme') === '${theme}' &&
+                $('#dashboard-body .dash-kpi').length === 8 &&
+                ['.is-info', '.is-ok'].every(tone =>
+                    $('#dashboard-datastores .progress-bar' + tone).css('background-color') ===
+                    $('#dashboard-nodes ' + tone).css('color'))`);
+            for (const selector of [".dash-kpi-label", ".dash-kpi-value", ".dash-kpi-meta"]) {
+                await contrast(selector, ".dash-kpi");
+            }
+            await contrast("#dashboard-nodes .is-ok", "#dashboard-node-health");
+            await contrast("#dashboard-nodes .is-info", "#dashboard-node-health");
+            await contrast("#dashboard-guest-usage a", "#dashboard-guest-usage");
+            await contrast("#dashboard-refresh");
+        }
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 390, height: 844, deviceScaleFactor: 1, mobile: true}, sessionId);
+        await evaluate("void Object.defineProperty(window, 'localStorage', {get() { throw new Error('blocked'); }})");
+        await click("#polarstar-theme");
+        await check("the narrow console can switch themes without storage", `
+            $('html').css('color-scheme') === 'light' && $('#polarstar-theme').is(':visible') &&
+            document.documentElement.scrollWidth <= innerWidth`);
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
+    if (process.argv.includes("--catalog-pages")) {
+        for (const [tab, text, sections] of [
+            ["templates", "net-a · old-br", "Overview|Resources|Operating system"],
+            ["images", "abc123", "Overview|Operating system|Image file"],
+            ["secrets", "ssh-ed25519", "Overview|Public key"],
+            ["tasks", "image/escore: created", "Overview|Progress|Task items (1)"],
+        ]) {
+            const total = tab === "tasks" ? 1005 : 23;
+            await evaluate(`location.hash = '#/catalog?tab=${tab}'`);
+            await waitFor(`$('#catalog-tabs [data-tab=${tab}]').hasClass('is-active') &&
+                $('#catalog-pager-info').text() === '1–10 / ${total}' && $('#catalog-body tr').length === 10`);
+            await click("#catalog-body tr:first-child .js-catalog-detail");
+            await waitFor("$('#catalog-detail-modal.show').length && !$('#catalog-detail-modal').data('bs.modal')._isTransitioning");
+            await check(tab + " detail groups the record into cards", `
+                $('#catalog-detail-body > .card > .card-header').toArray().map(el => el.textContent).join('|') === '${sections}' &&
+                $('#catalog-detail-body > .card').toArray().every(el =>
+                    parseFloat(getComputedStyle(el).borderTopWidth) > 0 && el.querySelector('.card-body')) &&
+                $('#catalog-detail-body').text().includes('${text}')`);
+            await check(tab + " detail has equal space below the header and above the footer", `(() => {
+                const body = document.querySelector('#catalog-detail-body');
+                const header = body.previousElementSibling.getBoundingClientRect();
+                const footer = body.nextElementSibling.getBoundingClientRect();
+                const top = body.firstElementChild.getBoundingClientRect().top - header.bottom;
+                body.scrollTop = body.scrollHeight;
+                const bottom = footer.top - body.lastElementChild.getBoundingClientRect().bottom;
+                body.scrollTop = 0;
+                return top > 0 && Math.abs(top - bottom) < 1;
+            })()`);
+            await click("#catalog-detail-close");
+            await waitFor("!$('#catalog-detail-modal').is(':visible')");
+            await click("#catalog-select-all");
+            await check(tab + " selects only eligible rows on this page",
+                "$('#catalog-body .js-select:checked').length === $('#catalog-body .js-select:enabled').length && $('#catalog-batch-bar').is(':visible')");
+            await click("#catalog-page-next a");
+            await check(tab + " clears hidden selections on page change", `
+                $('#catalog-pager-info').text() === '11–20 / ${total}' &&
+                !$('#catalog-batch-bar:visible,#catalog-body :checked,#catalog-select-all:checked').length`);
+            await click("#catalog-refresh");
+            await waitFor(`$('#catalog-pager:visible #catalog-pager-info').text() === '11–20 / ${total}'`);
+            await click("#catalog-page-prev a");
+            await evaluate("$('#catalog-page-size').val(20).trigger('change')");
+            await check(tab + " changes page size", "$('#catalog-body tr').length === 20");
+            await click("#catalog-page-next a");
+            if (tab !== "tasks") await check(tab + " shows a partial last page",
+                "$('#catalog-body tr').length === 3 && $('#catalog-page-next').hasClass('disabled')");
+            await evaluate(`$('#catalog-filter').val('extra-${tab === "tasks" ? 1003 : 23}').trigger('input')`);
+            await check(tab + " filters all pages and resets the position",
+                "$('#catalog-pager-info').text() === '1–1 / 1' && $('#catalog-body tr').length === 1");
+            await evaluate("$('#catalog-filter').val('no-match').trigger('input')");
+            await check(tab + " hides pagination on an empty search", "!$('#catalog-pager:visible').length");
+            await evaluate("$('#catalog-filter').val('').trigger('input'); $('#catalog-page-size').val(10).trigger('change')");
+            await click("#catalog-page-next a");
+        }
+        await click("#catalog-tabs [data-tab=auth]");
+        await waitFor("$('#catalog-auth-panel').is(':visible') && !$('#catalog-pager:visible').length");
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
+    if (process.argv.includes("--detail-tabs")) {
+        for (const [path, ready, refresh = "#refresh"] of [
+            ["openlan", "#ol-lease", "#ol-refresh"],
+            ["cluster/node-a", "#node-page-body .res-metric"],
+            ["guests/node-a/g-9", "#guest-actions"],
+            ["networks/node-a/net-a", "#net-overview"],
+            ["datastores/node-a/store-a", "#ds-overview"],
+            ["deployments/other/run-c", "#deployment-status"],
+            ["environments/shared", "#env-parameters"],
+        ]) {
+            await evaluate(`location.hash = '#/${path}'`);
+            await waitFor(`$('${ready}').length && $('${refresh}:visible').length`);
+            if (path === "openlan") {
+                await check("OpenLAN groups overview, account, routes and settings into cards", `
+                    $('#ol-body > .card .ol-overview').length === 1 &&
+                    $('#ol-account.card > #ol-lease').length === 1 &&
+                    $('#ol-form > .card > .card-body-tbl > table').length === 1 &&
+                    $('#ol-form > .card > .card-body #ol-apply').length === 1`);
+            }
+            for (const width of [375, 768, 1440]) {
+                await send("Emulation.setDeviceMetricsOverride",
+                    {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+                await check(`${path} aligns Refresh with the body at ${width}px`, `(() => {
+                    const button = document.querySelector('${refresh}');
+                    const body = button.closest('.card-header').nextElementSibling;
+                    const right = body.getBoundingClientRect().right - parseFloat(getComputedStyle(body).paddingRight);
+                    const box = button.getBoundingClientRect();
+                    return box.right <= innerWidth && Math.abs(box.right - right) < 1;
+                })()`);
+            }
+        }
+        const listFrame = selector => evaluate(`(() => {
+            const frame = document.querySelector('${selector} > .card-body-tbl');
+            const card = frame.closest('.card');
+            const table = frame.querySelector('table');
+            const box = frame.getBoundingClientRect(), outer = card.getBoundingClientRect();
+            const borders = el => [getComputedStyle(el).border, getComputedStyle(el).borderRadius];
+            return [outer.height, box.left - outer.left, outer.right - box.right,
+                borders(card), borders(frame), getComputedStyle(table).borderBottom,
+                table.rows[0].cells[0].getBoundingClientRect().width];
+        })()`);
+        await evaluate("location.hash = '#/networks'");
+        await waitFor("$('#page-card #table-body .js-row').length === 2");
+        await waitFor("$('#access-status #access-lease #ol-download').is(':visible')");
+        await check("Access Network separates the summary from the panel with equal vertical insets", `(() => {
+            const panel = document.querySelector('#access-network');
+            const summary = panel.querySelector('#access-status');
+            const body = summary.parentElement.getBoundingClientRect();
+            const box = summary.getBoundingClientRect();
+            const top = box.top - panel.querySelector('.card-header').getBoundingClientRect().bottom;
+            return top >= 12 && Math.abs(top - (body.bottom - box.bottom)) < 1 &&
+                getComputedStyle(summary).backgroundColor !== getComputedStyle(panel).backgroundColor;
+        })()`);
+        const networkFrame = await listFrame("#page-card > .card-body");
+        for (const [path, prefix, tabs] of [
+            ["datastores/node-a/store-a", "ds", ["volumes"]],
+            ["networks/node-a/net-a", "net", ["ports", "leases"]],
+        ]) {
+            await evaluate(`location.hash = '#/${path}'`);
+            await waitFor(`$('#${prefix}-overview.show.active').length`);
+            for (const tab of tabs) {
+                const pane = "#" + prefix + "-" + tab;
+                await click(pane + "-tab");
+                await waitFor(`$('${pane}.show.active').length && location.hash.endsWith('?tab=${tab}')`);
+                if (tab === "volumes") {
+                    await waitFor("$('#ds-volume-body tr[data-volume]').length === 3");
+                    assert.deepEqual(await listFrame("#ds-volumes"), networkFrame,
+                        "Volumes and Networks share card height, gutters, borders and selection width");
+                    await check("volume navigation and search sit above the table and batch actions", `(() => {
+                        const table = $('#ds-volumes > .card-body-tbl > .table')[0];
+                        const toolbar = $('#ds-volumes > #ds-volume-path-bar.card-body-hdl')[0];
+                        return toolbar.querySelectorAll('#ds-volume-up, #ds-volume-path, #ds-volume-filter').length === 3 &&
+                            toolbar.nextElementSibling.id === 'ds-volume-batch' &&
+                            toolbar.getBoundingClientRect().bottom < table.parentElement.getBoundingClientRect().top &&
+                            getComputedStyle(table).borderBottomStyle === 'solid';
+                    })()`);
+                    await send("Emulation.setDeviceMetricsOverride",
+                        {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+                    await check("scrolling a narrow volume table keeps its toolbar in place", `(() => {
+                        const frame = $('#ds-volumes > .card-body-tbl')[0];
+                        const filter = $('#ds-volume-filter')[0];
+                        const before = filter.getBoundingClientRect();
+                        frame.scrollLeft = 100;
+                        return frame.scrollLeft > 0 && filter.getBoundingClientRect().left === before.left &&
+                            before.left >= 0 && before.right <= innerWidth;
+                    })()`);
+                    await send("Emulation.setDeviceMetricsOverride",
+                        {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+                }
+                await click("#refresh");
+                await waitFor(`$('${pane}.show.active').length`);
+                await check(tab + " survives a detail refresh", `$('${pane}-tab.active').length === 1`);
+                await send("Page.reload", {}, sessionId);
+                await new Promise(done => setTimeout(done, 250));
+                await waitFor(`$('${pane}.show.active').length`);
+                await check(tab + " survives a browser reload", `$('${pane}-tab.active').length === 1`);
+            }
+            await click("#" + prefix + "-overview-tab");
+            await waitFor(`location.hash === '#/${path}' && $('#${prefix}-overview.show.active').length`);
+        }
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
+    if (process.argv.includes("--list-layout")) {
+        const cardHeight = "$('#page-card').outerHeight()";
+        const initial = await evaluate(cardHeight);
+        for (let i = 4; i <= 21; i++) {
+            guests.push({...guests[0], name: "test-" + i, uuid: "g-" + i});
+        }
+        await click("#refresh");
+        await waitFor("$('#table-body .js-row').length === 10");
+        assert.equal(await evaluate(cardHeight), initial);
+        await check("a page of ten guests fits without a vertical table scrollbar", `
+            $('#page-card .card-body-tbl')[0].scrollHeight <= $('#page-card .card-body-tbl')[0].clientHeight`);
+        await evaluate("$('#filter').val('no-match').trigger('input')");
+        await waitFor("!$('#table-body .js-row').length && !$('#pager:visible').length");
+        assert.equal(await evaluate(cardHeight), initial, "empty searches keep the page height");
+        await evaluate("$('#filter').val('').trigger('input'); $('#page-size').val('20').trigger('change')");
+        await waitFor("$('#table-body .js-row').length === 20");
+        await check("larger pages expand without clipping the last row", `
+            ${cardHeight} > ${initial} &&
+            $('#table-body .js-row:last')[0].getBoundingClientRect().bottom <= $('#pager')[0].getBoundingClientRect().top`);
+        await click("#page-next a");
+        await waitFor("$('#table-body .js-row').length === 1");
+        assert.equal(await evaluate(cardHeight), initial, "a short last page keeps the minimum height");
+        await click("#polarstar-tabs [data-tab=cluster]");
+        await waitFor("$('#cluster-updated').text().includes('Updated')");
+        for (const width of [375, 768, 1440]) {
+            await send("Emulation.setDeviceMetricsOverride",
+                {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+            await check("node toolbar keeps the timestamp on one line at " + width + "px", `(() => {
+                const stamp = document.querySelector('#cluster-updated');
+                const range = document.createRange();
+                range.selectNodeContents(stamp);
+                const toolbar = stamp.closest('.list-toolbar-right');
+                return range.getClientRects().length === 1 &&
+                    toolbar.scrollWidth <= toolbar.clientWidth &&
+                    toolbar.getBoundingClientRect().right <= innerWidth;
+            })()`);
+        }
+        for (const [route, selector] of [
+            ["cluster", "#node-body .js-node-row"], ["networks", "#table-body [data-name=net-a]"],
+            ["datastores", "#table-body .js-row"], ["environments", "#table-body [data-name=shared]"],
+            ["deployments", "#table-body [data-name=run-a]"], ["catalog", "#catalog-body tr"],
+            ["audit", "#audit-body .js-audit-row"], ["users", "#display-table .js-user-row"],
+            ["users?tab=tokens", "#users-content [data-select-row]"],
+        ]) {
+            await evaluate(`location.hash = '#/${route}'`);
+            await waitFor(`$('${selector}').length > 0`);
+            await check(route + " uses the shared list height", `(() => {
+                const table = $('${selector}').closest('.card-body-tbl')[0];
+                return table.closest('.card').offsetHeight === ${initial} &&
+                    table.clientHeight >= 10 * 50 + table.querySelector('thead').offsetHeight &&
+                    getComputedStyle(table.closest('.card-body')).maxHeight === 'none';
+            })()`);
+        }
+        await send("Page.navigate", {url: new URL("/guest/#/tokens", url).href}, sessionId);
+        await waitFor("$('#access-tokens').text().includes('guest-own')");
+        await check("self-service tokens use the shared height", `$('#access-tokens .card').outerHeight() === ${initial}`);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await click("#polarstar-tabs [data-tab=guests]");
+        await waitFor("$('#table-body .js-row').length === 10");
+        await check("narrow lists keep horizontal scrolling inside the table", `(() => {
+            const table = document.querySelector('#page-card .card-body-tbl');
+            return table.getBoundingClientRect().right <= innerWidth && table.scrollWidth > table.clientWidth &&
+                table.clientHeight >= table.scrollHeight;
+        })()`);
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
+    if (process.argv.includes("--env-menu")) {
+        await check("only the active VM logo is in color on the guests page", `
+            $('[data-tab=guests] img').css('filter') === 'none' &&
+            $('[data-tab=catalog] img').css('filter').includes('grayscale')`);
+        await click("#polarstar-tabs [data-tab=dashboard]");
+        await waitFor("$('#dashboard-deployments').is(':visible')");
+        await check("Dashboard counts visible project deployments by state", `
+            $('#dashboard-deployments .dash-card-title strong').text() === '3' &&
+            ['ready','failed','creating','deleting'].map(key =>
+                $('#dashboard-deployments [data-deployment-state='+key+'] strong').text()).join(',') === '1,1,1,0'`);
+        await click("#dashboard-deployments");
+        await waitFor("$('#table-body tr[data-environment=shared]').length === 2");
+        const environmentHeader = await evaluate("$('#page-card .page-head').first().text().trim()");
+        await check("both tabs describe Environment", `
+            $('#page-card .page-head-title').text().trim() === 'Environment' &&
+            $('#page-card .page-head-desc').text().includes('instances, networks and Git repositories')`);
+        await check("the Environment entry remains active for the project deployments tab", `
+            $('#polarstar-tabs [data-tab=environments]').attr('aria-current') === 'page' &&
+            !$('#polarstar-tabs [data-tab=deployments],#env-submenu').length &&
+            $('#environment-tabs .devices-tab.is-active').text().trim() === 'Project Deployments'`);
+        const checkEnvironmentTab = () => check("the selected dark Environment tab uses a neutral underline", `
+            $('#environment-tabs .is-active').css('border-bottom-color') === $('#refresh').css('border-bottom-color') &&
+            $('#environment-tabs .is-active .bi').css('color') === $('#refresh').css('color')`);
+        await checkEnvironmentTab();
+        await click("#environment-tabs [data-tab=environments]");
+        await waitFor("$('#table-body tr[data-name=shared]').length === 1");
+        await checkEnvironmentTab();
+        await check("dark parameter actions match Refresh", `
+            $('#create').css('background-color') === $('#refresh').css('background-color')`);
+        await click("#polarstar-theme");
+        await waitFor("$('#create').css('background-color') !== $('#refresh').css('background-color')");
+        await click("#polarstar-theme");
+        await waitFor("$('#create').css('background-color') === $('#refresh').css('background-color')");
+        assert.equal(await evaluate("$('#page-card .page-head').first().text().trim()"), environmentHeader);
+        await check("Environment Parameters use Catalog-style tabs and show the owner and template", `
+            $('#environment-tabs.devices-subnav .devices-tab.is-active').text().trim() === 'Environment Parameters' &&
+            $('#table-body tr[data-name=shared]').text().includes('admin') &&
+            $('#table-body tr[data-name=shared]').text().includes('ubuntu')`);
+        await check("the list includes instance names and counts",
+            "$('#table-body tr[data-name=shared] [data-env-instances]').text().trim().replace(/\\s+/g,' ') === '2 db, web'");
+        const checkCreatePosition = () => check("Create Environment sits on the right after Refresh", `(() => {
+            const create = document.querySelector('.list-toolbar-right #env-import + #create');
+            if (!create) return false;
+            const rect = create.getBoundingClientRect();
+            const refresh = document.querySelector('#refresh').getBoundingClientRect();
+            const edge = document.querySelector('#page-card .card-body-tbl').getBoundingClientRect().right;
+            const git = document.querySelector('#env-import').getBoundingClientRect();
+            return (git.top >= refresh.bottom || git.left >= refresh.right) &&
+                (rect.top >= git.bottom || rect.left >= git.right) && Math.abs(rect.right - edge) < 3;
+        })()`);
+        await checkCreatePosition();
+        await click("#env-import");
+        await check("Git import starts with a root scan on the default branch", `
+            !$('#env-import-all').is(':visible') && !$('#env-import-ref').val() &&
+            !$('[data-import-json]').is(':visible') && $('#env-import-modal').text().includes('env.<project>.json')`);
+        await evaluate("$('#env-import-url').val('https://example.org/repo.git')");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("$('[data-import-error]:visible').length && $('#env-import-ref:enabled').length");
+        await check("no matches leaves the repository editable", "$('[data-import-error]').text().includes('repository root')");
+        await evaluate("$('#env-import-ref').val('lab')");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("$('#env-import-files [data-import-row]').length === 4");
+        assert.deepEqual(JSON.parse(requests.findLast(r => r.path.endsWith('/envs/import')).body),
+            {url:"https://example.org/repo.git",ref:"lab"});
+        assert.equal(count(requests, "POST", "/cluster/envs/import"), 2);
+        await check("every file has a checkbox and invalid manifests are disabled", `
+            $('[data-import-check]').length === 4 && !$('[data-import-check]:checked').length &&
+            $('[data-import-row]').first().text().includes('Invalid manifest') &&
+            $('#env-import-check-0').is(':disabled') && $('#env-import-modal [type=submit]').is(':disabled')`);
+        await click("#env-import-all");
+        await check("select all includes only eligible files", `
+            $('[data-import-check]:checked').length === 3 && $('[data-import-count]').text() === '3 selected'`);
+        await click("#env-import-all");
+        await check("clearing the selection disables import", "$('#env-import-modal [type=submit]').is(':disabled')");
+        await click("#env-import-check-2");
+        await check("a partial selection marks the header checkbox indeterminate", "$('#env-import-all').prop('indeterminate')");
+        await click("#env-import-check-2 ~ [data-import-edit]");
+        await waitFor("$('#env-import-json-2:visible').length");
+        const draft = await evaluate("JSON.parse($('#env-import-json-2').val())");
+        assert.equal(draft.members[0].labels.role,"db");
+        const sshDraft = {...draft, project:{url:"git@example.org:demo.git"}};
+        await evaluate(`$('#env-import-json-2').val(${JSON.stringify(JSON.stringify(sshDraft))}).trigger('input')`);
+        await waitFor("$('#import-key-2:visible option[value=ci-key]').length === 1");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("$('#env-import-check-2 ~ [data-import-status]').text().includes('deploy key')");
+        await check("switching imported parameters to SSH exposes the deploy key selector",
+            "$('#import-key-2').is(':visible') && !$('#import-key-2').val()");
+        await evaluate("$('#env-import-json-2').val('[]').trigger('input')");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("$('[data-import-error]:visible').length === 1 && $('#env-import-modal [type=submit]:enabled').length");
+        const imported = () => requests.filter(r => r.method === "POST" && r.path.endsWith("/cluster/envs"))
+            .map(r => JSON.parse(r.body));
+        assert.equal(imported().length, 0);
+        draft.ttl = "5h";
+        await evaluate(`$('#env-import-json-2').val(${JSON.stringify(JSON.stringify(draft))}).trigger('input');
+            $('#env-import-check-2 ~ [data-import-name]').val('taken')`);
+        await click("#env-import-check-2 ~ [data-import-edit]");
+        await click("#env-import-check-3");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("$('#env-import-check-3:disabled').length && $('#env-import-modal [type=submit]:enabled').length");
+        await check("a conflict keeps the failed item selected while the next file imports", `
+            $('#env-import-check-2:checked').length && $('[data-import-check]:checked').length === 1 &&
+            $('#env-import-check-2 ~ [data-import-status]').text() === 'environment already exists' &&
+            $('#env-import-check-3 ~ [data-import-status]').text() === 'Imported'`);
+        assert.deepEqual(imported(), [{name:"taken",parameters:draft},{name:"web",parameters:{template:"web"}}]);
+        await evaluate("$('#env-import-check-2 ~ [data-import-name]').val('custom-lab')");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("!$('#env-import-modal').length && $('#table-body tr[data-name=shared]').length");
+        assert.deepEqual(imported().slice(2), [{name:"custom-lab",parameters:draft}]);
+        assert.equal(count(requests,"POST","/deployments"),0);
+        console.log("PASS retry preserves edits and excludes successful and unselected files");
+        await click("#create");
+        await waitFor("$('#create-env-template:enabled option').length > 0");
+        await click("#create-env-add-member");
+        await check("saving parameters does not ask for placement", `
+            $('#create-modal [data-env-member-row]').length === 1 &&
+            !$('#create-env-node,#create-modal [name=memberNode]').length`);
+        await evaluate(`$('#create-env-name').val('auto-lab').trigger('input');
+            $('#create-modal [name=memberName]').val('worker').trigger('input');
+            $('#create-env-project').val('https://example.org/app.git').trigger('input')`);
+        await click("#env-wizard-next");
+        await evaluate("$('#create-env-project').val('git@example.org:app.git').trigger('input')");
+        await click("#env-wizard-next");
+        await check("the create wizard requires a deploy key for SSH", `
+            !$('#create-env-pane-repository').hasClass('d-none') && $('[data-environment-error]:not(.d-none)').text().includes('deploy key')`);
+        await evaluate("$('#create-env-project').val('https://example.org/app.git').trigger('input')");
+        for (let i = 0; i < 2; i++) await click("#env-wizard-next");
+        await click("#env-wizard-submit");
+        await waitFor("!$('#create-modal').is(':visible')");
+        const saved = JSON.parse(requests.findLast(r => r.method === "POST" && r.path.endsWith("/cluster/envs")).body);
+        assert.equal(saved.parameters.members.length, 2);
+        assert.ok(!("node" in saved.parameters) && saved.parameters.members.every(member => !("node" in member)));
+        await waitFor(`$('#table-body a[href="#/environments/shared"]').length === 1`);
+        await click('#table-body a[href="#/environments/shared"]');
+        await waitFor("$('#env-actions [data-action=deploy]').length");
+        await check("dark Deploy and Clone are neutral and Delete stays distinct", `
+            ['deploy', 'clone'].every(action => $('#env-actions [data-action='+action+']').css('background-color') ===
+                $('#refresh').css('background-color')) &&
+            $('#env-actions [data-action=delete]').css('background-color') !== $('#refresh').css('background-color')`);
+        await waitFor("$('#env-parameter-instances [data-instance-size]').first().text().includes('2 vCPU')");
+        await check("template resources show memory, image and minimum disk", `
+            ['2 GiB','ubuntu','10GiB'].every(x => $('#env-parameter-instances [data-instance-size]').first().text().includes(x))`);
+        await check("environment detail cards group each heading with its content", `
+            $('#env-body > section.env-detail-card > h3.card-header').toArray().map(el => el.textContent).join('|') ===
+                'Overview|Instances|Environment networks|Project|Deployments' &&
+            $('#env-body > section.env-detail-card').toArray().every(el =>
+                el.querySelector(':scope > .card-body') && parseFloat(getComputedStyle(el).borderTopWidth) > 0)`);
+        await check("configuration details show lifetime, disk inheritance and networks without a runtime task", `
+            $('#env-subtitle').text() === 'Environment Parameters' &&
+            $('#env-parameters').text().includes('4h') && !$('#env-task-state').length &&
+            $('#env-parameter-instances tbody tr').length === 2 &&
+            ['8 GiB','role=db','Linked clone','app-net'].every(x => $('#env-parameter-instances tbody tr:first').text().includes(x)) &&
+            ['None','Full clone'].every(x => $('#env-parameter-instances tbody tr:last').text().includes(x)) &&
+            ['10.16.0.0/24','1450','vxlan-mesh'].every(x => $('#env-parameter-networks').text().includes(x)) &&
+            $('#env-body').text().includes('~/repo') && !$('#env-body .res-overview').text().includes('—')`);
+        const openPlacement = async () => {
+            await click("#env-actions [data-action=deploy]");
+            await waitFor("$('#environment-deploy-modal.show [data-deploy-next]:visible:enabled').length === 1");
+        };
+        const deploy = async () => {
+            await waitFor("$('#environment-deploy-modal [data-deploy-submit]:visible:enabled').length");
+            await click("#environment-deploy-modal [data-deploy-submit]");
+            await waitFor("!$('#environment-deploy-modal').is(':visible') && $('#env-actions [data-action=deploy]').length");
+            return JSON.parse(requests.findLast(r => r.method === "POST" && r.path.endsWith("/deployments")).body);
+        };
+        await openPlacement();
+        await check("Deploy starts with Previous disabled and Next visible", `
+            $('[data-deploy-prev]').is(':disabled') && $('[data-deploy-next]').is(':visible') &&
+            !$('[data-deploy-submit]').is(':visible') && $('[data-deploy-tab=basics]').hasClass('active')`);
+        await check("Deploy marks required steps and fields and explains both symbols", `
+            $('[data-deploy-tab] .is-required').length === 2 &&
+            $('[data-deploy-tab] .bi-circle').length === 2 &&
+            $('[data-deploy-legend]').text().includes('Optional') &&
+            $('label[for=environment-deploy-name] .is-required').length === 1 &&
+            $('label[for=deploy-template-0] .is-required').length === 1 &&
+            $('label[for=deploy-node-0] .bi-circle').length === 1`);
+        await check("automatic placement is the default for every instance", `
+            $('[data-deploy-member]').length === 2 &&
+            $('[data-deploy-member]').toArray().every(s => s.value === '' && s.options.length === 3)`);
+        await check("deployment opens a copy of all resolved defaults", `
+            $('#deploy-ttl').val() === '4h' && $('#deploy-template-0').val() === 'ubuntu' &&
+            $('#deploy-project-ref').val() === 'main' && $('#deploy-auto-dir').val() === '.star/auto' &&
+            $('#deploy-post').val() === './start' && $('#deploy-ssh-keys').val() === 'ssh-ed25519 AAAABASE'`);
+        await evaluate("$('#deploy-ttl').val('8h'); $('#deploy-node-1').val('node-a')");
+        await click("[data-deploy-reset]");
+        await check("reset restores the copy and clears placement", "$('#deploy-ttl').val() === '4h' && !$('#deploy-node-1').val()");
+        await evaluate(`$('#deploy-node-0').val('node-b'); $('#deploy-node-1').val('node-a');
+            $('#deploy-ttl').val('6h'); $('#deploy-clone-0').val('full'); $('#deploy-prefix-0').val('10.17.0.0/24')`);
+        await click("[data-deploy-next]");
+        await check("Next opens the repository step without submitting", `
+            $('[data-deploy-panel=project]').is(':visible') && $('[data-deploy-prev]').is(':enabled') &&
+            $('label[for=deploy-project-key] .bi-circle').length === 1`);
+        await evaluate("$('#deploy-project-url').val('git@example.org:app.git').trigger('input'); $('#deploy-project-ref').val('develop')");
+        await check("SSH makes the deploy key required", `
+            $('#deploy-project-key').prop('required') && $('label[for=deploy-project-key] .is-required').length === 1`);
+        await click("[data-deploy-next]");
+        await check("deploy blocks SSH repositories until a deploy key is selected",
+            "$('[data-deploy-error]:visible').text().includes('deploy key')");
+        await waitFor("$('#deploy-project-key option[value=ci-key]').length");
+        await evaluate("$('#deploy-project-key').val('ci-key').trigger('change')");
+        await click("[data-deploy-next]");
+        await evaluate("$('#deploy-auto-ref').val('release')");
+        await click("[data-deploy-prev]");
+        await check("Previous keeps the repository URL and selected key", `
+            $('[data-deploy-panel=project]').is(':visible') && $('#deploy-project-ref').val() === 'develop' &&
+            $('#deploy-project-key').val() === 'ci-key'`);
+        await click("[data-deploy-next]");
+        await click("[data-deploy-next]");
+        await check("only the last step shows Deploy", `
+            $('[data-deploy-submit]').is(':visible') && !$('[data-deploy-next]').is(':visible') &&
+            $('[data-deploy-panel=guest]').is(':visible') && $('#deploy-auto-ref').val() === 'release'`);
+        await waitFor("$('[data-deploy-submit]:enabled').length");
+        await settle();
+        await check("dark deployment confirmation uses the Previous button palette", `
+            $('[data-deploy-submit]').css('background-color') === $('[data-deploy-prev]').css('background-color')`);
+        assert.equal(count(requests, "POST", "/deployments"), 0);
+        await check("saved login keys are separate from Git deploy keys", `
+            $('#deployment-keys [data-saved-ssh-key] option').length === 1 &&
+            $('#deployment-keys [data-saved-ssh-key]').val() === 'login-key · node-a'`);
+        await click("#deployment-keys [data-add-saved-key]");
+        await click("#deployment-keys [data-add-saved-key]");
+        await evaluate("$('#deploy-post').val('./custom')");
+        const firstRun = await deploy();
+        assert.deepEqual(firstRun.memberNodes,{db:"node-b",web:"node-a"});
+        assert.equal(firstRun.name,"shared-1");
+        assert.equal(firstRun.envId,"saved-id");
+        assert.equal(firstRun.envRevision,3);
+        assert.equal(firstRun.parameters.ttl,"6h");
+        assert.equal(firstRun.parameters.project.ref,"develop");
+        assert.equal(firstRun.parameters.project.auto.ref,"release");
+        assert.equal(firstRun.parameters.project.postCreate,"./custom");
+        assert.equal(firstRun.parameters.project.auth.secretRef,"ci-key");
+        assert.equal(firstRun.parameters.members[0].clone,"full");
+        assert.deepEqual(firstRun.parameters.members[0].dataDisks,[]);
+        assert.equal(firstRun.parameters.networks[0].prefix,"10.17.0.0/24");
+        assert.deepEqual(firstRun.parameters.sshKeys,["ssh-ed25519 AAAABASE","ssh-ed25519 AAAALOGIN login@test"]);
+        await openPlacement();
+        await check("new deployments restore the original copy and forget previous placement", `
+            $('[data-deploy-member]').toArray().every(s => !s.value) && $('#deploy-ttl').val() === '4h' &&
+            $('#deploy-ssh-keys').val() === 'ssh-ed25519 AAAABASE' && !$('#deploy-project-key').val()`);
+        await evaluate("$('#deploy-node-0').val('node-b')");
+        await click("[data-deploy-auto]");
+        await click('[data-deploy-tab="guest"]');
+        const nextRun = await deploy();
+        assert.equal(nextRun.memberNodes, undefined);
+        assert.equal(nextRun.parameters.project.ref, "main");
+        assert.equal(nextRun.parameters.members[0].clone, undefined);
+        assert.deepEqual(nextRun.parameters.sshKeys, ["ssh-ed25519 AAAABASE"]);
+        await click("#polarstar-tabs [data-tab=environments]");
+        await waitFor("$('#environment-tabs').length");
+        await click("#environment-tabs [data-tab=deployments]");
+        await waitFor("$('#table-body tr[data-environment=shared]').length === 2");
+        await check("inactive Guest VM and Catalog logos are muted", `
+            $('.polarstar-tab-logo').filter((_, img) => getComputedStyle(img).filter.includes('grayscale')).length === 2`);
+        await check("project deployments omit the Env column and keep deployment and instance links", `
+            $('#page-card thead th').length === 7 &&
+            $('#table-body tr[data-name=run-c] td').length === 7 &&
+            !$('#table-body a[href^="#/environments/"]').length &&
+            $('#table-body a[href="#/deployments/other/run-c"]').text() === 'run-c' &&
+            $('#table-body tr[data-name=run-a]').text().includes('node-a') &&
+            $('#table-body tr[data-name=run-a] a[href="#/guests/node-a/g-4"]').text().includes('db-2')`);
+        await evaluate("$('#filter').val('no-such-run').trigger('input')");
+        await check("the empty deployment row spans all seven columns",
+            "$('#table-body td').attr('colspan') === '7'");
+        await evaluate("$('#filter').val('other').trigger('input')");
+        await waitFor("$('#table-body .js-row').length === 1");
+        await click('#table-body a[href="#/deployments/other/run-c"]');
+        await waitFor("$('#env-title').text() === 'run-c' && $('#env-subtitle a').length");
+        await waitFor("$('#env-task-state').text() === 'Completed (100%)'");
+        await check("deployment details lead with runtime data and identify the source revision", `
+            $('#env-subtitle').text() === 'Deployment · other · v3' &&
+            !$('#env-parameters,#env-body [data-deployment]').length &&
+            $('#env-body > section.env-detail-card > h3.card-header').toArray().map(el => el.textContent).join('|') ===
+                'Deployment status|Deployed instances|Allocated networks|Deployed project' &&
+            ['t-1','2 / 2','node-a, node-b'].every(v => $('#deployment-status').text().includes(v))`);
+        await check("deployment rows expose actual placement, IP, state and bootstrap logs", `
+            $('#deployment-instances a[href="#/guests/node-b/g-4"]').text() === 'db-2' &&
+            $('#deployment-instances [data-member-log]').length === 2 &&
+            $('#deployment-instances [data-member-log]').first().text().trim() === 'Bootstrap logs' &&
+            $('#deployment-instances tr:last [data-state=running]').length === 1 &&
+            ['10.77.0.3','node-b','k8s-net','30 GiB'].every(v => $('#deployment-instances tr:last').text().includes(v)) &&
+            $('#env-body').text().includes('10001')`);
+        await click('#deployment-instances [data-member-log="env-1-b"]');
+        await waitFor("$('#envLogModal.show [data-log-output]').text() === 'run-c / env-1-b'");
+        await check("Bootstrap logs identifies the selected instance",
+            "$('#envLogTitle').text() === 'Bootstrap logs · env-1-b'");
+        await click("#envLogModal [data-diag-close]");
+        await click("#deployment-instances tr:last-child [data-member-ssh]");
+        await waitFor("$('#guest-ssh-modal.show #guest-ssh-command').length");
+        await check("SSH access uses the selected instance and its node", `
+            $('#guest-ssh-command').val() === 'ssh -p 2222 ubuntu@10.77.0.3' &&
+            $('[data-ssh-local]').attr('data-ssh-url') === 'ssh://ubuntu@10.77.0.3:2222' &&
+            (() => {
+                const saved = window.open;
+                let target;
+                window.open = url => target = new URL(url, location.href);
+                try { $('[data-ssh-web]').click(); } finally { window.open = saved; }
+                return target?.searchParams.get('node') === 'node-b' && target.searchParams.get('target') === '10.77.0.3:2222';
+            })()`);
+        await waitFor("!$('#guest-ssh-modal').data('bs.modal')._isTransitioning");
+        await click("#guest-ssh-modal [data-dismiss=modal]");
+        await waitFor("!$('.modal-backdrop').length");
+        await check("deployment actions are separate from configuration actions", `
+            $('#env-actions [data-action=renew]').length === 1 &&
+            !$('#env-actions [data-action=clone],#env-actions [data-action=deploy]').length`);
+        await check("dark deployment actions match Refresh", `
+            ['[data-action=renew]', '[data-member-log]', '[data-member-ssh]'].every(selector =>
+                $(selector).css('background-color') === $('#refresh').css('background-color'))`);
+        const checkExpiry = () => check("only the expiry card shows the seven-day warning", `
+            !$('#env-body .alert-warning').length &&
+            $('#deployment-status [data-expiry=soon] .res-metric-label').text().trim() === 'Expires within 7 days' &&
+            $('#deployment-status [data-expiry=soon]').attr('title').includes('Renew before expiry') &&
+            $('#deployment-status [data-expiry=soon]').css('border-top-style') === 'solid' &&
+            $('#deployment-status [data-expiry=soon]').css('border-top-color') !==
+                $('#deployment-status [data-expiry=soon]').css('color')`);
+        await checkExpiry();
+        await click("#polarstar-theme");
+        await settle();
+        await checkExpiry();
+        await check("light Bootstrap logs and SSH access use the normal button palette", `
+            $('html').attr('data-theme') === 'light' && $('#deployment-instances button').toArray().every(button =>
+                ['color', 'background-color', 'border-color'].every(prop => $(button).css(prop) === $('#refresh').css(prop)))`);
+        await click("#polarstar-theme");
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await check("deployment status fits on mobile and instances scroll inside the card", `
+            $('#deployment-status .res-metric').toArray().every(el => el.getBoundingClientRect().right <= innerWidth) &&
+            $('#deployment-instances').css('overflow-x') === 'auto' &&
+            $('#deployment-instances')[0].scrollWidth > $('#deployment-instances')[0].clientWidth &&
+            $('#deployment-instances')[0].getBoundingClientRect().right <= innerWidth`);
+        const renewPath = "/cluster/envs/other/deployments/run-c/renew";
+        await click("#env-actions [data-action=renew]");
+        await waitFor("$('#env-renew-modal.show #env-renew-days:focus').length");
+        await check("renewal opens in a mobile dialog with the deployment and current expiry", `
+            !$('#env-body #env-renew').length &&
+            $('#env-renew-title').text() === 'Renew deployment · run-c' &&
+            $('#env-renew-modal').text().includes($('#deployment-status .res-metric-value:last').text()) &&
+            $('#env-renew-modal [type=submit]')[0].getBoundingClientRect().right <= innerWidth`);
+        await click("#env-renew .modal-footer [data-dismiss]");
+        await waitFor("!$('#env-renew-modal, .modal-backdrop').length && $('#env-actions [data-action=renew]:focus').length");
+        assert.equal(count(requests, "POST", renewPath), 0);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await click("#env-actions [data-action=renew]");
+        await check("renewal accepts only whole days between 1 and 365", `
+            $('#env-renew-days').val() === '365' &&
+            [0,1.5,366].every(n => !$('#env-renew-days').val(n)[0].checkValidity())`);
+        await evaluate("$('#env-renew-days').val(1)");
+        await click("#env-renew [type=submit]");
+        await waitFor("$('#env-renew-error:visible').text().includes('extend the current expiry')");
+        await check("a rejected renewal remains editable inside the dialog", `
+            $('#env-renew-days:enabled').val() === '1' && !$('#env-error:visible').length`);
+        await evaluate("$('#env-renew-days').val(90).trigger('input')");
+        await click("#env-renew [type=submit]");
+        await waitFor("!$('#env-renew-modal,.modal-backdrop').length && $('#deployment-status [data-expiry=\"\"]').length");
+        assert.equal(count(requests, "POST", renewPath), 2);
+        await check("renewal clears the expiry border and closes the dialog", `
+            $('#env-title').text() === 'run-c' && !document.body.classList.contains('modal-open') &&
+            $('#deployment-status [data-expiry]').css('border-top-style') === 'none'`);
+        await click('#env-actions [data-action=delete]');
+        await waitFor("$('#confirm-modal.show').text().includes('run-c')");
+        await click('#confirm-modal [name=cancel-btn]');
+        await waitFor("!$('#confirm-modal').is(':visible')");
+        await check("cancel keeps the deployment and the configuration", `
+            $('#env-title').text() === 'run-c' && $('#env-subtitle a').text() === 'other'`);
+        await click("#env-subtitle a");
+        await waitFor("$('#env-title').text() === 'other' && $('#env-body [data-deployment]').length === 1");
+        await check("configuration links back to its deployment", `
+            $('[data-tab=environments]').attr('aria-current') === 'page' &&
+            $('#env-body a[href="#/deployments/other/run-c"]').length === 1`);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await check("detail cards fit the viewport while wide tables scroll inside them", `
+            $('#env-body > .env-detail-card').length === 3 &&
+            $('#env-body > .env-detail-card').toArray().every(el => el.getBoundingClientRect().right <= innerWidth) &&
+            $('#env-parameter-instances').css('overflow-x') === 'auto' &&
+            $('#env-parameter-instances')[0].scrollWidth > $('#env-parameter-instances')[0].clientWidth`);
+        await openPlacement();
+        await check("Previous and Next stay in view on a narrow display", `
+            $('#environment-deploy-modal .modal-footer .btn:visible').length === 4 &&
+            $('#environment-deploy-modal .modal-footer .btn:visible').toArray().every(button => {
+                const box = button.getBoundingClientRect();
+                return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+            })`);
+        await evaluate("$('#deploy-node-0').val('node-b')");
+        for (let i = 0; i < 3; i++) await click("[data-deploy-next]");
+        const singleRun = await deploy();
+        assert.equal(singleRun.name, "other-1");
+        assert.equal(singleRun.node, "node-b");
+        assert.equal(singleRun.parameters.template, "ubuntu");
+        await click("[data-tab=catalog]");
+        await waitFor("$('[data-tab=catalog]').hasClass('active')");
+        await check("Catalog regains color when selected", `
+            $('[data-tab=catalog] img').css('filter') === 'none' &&
+            $('[data-tab=guests] img').css('filter').includes('grayscale')`);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await click("#polarstar-tabs [data-tab=environments]");
+        await waitFor("$('#environment-tabs a:visible').length === 2");
+        await checkCreatePosition();
+        await check("narrow navigation shows both entries inside the viewport", `
+            $('#environment-tabs a:visible').length === 2 &&
+            $('#environment-tabs a, #env-import, #create').toArray().every(a => a.getBoundingClientRect().right <= innerWidth)`);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await send("Page.navigate", {url: new URL("/reader#/deployments/shared/run-a", url).href}, sessionId);
+        await waitFor("$('#env-title').text() === 'run-a' && $('#env-subtitle a').length");
+        await check("a read-only deep link selects Environments without write actions", `
+            $('#polarstar-tabs [data-tab=environments]').attr('aria-current') === 'page' &&
+            $('#env-subtitle').text() === 'Deployment · shared · v1' &&
+            !$('#env-actions, [data-deployment-action], [data-member-ssh]').length`);
+        await send("Page.navigate", {url: new URL("/reader#/environments", url).href}, sessionId);
+        await waitFor("$('#table-body tr[data-name=shared]').length");
+        await check("read-only users cannot import parameters", "!$('#env-import').length");
+        await send("Page.navigate", {url: new URL("/owner-admin#/deployments", url).href}, sessionId);
+        await waitFor("location.hash === '#/dashboard' && $('#polarstar-tabs').length");
+        await check("users without Env read access see neither deployment stats nor navigation", `
+            !$('#dashboard-deployments, [data-tab=deployments], [data-tab=environments]').length`);
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
+    await waitFor("$('[data-tab=guests] img.polarstar-tab-logo').prop('naturalWidth') > 0");
+    await check("the Guests rail entry and page header share the VM logo", `
+        $('[data-tab=guests] img').attr('src') === '/static/images/guest-vm.svg' &&
+        $('#page-card .page-mark .guest-vm-icon:visible').css('background-image').includes('/images/guest-vm.svg')`);
 
     await check("rail shows the signed-in administrator", `
         $('#polarstar-user').length === 1 &&
@@ -1339,12 +2209,50 @@ try {
         $('#batch-bar').hasClass('d-none') && $('#table-body .js-row').length === 1`);
 
     olVisible = true;
+    olEnabled = false;
+    await evaluate("document.documentElement.dataset.openlanEnabled = 'false'");
     await click('[data-tab="networks"]');
+    await waitFor("$('#access-setup').text().includes('Connection settings') && $('#table-body .js-row').length > 0");
+    await check("disabled deployments show a plain setup hint inside Access Network", `
+        $('#access-network > .card-header #access-title').text().trim() === 'Access Network' &&
+        $('#access-network > .card-body > #access-setup.text-muted:visible:not(.alert)').length === 1 &&
+        $('#access-network').next().is('#page-card') &&
+        !$('#access-status:visible,#access-console:visible,#access-vpn').length &&
+        $('#access-edit:visible').text().trim() === 'Connection settings' &&
+        $('#access-setup').css('background-color') === 'rgba(0, 0, 0, 0)' &&
+        $('#access-setup').css('border-top-width') === '0px'`);
+    await evaluate("location.hash = '#/openlan'");
+    await waitFor("$('#ol-message').text().includes('Connection settings') && $('#ol-edit:visible').length && !$('#ol-refresh:visible').length");
+    await check("the direct OpenLAN setup hint uses plain text", "$('#ol-message.text-muted:not(.alert)').length === 1");
+    assert.ok(!requests.some(r => r.path.includes("/cluster/openlan")));
+    await click("#ol-back");
+    await waitFor("$('#access-edit:visible').length");
+    await click("#access-edit");
+    await waitFor("$('#ol-ca:visible').length && $('#ol-token').prop('required')");
+    await click("#ol-save");
+    await waitFor("$('#ol-feedback').text().includes('API URL and token')");
+    await check("CA is optional and TLS verification is on by default",
+        "!$('#ol-insecure:checked').length && !$('#ol-ca').prop('required') && !$('#ol-ca').prop('disabled')");
+    assert.equal(count(requests, "PUT", "/openlan/connection"), 0);
+    await evaluate(`$('#ol-url').val('https://100.100.5.254:10000'); $('#ol-token').val('test.first')`);
+    await click("#ol-test");
+    await waitFor("$('#ol-feedback').text().includes('Connected to polar')");
+    assert.deepEqual(JSON.parse(requests.findLast(r => r.path.endsWith("/openlan/connection/test")).body),
+        {url: "https://100.100.5.254:10000", token: "test.first", ca: "", insecure: false});
+    await evaluate("$('#ol-ca').val('unused CA')");
+    await click("#ol-insecure");
+    await check("Insecure disables CA entry", "$('#ol-ca').prop('disabled')");
+    await check("testing the first connection does not enable access", "$('#access-setup').is(':visible') && !$('#access-lease').length");
+    await click("#ol-save");
     await waitFor("$('#access-lease').text().includes('admin@polar')");
+    assert.deepEqual(JSON.parse(requests.find(r => r.method === "PUT" && r.path.endsWith("/openlan/connection")).body),
+        {url: "https://100.100.5.254:10000", token: "test.first", ca: "", insecure: true});
+    const afterSetup = requests.length;
     await check("Access Network and Virtual Networks have separate panels", `
+        !$('#access-setup:visible').length &&
         $('#index > #access-network.card + #page-card.card').length === 1 &&
         $('#access-network > .card-header #access-title').text().trim() === 'Access Network' &&
-        $('#access-network > .card-body #access-status').length === 1 &&
+        $('#access-network > .card-body #access-status.card').length === 1 &&
         $('#page-card > .card-header .page-head-title').text().trim() === 'Virtual networks' &&
         $('#page-card > .card-body #table-body').length === 1`);
     await check("Access Network explains private access and offers the first profile", `
@@ -1353,19 +2261,32 @@ try {
         $('#access-status').text().includes('192.168.232.0/24') && $('#access-status').text().includes('192.168.251.0/24') &&
         $('#access-lease #ol-download:visible').text().trim() === 'Download profile' &&
         $('#access-lease').text().includes('24 hours') && !$('#access-lease time').length`);
-    await check("the network name is the only link to OpenLAN", `
+    await check("Access Network shows the bridge in its own column next to published routes", `
+        $('#access-status > #access-bridge + #access-routes').length === 1 &&
+        $('#access-bridge').text().includes('Current bridge address') &&
+        $('#access-bridge').text().includes('192.168.231.1/24') &&
+        $('#access-bridge').offset().left < $('#access-routes').offset().left`);
+    await check("OpenLAN Web Console opens separately while polar links to the internal page", `
+        $('#access-console:visible').text().includes('OpenLAN Web Console') &&
+        $('#access-console').prop('href') === 'https://' + location.hostname + ':10000/' &&
+        $('#access-console').attr('target') === '_blank' && $('#access-console').attr('rel') === 'noopener noreferrer' &&
         $('#access-status a#access-vpn:not(.btn)').text() === 'polar' &&
         !$('#access-network').text().includes('Manage Access') &&
         Math.abs($('#access-title').offset().left - $('#page-card .page-head-title').offset().left) < 1 &&
+        parseFloat($('#access-status').css('padding-left')) ===
+            parseFloat($('#page-card thead th').first().css('padding-left')) &&
         $('#access-vpn').attr('href') === '#/openlan' && $('[href="#/openlan"]').length === 1 &&
-        !$('#access-edit,#ol-renew').length`);
+        $('#access-edit:visible').length === 1 && !$('#ol-renew').length`);
     await click("#access-lease #ol-download");
     await waitFor("$('#ol-download-title').text() === 'Download profile'");
     await click("#ol-download-modal [data-dismiss]");
     const originalRoutes = olCurrent.routes;
+    olCurrent.consoleURL = "https://console.example.org/openlan/";
     olCurrent.routes = originalRoutes.concat([1, 2, 3, 4].map(n => ({prefix: '10.10.' + n + '.0/24'})));
     await click("#refresh");
     await waitFor("$('#access-routes').text().includes('+3')");
+    await check("an explicit console URL overrides the manager hostname and port",
+        "$('#access-console').prop('href') === 'https://console.example.org/openlan/'");
     await check("narrow access summaries wrap route pairs and count the remaining routes", `(() => {
         const block = $('#access-routes').css('width', '220px')[0];
         const routes = block.querySelectorAll('.text-nowrap');
@@ -1373,13 +2294,14 @@ try {
             block.scrollWidth <= block.clientWidth && routes[0].parentElement.textContent === 'node-a · 192.168.236.0/24';
     })()`);
     olCurrent.routes = originalRoutes;
+    delete olCurrent.consoleURL;
     olMissing = true;
     await click("#refresh");
     await waitFor("$('#access-state').text().includes('Network polar is missing')");
     await check("a missing network keeps the management link and clears stale profile actions", `
-        $('#access-vpn:visible').text() === 'polar' && !$('#access-lease,#access-routes,#ol-download').length`);
+        $('#access-vpn:visible').text() === 'polar' && !$('#access-console[href],#access-lease,#access-bridge,#access-routes,#ol-download').length`);
     olMissing = false;
-    assert.ok(!requests.some(r => r.method !== "GET" && r.path.includes("/cluster/openlan")));
+    assert.ok(!requests.slice(afterSetup).some(r => r.method !== "GET" && r.path.includes("/cluster/openlan")));
     const checkAccessButtons = selector => check("dark access actions in " + selector, `(() => {
         const buttons = $('${selector}').find('button:visible, a.btn:visible').get();
         return buttons.length > 0 && buttons.every(button => {
@@ -1389,6 +2311,10 @@ try {
     })()`);
     await click("#access-vpn");
     await waitFor("$('#ol-lease').text().includes('admin@polar')");
+    await check("current bridge address is a separate overview item", `
+        $('.ol-overview > div').length === 5 &&
+        $('.ol-overview > div:contains("Current bridge address") strong').text() === '192.168.231.1/24' &&
+        !$('.ol-overview').prev().text().includes('192.168.231.1/24')`);
     await checkAccessButtons("#openlan");
     await click("#ol-edit");
     await waitFor("$('#ol-url').val() === 'https://127.0.0.1:10000'");
@@ -1406,7 +2332,7 @@ try {
     await waitFor("$('#ol-feedback').text().includes('Network created')");
     await click("#ol-save");
     await waitFor("!$('#ol-connection').length && $('#ol-form input:checked').length === 2");
-    assert.equal(JSON.parse(requests.find(r => r.method === "PUT" && r.path.endsWith("/openlan/connection")).body).token, "test.replace");
+    assert.equal(JSON.parse(requests.findLast(r => r.method === "PUT" && r.path.endsWith("/openlan/connection")).body).token, "test.replace");
 
     await check("OpenLAN stays under Networks without a separate sidebar entry", `
         location.hash === '#/openlan' &&
@@ -1468,11 +2394,22 @@ try {
         $('#ol-listen').val() === ':1194' && $('#ol-lease').text().includes('Lease renewed')`);
     assert.equal(count(requests, "POST", "/cluster/openlan/lease/renew"), 1);
     assert.equal(count(requests, "POST", "/cluster/openlan/profile"), 1);
-    await click("#ol-preview");
-    await waitFor("$('#ol-review.show').text().includes('0.0.0.0:1194') && $('#ol-review').text().includes('all IPv4')");
-    await check("OpenLAN preview separates the SNAT scope and value", "$('#ol-review').text().includes('scope · openvpn')");
-    await checkAccessButtons("#ol-review");
-    await click("#ol-review [data-dismiss]");
+    await check("OpenLAN offers Apply without a preview dialog", `
+        $('#ol-apply:enabled').text().trim() === 'Apply' && !$('#ol-preview,#ol-review').length &&
+        $('#ol-listen-hint').text().includes('all IPv4')`);
+    await evaluate("$('#ol-enabled').val('off').trigger('change')");
+    await check("disabling OpenVPN warns about disconnection inline",
+        "$('#ol-stop-hint:visible').length === 1 && $('#ol-apply').is(':enabled')");
+    await evaluate("$('#ol-enabled').val('on').trigger('change')");
+    const openLANWrites = () => requests.filter(r => r.method === "PUT" && r.path.endsWith("/cluster/openlan"));
+    assert.equal(openLANWrites().length, 0);
+    await evaluate("$('#ol-listen').val('invalid')");
+    await click("#ol-apply");
+    await waitFor("$('#ol-message.alert-danger').length && $('#ol-apply').is(':enabled')");
+    await check("failed apply keeps the edits and restores host policy locks", `
+        $('#ol-listen').val() === 'invalid' && $('#ol-listen').is(':enabled') &&
+        $('#ol-edit,#ol-refresh').filter(':enabled').length === 2 && $('#ol-snat').is(':disabled') &&
+        !$('#ol-stop-hint:visible').length`);
     await evaluate("$('#ol-listen').val('100.100.5.254:1194')");
     await check("OpenLAN shows the two routes and locks the host settings", `
         $('#ol-body').text().includes('100.100.5.254:1194') &&
@@ -1481,17 +2418,13 @@ try {
         $('#ol-snat').val() === 'openvpn' && $('#ol-snat option:selected').text() === 'scope · openvpn' &&
         $('.ol-overview').text().includes('scope · openvpn')`);
     await click('#ol-form input[value="node-b"]');
-    await click("#ol-preview");
-    await waitFor("$('#ol-review.show').text().includes('− 192.168.251.0/24')");
-    await click("#ol-review [data-dismiss]");
-    assert.ok(!requests.some(r => r.method === "PUT" && r.path.endsWith("/cluster/openlan")));
-    await click("#ol-preview");
-    await waitFor("$('#ol-review.show #ol-confirm').length === 1");
-    await checkAccessButtons("#ol-review");
-    await click("#ol-confirm");
+    const beforeApply = openLANWrites().length;
+    await click("#ol-apply");
     await waitFor("$('#ol-form input:checked').length === 1 && $('#ol-message').hasClass('alert-success')");
-    assert.deepEqual(JSON.parse(requests.find(r => r.method === "PUT" && r.path.endsWith("/cluster/openlan")).body),
-        {nodes: ["node-a"], openvpnSubnet: olVPN.subnet, listen: olVPN.listen, snat: "openvpn", revision: "test-plan"});
+    assert.equal(count(requests, "POST", "/cluster/openlan/plan"), 0);
+    assert.equal(openLANWrites().length, beforeApply + 1);
+    assert.deepEqual(JSON.parse(openLANWrites().at(-1).body),
+        {nodes: ["node-a"], openvpnSubnet: olVPN.subnet, listen: olVPN.listen, snat: "openvpn"});
     olVisible = false;
     await click("#ol-back");
     await waitFor("location.hash === '#/networks' && $('#access-lease time').attr('datetime') === '2027-01-15T10:00:00Z'");
@@ -1521,7 +2454,25 @@ try {
         location.hash === '#/networks' && $('#access-lease').text().includes('Lease renewed') &&
         $('#access-lease #ol-renew').is(':enabled')`);
     assert.equal(count(requests, "POST", "/cluster/openlan/profile"), 2);
-    console.log("PASS OpenLAN previews and applies only confirmed route changes");
+    olEnabled = false;
+    await click("#refresh");
+    await waitFor("$('#access-network .card-body #access-setup').is(':visible')");
+    await check("a disabled endpoint leaves only the setup hint in the panel", `
+        !$('#access-status:visible,#access-console:visible,#access-lease').length`);
+    olEnabled = true;
+    olConfigured = false;
+    const leaseRequests = count(requests, "GET", "/cluster/openlan/lease");
+    await click("#refresh");
+    await waitFor("$('#access-state').text().includes('Enter or check the OpenLAN connection settings')");
+    await check("incomplete settings replace cached access details with a setup action", `
+        $('#access-edit').is(':visible') && !$('#access-vpn,#access-console[href],#access-pool,#access-lease,#access-routes').length`);
+    assert.equal(count(requests, "GET", "/cluster/openlan/lease"), leaseRequests);
+    await click("#access-edit");
+    await waitFor("$('#ol-url').val() === 'https://127.0.0.1:10000'");
+    await evaluate("$('#ol-token').val('test.setup')");
+    await click("#ol-save");
+    await waitFor("!$('#ol-connection').length && $('#access-console:visible').length && $('#access-lease time').length");
+    console.log("PASS OpenLAN applies route changes directly");
     await waitFor("$('#table-body .js-row').length === 2 && location.hash === '#/networks'");
     await evaluate(`$('#table-body .js-select').eq(1).prop('checked', true).trigger('change')`);
     await check("network bulk actions follow the state", `
@@ -1575,8 +2526,8 @@ try {
     console.log("PASS partial failures are summarised with the first error");
 
     // Datastore detail: the volume tab has its own selection and batch delete.
-    await evaluate("location.hash = '#/datastores/node-a/store-a'");
-    await waitFor("$('#ds-volume-body tr[data-volume]').length === 3");
+    await evaluate("location.hash = '#/datastores/node-a/store-a?tab=volumes'");
+    await waitFor("$('#ds-volumes.show.active #ds-volume-body tr[data-volume]').length === 3");
     await check("the volume batch bar starts hidden", `$('#ds-volume-batch').hasClass('d-none')`);
     await check("the volume table shows a modified date per row", `
         $('#ds-volume-head th').last().text() === 'Modified at' &&
@@ -1624,7 +2575,7 @@ try {
         assert.ok(paths.some((path) => path.includes("/datastores/store-a/volumes/vol-2?node=node-a")), JSON.stringify(paths));
     }
     console.log("PASS volume deletes are forwarded per node");
-    await waitFor(`${toastText}.includes('1 succeeded, 1 failed') && ${toastText}.includes('volume in use')`);
+    await waitFor(`${toastText}.includes('2 succeeded, 1 failed') && ${toastText}.includes('volume in use')`);
     console.log("PASS volume partial failures are summarised");
     await waitFor("$('#ds-volume-batch').hasClass('d-none')");
 
@@ -1809,14 +2760,17 @@ try {
         $('#node-detail-page').length === 1 &&
         $('#node-page-body .res-overview').length === 5 &&
         $('#node-page-body .res-facts').length === 4 &&
-        $('#node-page-body h3').map((i, el) => $(el).text()).get().join('|') === 'Registration|Runtime|Labels & capabilities|storage' &&
+        $('#node-page-body > section.card > h3.card-header').toArray()
+            .map(el => $(el).clone().children().remove().end().text().trim()).join('|') ===
+            'Overview|Registration|Runtime|Labels & capabilities|Storage' &&
         $('#node-page-body .res-metrics .res-metric').length === 4 &&
         getComputedStyle(document.querySelector('#node-detail-page .card-body')).maxHeight === 'none' &&
         getComputedStyle(document.querySelector('#node-detail-page .res-facts')).display === 'grid' &&
         getComputedStyle(document.querySelector('#node-detail-page .res-facts')).gridTemplateColumns.split(' ').length >= 2 &&
-        getComputedStyle(document.querySelector('#node-detail-page .res-facts .res-fact')).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+        $('#node-page-body > .card').toArray().every(el =>
+            parseFloat(getComputedStyle(el).borderTopWidth) > 0 && el.querySelector(':scope > .card-body')) &&
         $('#node-page-body .res-fact').length >= 15 &&
-        $('#node-page-body').text().includes('node-a') &&
+        $('#node-page-title').text() === 'node-a' &&
         $('#node-page-body').text().includes('site=lab') &&
         $('#node-page-body').text().includes('gpu=a100') &&
         $('#node-page-body').text().includes('aarch64') &&
@@ -1824,7 +2778,11 @@ try {
         $('#node-page-body').text().includes('16 threads') &&
         $('#node-page-body').text().includes('28.70%') &&
         $('#node-page-body').text().includes('62.50%') &&
-        $('#node-page-body').text().includes('datastore@01: 200 / 500 GiB') &&
+        $('#node-page-body .node-store-name').length === 2 &&
+        $('#node-page-body .node-store-name').css('text-transform') === 'none' &&
+        $('#node-page-body .node-store-name:first').text() === 'datastore@01' &&
+        $('#node-page-body .node-store-name').first().next().text() === '200 / 500 GiB' &&
+        $('#node-page-body .node-store-name').last().next().text() === '240 / 300 GiB' &&
         $('#refresh').length === 1 &&
         $('#node-detail-page a[href="#/cluster"]').length === 1`);
     {
@@ -1837,6 +2795,15 @@ try {
             "$('#node-page-body').text().includes('site=lab') && " +
             "$('#node-page-body .res-facts').length === 4");
     }
+    await send("Emulation.setDeviceMetricsOverride",
+        {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+    await check("node detail cards fit narrow screens after refresh", `
+        $('#node-page-body > .card').length === 5 &&
+        $('#node-page-body > .card').toArray().every(card =>
+            card.getBoundingClientRect().right <= innerWidth && card.scrollWidth <= card.clientWidth) &&
+        getComputedStyle(document.querySelector('#node-page-body .res-facts')).gridTemplateColumns.split(' ').length === 1`);
+    await send("Emulation.setDeviceMetricsOverride",
+        {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
     await evaluate("location.hash = '#/cluster'");
     await waitFor("$('#node-body .js-node-row').length === 2");
 
@@ -2604,7 +3571,7 @@ try {
         $('#table-body tr[data-name="env-1"]').attr('data-state') === 'bootstrap_failed' &&
         $('#table-body [data-environment-bootstrap]').text().includes('post-create · Failed · Exit code 42')`);
     await check("environment names link to the dedicated detail page", `
-        $('#create').text().includes('Create environment') &&
+        $('#create').text().includes('Create Environment') &&
         $('#table-body .js-environment-detail').length === 2 &&
         $('#table-body tr[data-name="env-1"] a.js-environment-detail').attr('href') === '#/environments/env-1' &&
         $('#table-body tr[data-name="env-2"] button.js-environment-detail').length === 1`);
@@ -2670,7 +3637,7 @@ try {
         $('#env-body table [data-member-log="env-1-b"]').length === 1 &&
         $('#env-body table').text().includes('k8s-net') &&
         $('#env-actions [data-action=delete]').length === 1`);
-    await check("near expiry is highlighted on the environment", "$('#env-body .alert-warning').text().includes('Expires within 7 days')");
+    await check("near expiry appears on the expiry card", "$('#env-body [data-expiry=soon]').text().includes('Expires within 7 days')");
     for (const width of [1440, 390]) {
         await send("Emulation.setDeviceMetricsOverride",
             {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
@@ -2687,8 +3654,8 @@ try {
         {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
     await click("#env-actions [data-action=renew]");
     await evaluate("$('#env-renew-days').val(90)");
-    await click("#env-renew button");
-    await waitFor("$('#env-actions [data-action=renew]').length === 1 && !$('#env-body .alert-warning').length");
+    await click("#env-renew [type=submit]");
+    await waitFor("$('#env-actions [data-action=renew]').length === 1 && !$('#env-body [data-expiry=soon]').length");
     await waitFor("$('#env-task-state').text() === 'Completed (100%)'");
     await click('#env-body table [data-member-log="env-1-b"]');
     await waitFor("$('#envLogModal.show [data-log-output]').text() === 'worker bootstrap failed'");
@@ -4476,6 +5443,7 @@ try {
         $('#catalog-add-template-image option').map((i, el) => el.value).get().join(',') === 'ubuntu,rocky' &&
         $('#catalog-add-template-version').val() === 'v1' &&
         $('#catalog-add-template-user').val() === 'root' &&
+        $('#template-console-password[type=password][autocomplete=new-password]').val() === '' &&
         $('#catalog-add-template-cpu').val() === '2' &&
         $('#catalog-add-template-mem').val() === '2048' &&
         $('#catalog-add-template-mindisk-unit').val() === 'GiB' &&
@@ -4501,6 +5469,11 @@ try {
     await check("Add template accepts multiple network interfaces", `
         $('#catalog-add-template-networks [data-template-network-row]').length === 2 &&
         $('#catalog-add-template-networks [data-remove-template-network]').prop('disabled') === false`);
+    await evaluate("$('#template-console-password').val(' temporary test ')");
+    await click("#catalog-add-template-submit");
+    await check("a mismatched password keeps the dialog open",
+        "$('#catalog-add-template-modal.show').text().includes('The passwords do not match.')");
+    await evaluate("$('#template-console-confirm').val(' temporary test ')");
     await click("#catalog-add-template-submit");
     {
         const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
@@ -4508,7 +5481,7 @@ try {
         const post = tally.find((item) => item.method === "POST" &&
             item.path === "/api/v1/nodes/node-a/proxy/api/v1/template");
         assert.deepEqual(JSON.parse(post.body), {
-            name: "tpl-new", version: "v1", image: "ubuntu", osFamily: "linux",
+            name: "tpl-new", version: "v1", image: "ubuntu", osFamily: "linux", consolePassword: " temporary test ",
             defaultUser: "root", defaultCpu: 2, defaultMem: 2048, minDisk: "10GiB",
             interfaces: [
                 {network: "net-a", source: "virbr0", model: "virtio"},
@@ -4525,6 +5498,7 @@ try {
     await waitFor("$('#catalog-add-template-modal').hasClass('show') && !$('#catalog-add-template-submit').prop('disabled')");
     await check("clone keeps the source image, settings and ordered virtual networks", `
         $('#catalog-add-template-title').text() === 'Clone template' &&
+        $('#template-console-password').val() === '' && $('#template-console-confirm').val() === '' &&
         $('#catalog-add-template-name').val() === 'ubuntu-24.04-copy' &&
         $('#catalog-add-template-user').val() === 'ubuntu' &&
         $('#catalog-add-template-mindisk').val() === '10' &&
@@ -4719,12 +5693,11 @@ try {
     await waitFor("$('#catalog-body').text().includes('ubuntu-24.04')");
     await click("#catalog-body tr:nth-child(1) .js-catalog-detail");
     await waitFor("$('#catalog-detail-modal').hasClass('show')");
-    await check("template detail renders centered label/value facts and interfaces", `
+    await check("template detail renders grouped facts and interfaces", `
         $('#catalog-detail-title').text() === 'Template details' &&
-        $('#catalog-detail-modal .modal-body').hasClass('detail-kv-only') &&
+        $('#catalog-detail-body > .card').length === 3 &&
         getComputedStyle(document.querySelector('#catalog-detail-modal .modal-dialog')).width === '800px' &&
         getComputedStyle(document.querySelector('#catalog-detail-body dl')).display === 'grid' &&
-        getComputedStyle(document.querySelector('#catalog-detail-body dl')).justifyContent === 'center' &&
         $('#catalog-detail-body').text().includes('ubuntu-24.04') &&
         $('#catalog-detail-body').text().includes('net-a · old-br') &&
         $('#catalog-detail-body').text().includes('10GiB') &&
@@ -5219,7 +6192,7 @@ try {
     await send("Page.navigate", {url: new URL("/runner#/users", url).href}, sessionId);
     await waitFor("location.hash === '#/environments' && $('#table-body').text().includes('env-1')");
     await check("automation login opens Environments and limits navigation to its scopes", `
-        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') === 'dashboard,cluster,guests,datastores,environments,catalog' &&
+        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') === 'dashboard,cluster,guests,datastores,environments,deployments,catalog' &&
         !$('#polarstar-readonly').length && $('#table-body a[href^="#/guests"]').length >= 2 &&
         $('#create').length === 1`);
     await click("#create");
@@ -5544,10 +6517,11 @@ try {
         $('#node-page-body .res-overview').length === 5 &&
         $('#node-page-body .res-facts').length === 4 &&
         $('#node-page-body h3').map((i, el) => $(el).text()).get().includes('Registration') &&
-        $('#node-page-body h3').map((i, el) => $(el).text()).get().includes('storage') &&
+        $('#node-page-body > .card > .card-header').length === 5 &&
+        $('#node-page-body .card-header:last').text().includes('Storage') &&
         getComputedStyle(document.querySelector('#node-detail-page .res-facts')).display === 'grid' &&
         $('#node-page-body .res-fact').length >= 15 &&
-        $('#node-page-body').text().includes('node-a') &&
+        $('#node-page-title').text() === 'node-a' &&
         $('#node-page-body').text().includes('site=lab') &&
         $('#node-page-body').text().includes('gpu=a100') &&
         $('#node-page-body').text().includes('aarch64') &&
@@ -5567,7 +6541,7 @@ try {
     await evaluate("location.hash = '#/networks'");
     await waitFor("$('#table-body .js-row').length === 2");
     await check("guest networks page is read-only", `
-        $('#access-network,#access-vpn').length === 0 && $('#ol-connection').length === 0 &&
+        !$('#access-setup,#access-network,#access-vpn,#access-console,#ol-connection').length &&
         $('#create').length === 0 && $('#batch-bar').length === 0 &&
         $('#table-body .js-select').length === 0 &&
         $('#table-body .table-row-more').length === 0 &&
@@ -5602,7 +6576,7 @@ try {
     await evaluate("location.hash = '#/environments'");
     await waitFor("$('#table-body .js-row').length === 3");
     await check("guest environments page offers create and own-row selection", `
-        $('#create').length === 1 && $('#create').text().includes('Create environment') &&
+        $('#create').length === 1 && $('#create').text().includes('Create Environment') &&
         $('#table-body .js-row').length === 3 &&
         $('#table-body').text().includes('env-guest') &&
         $('#table-body tr[data-name="env-guest"] .js-select').length === 1 &&

@@ -192,8 +192,9 @@ function refreshEnvironmentStats(api, seq) {
             return;
         }
         const total = totalOf(resp);
+        const runs = (resp.items || []).reduce((sum, env) => sum + (Number(env.deploymentCount) || 0), 0);
         setStat("environments", countText(total),
-            `${total} ${I18N.i("environments")}`);
+            `${total} ${I18N.i("env configuration")} · ${runs} ${I18N.i("project deployments")}`);
     }, () => {
         if (seq === statsSeq) {
             unavailable("environments");

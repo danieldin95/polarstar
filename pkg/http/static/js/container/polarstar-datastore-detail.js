@@ -201,7 +201,8 @@ export class DataStoreDetail extends PolarStarPage {
         $(this.id("#ds-subtitle")).text(view.typeText);
         $(this.id("#ds-state")).attr("class", `res-state ${view.stateClass}`)
             .attr("data-state", state).text(view.stateLabel);
-        $(this.id("#ds-body")).html(this.compile(this.detailTemplate, view));
+        const body = $(this.id("#ds-body")).html(this.compile(this.detailTemplate, view));
+        this.bindDetailTabs(body);
     }
 
     // A read-only session browses the volume list (including directories) but
@@ -216,10 +217,10 @@ export class DataStoreDetail extends PolarStarPage {
         <div class="card-tab">
             <ul class="nav nav-pills justify-content-start pb-1 card-header" role="tablist">
                 <li class="nav-item" role="presentation">
-                    <a class="nav-link active" id="ds-overview-tab" data-toggle="pill" href="#ds-overview" role="tab">{{'overview' | i}}</a>
+                    <a class="nav-link active" id="ds-overview-tab" data-detail-tab="overview" data-toggle="pill" href="#ds-overview" role="tab">{{'overview' | i}}</a>
                 </li>
                 <li class="nav-item" role="presentation">
-                    <a class="nav-link" id="ds-volumes-tab" data-toggle="pill" href="#ds-volumes" role="tab">{{'volumes' | i}}</a>
+                    <a class="nav-link" id="ds-volumes-tab" data-detail-tab="volumes" data-toggle="pill" href="#ds-volumes" role="tab">{{'volumes' | i}}</a>
                 </li>
             </ul>
             <div class="tab-content">
@@ -268,7 +269,25 @@ export class DataStoreDetail extends PolarStarPage {
                         </dl>
                     </div>
                 </div>
-                <div class="tab-pane fade" id="ds-volumes" role="tabpanel">
+                <div class="tab-pane fade polarstar-page" id="ds-volumes" role="tabpanel">
+                    <div class="row card-body-hdl" id="ds-volume-path-bar">
+                        <div class="col-auto mr-auto mw-100 d-flex align-items-center">
+                            <button id="ds-volume-up" type="button" class="btn btn-outline-dark btn-sm mr-2">
+                                <i class="bi bi-arrow-up" aria-hidden="true"></i>{{'parent directory' | i}}
+                            </button>
+                            <nav id="ds-volume-path" class="small text-muted"
+                                 aria-label="{{'volume path' | i}}"></nav>
+                        </div>
+                        <div class="col-auto list-toolbar-right">
+                            <div class="list-filter">
+                                <i class="bi bi-search" aria-hidden="true"></i>
+                                <input id="ds-volume-filter" type="search"
+                                       class="form-control form-control-sm" autocomplete="off"
+                                       placeholder="{{'filter volumes' | i}}"
+                                       aria-label="{{'filter volumes' | i}}">
+                            </div>
+                        </div>
+                    </div>
                     ${this.writer ? `<div id="ds-volume-batch" class="polarstar-batch d-none" role="region"
                          aria-label="{{'batch actions' | i}}">
                         <span id="ds-volume-count" class="polarstar-batch-count">0</span>
@@ -280,20 +299,6 @@ export class DataStoreDetail extends PolarStarPage {
                         </button>
                     </div>` : ""}
                     <div class="card-body-tbl">
-                        <div class="d-flex align-items-center mb-2" id="ds-volume-path-bar">
-                            <button id="ds-volume-up" type="button" class="btn btn-outline-dark btn-sm mr-2">
-                                <i class="bi bi-arrow-up" aria-hidden="true"></i>{{'parent directory' | i}}
-                            </button>
-                            <nav id="ds-volume-path" class="small text-muted"
-                                 aria-label="{{'volume path' | i}}"></nav>
-                            <div class="list-filter ml-auto">
-                                <i class="bi bi-search" aria-hidden="true"></i>
-                                <input id="ds-volume-filter" type="search"
-                                       class="form-control form-control-sm" autocomplete="off"
-                                       placeholder="{{'filter volumes' | i}}"
-                                       aria-label="{{'filter volumes' | i}}">
-                            </div>
-                        </div>
                         <table class="table table-striped">
                             <thead>
                             <tr id="ds-volume-head">

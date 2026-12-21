@@ -1341,6 +1341,13 @@ select {
     border: none;
 }
 
+/* The scroll container frames the top and sides. Close the last visible
+   row even when a short list leaves empty space below the table. */
+.polarstar .card-body-tbl > .table {
+    border-style: hidden;
+    border-bottom: 1px solid var(--border-dark);
+}
+
 .card-body-tbl .table thead th {
     background: linear-gradient(180deg, #1c1c1c 0%, #131313 100%);
     color: #d0d0d0;
@@ -1393,6 +1400,40 @@ select {
 .card-body-tbl .table th,
 .card-body-tbl .table td {
     text-align: left;
+}
+
+/* Reserve a full page for PolarStar lists, even while loading or filtering.
+   Keep the table flexible so the pager stays at the bottom and longer pages
+   use the document scrollbar. Detail and dashboard tables stay compact. */
+.polarstar-main :is(.dash-page > .card, #page-card, #catalog-page-card, #audit-page-card,
+                    #cluster-nodes, #users, #access-tokens > .automation-page,
+                    #datastore-detail:has(#ds-volumes.active)) {
+    min-height: 48rem;
+}
+
+/* Carry the list height through the Volumes tab without stretching Overview. */
+#datastore-detail:has(#ds-volumes.active) :is(#ds-body, .card-tab, .tab-content, #ds-volumes),
+.polarstar-main #users-content,
+.polarstar-main #users-content > .automation-page,
+.polarstar-main :is(#page-card, #catalog-page-card, #audit-page-card, #cluster-nodes,
+                    #users-content, .automation-page) > .card-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    min-width: 0;
+    max-height: none;
+    overflow: visible;
+}
+
+#ds-volumes > .card-body-tbl {
+    flex: 1 0 auto;
+}
+
+.polarstar-main :is(#page-card, #catalog-page-card, #audit-page-card, #cluster-nodes,
+                    #users-content, .automation-page) > .card-body > .card-body-tbl {
+    /* Header and horizontal scrollbar, plus ten two-line rows. */
+    min-height: calc(2.75rem + 10 * 3.25rem);
+    flex: 1 0 auto;
 }
 
 #instances .card-body-tbl .table {
@@ -1617,6 +1658,16 @@ select {
 #node-detail-page .card-body {
     max-height: none;
     overflow: visible;
+}
+
+#ds-volume-path-bar {
+    row-gap: .5rem;
+}
+
+#ds-volume-path .js-volume-path {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
 }
 
 /* List panels: taller, with the table area filling the remaining height.
@@ -1939,6 +1990,137 @@ select {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: .74rem;
     color: #9fd0ff;
+}
+
+:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card {
+    min-width: 0;
+    overflow: hidden;
+    border-radius: .75rem;
+}
+
+:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card + .card {
+    margin-top: 1rem;
+}
+
+:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card > .card-header {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin: 0;
+    padding: .7rem 1rem;
+    font-size: .9rem;
+    font-weight: 600;
+}
+
+:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card > .card-header .bi {
+    color: #9acfe9;
+}
+
+#environment-detail[data-detail-kind="deployment"] .env-detail-card > .card-header .bi {
+    color: #86dfbd;
+}
+
+#deployment-status .res-metrics,
+#environment-detail .env-detail-card .deployment-networks .res-facts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+#deployment-status .res-metric-value,
+#deployment-status .res-metric-sub {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card > .card-body {
+    height: auto;
+    margin: 0;
+    padding: 1rem;
+}
+
+/* These tables sit directly below the card header. Keep the gutter outside
+   the scroll container so it stays visible when the table scrolls sideways. */
+#ol-form > .card > .card-body-tbl,
+#environment-detail .env-detail-card > .card-body-tbl,
+#dashboard-body .dash-card > .card-body-tbl {
+    overflow-x: auto;
+    min-height: 0;
+    margin: clamp(.625rem, 1.25vw, 1rem);
+    padding: 0;
+    border-color: var(--border-dark);
+    /* Compact frames end at the table's own bottom border. */
+    border-bottom-width: 0;
+    border-radius: .5rem;
+    background: transparent;
+    box-shadow: none;
+}
+
+#environment-detail .env-detail-card .res-facts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: .75rem 1rem;
+}
+
+:is(#env-body, #node-page-body) > .card .res-facts .res-fact {
+    background: transparent;
+    padding: 0;
+}
+
+:is(#env-body, #node-page-body) > .card .res-fact dd,
+#environment-detail .env-detail-card .res-fact pre {
+    max-width: 100%;
+}
+
+#environment-detail .env-detail-card .res-fact pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#node-page-body .node-detail-card .res-metric-sub {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+#node-page-body .node-detail-card .res-fact .node-store-name {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-transform: none;
+    letter-spacing: normal;
+    font-size: .8rem;
+}
+
+#node-page-body .node-detail-card .res-facts:has(> :nth-child(2):last-child) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+#environment-detail #env-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    margin-bottom: 1rem;
+}
+
+#environment-detail #env-actions > span:not(:has(button)) {
+    display: none;
+}
+
+#env-parameter-instances td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-width: 7rem;
+}
+
+#env-parameter-instances [data-instance-size] {
+    min-width: 12rem;
+}
+
+#environment-detail #env-parameter-networks .res-facts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+#page-card .env-summary {
+    max-width: 15rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 /* Environment details present label/value facts as multi-column cards in the
@@ -2285,15 +2467,36 @@ select {
     align-items: stretch;
 }
 
-#dashboard-body > .dash-kpis + .dash-panels {
+.polarstar-page.dash-page .card-header .page-head {
+    width: auto;
+    flex: 1 1 18rem;
+}
+
+#dashboard-deployments {
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: .5rem 1.8rem;
+    padding: .85rem 1rem;
+    margin-top: .85rem;
+    color: inherit;
+    text-decoration: none;
+}
+
+#dashboard-deployments:hover,
+#dashboard-deployments:focus {
+    border-color: var(--ps-link);
+}
+
+#dashboard-body > .dash-panels {
     align-items: start;
     margin-top: .85rem;
 }
 
 #dashboard-body .dash-card,
 #dashboard-body .dash-kpi {
-    border-color: #525963;
-    background: #1c1e21;
+    border-color: var(--ps-panel-border);
+    background: var(--ps-panel);
     box-shadow: none;
 }
 
@@ -2366,7 +2569,6 @@ select {
 
 #dashboard-body {
     --dash-kpi-height: 100px;
-    --dashboard-secondary-text: #a5aab2;
 }
 
 #dashboard-body .dash-kpi {
@@ -2380,37 +2582,22 @@ select {
 
 #dashboard-body .dash-kpi:hover,
 #dashboard-body .dash-kpi:focus {
-    border-color: #7c8795;
-    background: #24272b;
+    border-color: var(--ps-link);
+    background: var(--ps-hover);
     transform: none;
 }
 
 #dashboard-body .dash-kpi.is-healthy .dash-kpi-value,
-#dashboard-body .dash-kpi.is-healthy .dash-kpi-icon {
-    color: #34d399;
+#dashboard-body .dash-kpi.is-healthy .dash-kpi-icon,
+#dashboard-body .is-ok {
+    color: var(--ps-ok);
 }
 
-#dashboard-body [data-utilization].is-ok,
-#dashboard-body [data-guest-usage].is-ok {
-    color: #34d399;
-    font-weight: 600;
-}
+#dashboard-body .is-info { color: var(--ps-info); }
+#dashboard-body .is-warn { color: var(--ps-warn); }
+#dashboard-body .is-crit { color: var(--ps-danger); }
 
-#dashboard-body [data-utilization].is-info,
-#dashboard-body [data-guest-usage].is-info {
-    color: #38bdf8;
-    font-weight: 600;
-}
-
-#dashboard-body [data-utilization].is-warn,
-#dashboard-body [data-guest-usage].is-warn {
-    color: #fbbf24;
-    font-weight: 600;
-}
-
-#dashboard-body [data-utilization].is-crit,
-#dashboard-body [data-guest-usage].is-crit {
-    color: #f87171;
+#dashboard-body :is([data-utilization], [data-guest-usage]):is(.is-ok, .is-info, .is-warn, .is-crit) {
     font-weight: 600;
 }
 
@@ -2421,6 +2608,7 @@ select {
 }
 
 #dashboard-body .dash-kpi-value {
+    color: var(--ps-heading);
     font-size: 1.4rem;
 }
 
@@ -2429,7 +2617,7 @@ select {
 }
 
 #dashboard-body .dash-card-title {
-    color: #ededee;
+    color: var(--ps-heading);
 }
 
 #dashboard-body .dash-kpi-icon,
@@ -2438,11 +2626,7 @@ select {
 #dashboard-body .dash-card-desc,
 #dashboard-body .dash-card-hint,
 .dash-inventory-grid a {
-    color: var(--dashboard-secondary-text);
-}
-
-#dashboard-body .text-muted {
-    color: var(--dashboard-secondary-text) !important;
+    color: var(--ps-muted);
 }
 
 #dashboard-node-health > .dash-card-head {
@@ -2453,16 +2637,8 @@ select {
     font-size: 1rem;
 }
 
-#dashboard-body .dash-card > .card-body-tbl {
-    min-height: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-}
-
 #dashboard-body .card-body-tbl .table thead th {
-    background: rgba(255, 255, 255, .035);
+    background: var(--ps-hover);
 }
 
 #dashboard-body .card-body-tbl .table tbody tr:nth-child(odd) {
@@ -2470,19 +2646,19 @@ select {
 }
 
 #dashboard-body .card-body-tbl .table tbody tr:nth-child(even) {
-    background: rgba(255, 255, 255, .018);
+    background: var(--ps-row);
 }
 
 #dashboard-body .card-body-tbl .table tbody tr:hover {
-    background: rgba(255, 255, 255, .05);
+    background: var(--ps-hover);
 }
 
 #dashboard-body .progress {
-    background-color: #32363b;
+    background-color: var(--ps-track);
 }
 
 #dashboard-body .progress-bar {
-    background-color: #747b85;
+    background-color: currentColor;
 }
 
 .dash-inventory-grid {
@@ -5176,6 +5352,38 @@ select {
     color: #565656;
 }
 
+/* Keep the environment tabs and actions reachable when the toolbar wraps. */
+.card-body-hdl > .col-auto:has(#environment-tabs) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    max-width: 100%;
+    white-space: normal;
+}
+
+#environment-tabs {
+    max-width: 100%;
+}
+
+.card-body-hdl:has(#environment-tabs) > .list-toolbar-right {
+    margin-left: auto;
+    max-width: 100%;
+    flex-wrap: wrap;
+}
+
+@media (max-width: 480px) {
+    .list-toolbar-right:has(#env-import) .list-filter {
+        flex: 1 1 50%;
+        min-width: 0;
+    }
+
+}
+
+#dashboard-deployments [data-deployment-state] {
+    text-transform: capitalize;
+}
+
 /* Device management page with Linux bridges / SR-IOV sub-navigation */
 .devices-subnav {
     flex-wrap: wrap;
@@ -5910,6 +6118,14 @@ select {
     display: block;
     width: 1.1rem;
     height: 1.1rem;
+}
+
+.guest-vm-icon {
+    display: inline-block;
+    width: 1.125rem;
+    height: 1.125rem;
+    vertical-align: middle;
+    background: url("../images/guest-vm.svg") center / contain no-repeat;
 }
 
 /* Image library upload ---------------------------------------------------- */

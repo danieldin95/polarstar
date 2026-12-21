@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,109 @@ func openLANFixture(t *testing.T, h http.HandlerFunc) (string, string) {
 	t.Setenv("POLARSTAR_OPENLAN_TRANSIT", "172.31.255.0/29")
 	t.Setenv("POLARSTAR_OPENLAN_GATEWAY", "172.31.255.1")
 	return password, dir
+}
+
+func TestOpenLANConsole(t *testing.T) {
+	password, dir := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"name":"polar","config":{"snat":"disable"}}`)
+	})
+	endpoint, err := url.Parse(os.Getenv("POLARSTAR_OPENLAN_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POLARSTAR_OPENLAN_DIR", "")
+	if OpenLANEnabled() || serveAPI(federationRouter(), basicRequest("GET", openLANURL, "admin", password, "")).Code != 404 {
+		t.Fatal("unconfigured manager exposed OpenLAN")
+	}
+	t.Setenv("POLARSTAR_OPENLAN_DIR", dir)
+	router := federationRouter()
+	for _, tc := range []struct{ override, want string }{
+		{"", ""},
+		{"https://console.example.org/openlan/", "https://console.example.org/openlan/"},
+		{"http://console.example.org", ""},
+		{"javascript:alert(1)", ""},
+		{"https://user:secret@console.example.org", ""},
+		{"https://console.example.org/?token=secret", ""},
+	} {
+		t.Setenv("POLARSTAR_OPENLAN_CONSOLE_URL", tc.override)
+		w := serveAPI(router, basicRequest("GET", openLANURL, "admin", password, ""))
+		var state struct{ ConsoleURL, ConsolePort string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &state) != nil ||
+			state.ConsoleURL != tc.want || state.ConsolePort != endpoint.Port() ||
+			strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), endpoint.Hostname()) {
+			t.Fatalf("unexpected console settings: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestOpenLANFirstConnection(t *testing.T) {
+	password, dir := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/network/polar" || r.Header.Get("Authorization") != "Bearer manual-token" {
+			t.Error("unexpected Switch operation")
+		}
+		io.WriteString(w, `{"name":"polar","config":{"snat":"disable","bridge":{"address":"192.168.231.1/24"}}}`)
+	})
+	endpoint := os.Getenv("POLARSTAR_OPENLAN_URL")
+	ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"DIR", "URL", "GATEWAY", "TRANSIT"} {
+		t.Setenv("POLARSTAR_OPENLAN_"+name, "")
+	}
+	router := federationRouter()
+	call := func(method, path, body string, status int) string {
+		t.Helper()
+		w := serveAPI(router, basicRequest(method, openLANURL+path, "admin", password, body))
+		data := w.Body.String()
+		if w.Code != status || strings.Contains(data, "manual-token") || strings.Contains(data, "BEGIN CERTIFICATE") {
+			t.Fatalf("%s %s: unexpected status or sensitive response (%d)", method, path, w.Code)
+		}
+		return data
+	}
+	if w := serveAPI(router, basicRequest("GET", openLANURL+"/connection", "bob", "bob-secret", "")); w.Code != 403 {
+		t.Fatal("guest can read settings")
+	}
+	if !strings.Contains(call("GET", "/connection", "", 200), `"manual":true`) {
+		t.Fatal("missing manual setup")
+	}
+	call("GET", "", "", 404)
+	input := map[string]any{"url": endpoint, "token": "manual-token"}
+	noCA, _ := json.Marshal(input)
+	// The fixture is self-signed. Omitting the CA attempts a verified TLS connection.
+	call("PUT", "/connection", string(noCA), 502)
+	input["insecure"] = true
+	unverified, _ := json.Marshal(input)
+	call("POST", "/connection/test", string(unverified), 200)
+	if OpenLANEnabled() {
+		t.Fatal("test activated OpenLAN")
+	}
+	call("PUT", "/connection", string(unverified), 200)
+	router = federationRouter()
+	if !strings.Contains(call("GET", "/connection", "", 200), `"insecure":true`) {
+		t.Fatal("missing saved Insecure flag")
+	}
+	call("GET", "", "", 200)
+	call("POST", "/connection/test", string(noCA), 200)
+	input["insecure"] = false
+	input["ca"] = string(ca)
+	body, _ := json.Marshal(input)
+	call("POST", "/connection/test", string(body), 200)
+	call("PUT", "/connection", string(body), 200)
+	if !strings.Contains(call("GET", "/connection", "", 200), `"insecure":false`) {
+		t.Fatal("failed to restore certificate verification")
+	}
+	call("PUT", "/connection", `{"url":"`+endpoint+`","insecure":true}`, 422)
+	call("PUT", "/connection", `{"url":"`+endpoint+`"}`, 200)
+	if !OpenLANEnabled() || !strings.Contains(call("GET", "", "", 200), "192.168.231.1/24") {
+		t.Fatal("saved connection did not activate")
+	}
+	call("GET", "/connection", "", 200)
+	router = federationRouter()
+	call("GET", "", "", 200)
+	SetLocalNodeEnabled(true)
+	router = federationRouter()
+	call("GET", "/connection", "", 404)
 }
 
 func TestOpenLANPrivateRoutesSNATAndVPN(t *testing.T) {
@@ -295,7 +399,10 @@ func TestOpenLANConnectionSettings(t *testing.T) {
 	}
 	call("GET", "", "", 200)
 	call("PUT", "", `{"url":"`+url+`","token":"invalid-secret"}`, 502)
-	call("PUT", "", `{"url":"https://example.org","token":"fresh-secret"}`, 422)
+	call("PUT", "", `{"url":"http://example.org","token":"fresh-secret"}`, 422)
+	if !strings.Contains(call("PUT", "", `{"url":"https://example.org"}`, 422), "openlan_token_required") {
+		t.Fatal("remote endpoint must require a fresh token")
+	}
 	call("PUT", "", `{"url":"https://127.0.0.1:9999"}`, 422)
 	call("PUT", "", `{"url":"`+url+`","ca":"other"}`, 422)
 	call("PUT", "", `{"url":"`+url+`","token":""}`, 200)

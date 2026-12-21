@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/danieldin95/lightstar/pkg/cloudinit"
 	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func seedImage(t *testing.T, name string) {
@@ -544,4 +547,75 @@ func TestCatalogImageProtectionSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
+}
+
+func TestTemplateConsolePassword(t *testing.T) {
+	password := automationFixture(t)
+	seedImage(t, "linux")
+	router := v1Router()
+	const secret = "temporary test password "
+	call := func(method, path, body string, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, basicRequest(method, "http://lightstar/api/v1/template"+path, "admin", password, body))
+		if w.Code != status {
+			t.Fatalf("unexpected %s status %d", method, w.Code)
+		}
+		reply := w.Body.String()
+		if strings.Contains(reply, secret) || strings.Contains(reply, "consolePasswordHash") || strings.Contains(reply, "$2a$") {
+			t.Fatal("password material returned by API")
+		}
+		return reply
+	}
+	for _, invalid := range []string{"  ", strings.Repeat("a", 73), "a\nb", "a\x00b"} {
+		body, _ := json.Marshal(map[string]string{"name": "rescue", "image": "linux", "consolePassword": invalid})
+		call("POST", "", string(body), http.StatusUnprocessableEntity)
+	}
+	created := call("POST", "", `{"name":"rescue","image":"linux","defaultUser":"root","consolePassword":"`+secret+`"}`, http.StatusCreated)
+	catalog := service.SERVICE.Templates
+	if err := catalog.Save(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(catalog.File)
+	if err != nil || strings.Contains(string(file), secret) {
+		t.Fatal("unsafe catalog storage")
+	}
+	if err := catalog.Load(catalog.File); err != nil {
+		t.Fatal(err)
+	}
+	for _, reply := range []string{created, call("GET", "", "", 200), call("GET", "/rescue", "", 200)} {
+		if !strings.Contains(reply, `"consolePasswordSet":true`) {
+			t.Fatal("missing configured flag")
+		}
+	}
+	for _, init := range []*schema.CloudInit{nil, {SSHKeys: []string{"ssh-ed25519 key"}, UserData: "runcmd: [true]\nssh_pwauth: true"}} {
+		conf := &schema.Instance{Template: "rescue", CloudInit: init}
+		if _, _, err := applyTemplate(conf); err != nil {
+			t.Fatal(err)
+		}
+		ci := conf.CloudInit
+		if ci == nil || ci.User != "root" || bcrypt.CompareHashAndPassword([]byte(ci.ConsolePasswordHash), []byte(secret)) != nil {
+			t.Fatal("missing or incorrect password on template account")
+		}
+		raw, err := json.Marshal(conf)
+		if err != nil || strings.Contains(string(raw), ci.ConsolePasswordHash) {
+			t.Fatal("hash in guest response")
+		}
+		data, err := cloudinit.RenderUserData(cloudinit.Config{User: ci.User, SSHKeys: ci.SSHKeys, UserData: ci.UserData, ConsolePasswordHash: ci.ConsolePasswordHash})
+		if err != nil || strings.Contains(data, secret) || !strings.Contains(data, "hashed_passwd: "+ci.ConsolePasswordHash) ||
+			!strings.Contains(data, "lock_passwd: false") || !strings.Contains(data, "ssh_pwauth: false") || (init != nil && !strings.Contains(data, "ssh-ed25519 key")) {
+			t.Fatal("invalid console password or SSH configuration")
+		}
+	}
+	for _, init := range []*schema.CloudInit{{User: "other"}, {SeedIso: "custom.iso"}} {
+		conf := &schema.Instance{Template: "rescue", CloudInit: init}
+		if _, _, err := applyTemplate(conf); err != nil || init.ConsolePasswordHash != "" {
+			t.Fatal("overrode explicit cloud-init settings")
+		}
+	}
+	seedTemplate(t, "plain", "linux", false)
+	conf := &schema.Instance{Template: "plain"}
+	if _, _, err := applyTemplate(conf); err != nil || conf.CloudInit != nil {
+		t.Fatal("changed template defaults without password")
+	}
 }

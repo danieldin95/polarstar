@@ -325,8 +325,10 @@ type ClusterNetworkUpdate struct {
 // Managed items are owned by the manager (Phase A cluster environments);
 // unmanaged items are node-local Automation environments.
 type ClusterEnvironment struct {
-	Bootstrap *BootstrapStatus `json:"bootstrap,omitempty"`
-	Node      string           `json:"node"`
+	EnvRevision int              `json:"envRevision,omitempty"`
+	Detached    bool             `json:"detached,omitempty"`
+	Bootstrap   *BootstrapStatus `json:"bootstrap,omitempty"`
+	Node        string           `json:"node"`
 	Environment
 	Managed  bool                       `json:"managed,omitempty"`
 	State    string                     `json:"state,omitempty"`

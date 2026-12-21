@@ -187,10 +187,6 @@ export class ClusterApi extends V1Api {
         this.putJSON("/cluster/openlan/connection", body, done, fail);
     }
 
-    previewOpenLAN(body, done, fail) {
-        this.postJSON("/cluster/openlan/plan", body, done, fail);
-    }
-
     applyOpenLAN(body, done, fail) {
         this.putJSON("/cluster/openlan", body, done, fail);
     }
@@ -356,8 +352,12 @@ export class ClusterApi extends V1Api {
     }
 
     limitQuery(options) {
-        const limit = Number(options && options.limit);
-        return limit > 0 ? `?limit=${Math.trunc(limit)}` : "";
+        const params = new URLSearchParams();
+        for (const key of ["limit", "offset"]) {
+            const value = Math.trunc(Number(options?.[key]));
+            if (Number.isFinite(value) && value > 0) params.set(key, String(value));
+        }
+        return params.toString() ? "?" + params.toString() : "";
     }
 
     // Reusable Env definitions. Saving one does not create guests.
@@ -382,6 +382,10 @@ export class ClusterApi extends V1Api {
         this.getJSON(`/cluster/envs${query ? "?" + query : ""}`, done, fail);
     }
 
+    importEnvironment(source, done, fail) {
+        this.postJSON("/cluster/envs/import", source, done, fail);
+    }
+
     // Saves {name, source?, parameters}; returns 201 and no task.
     createEnvironment(body, done, fail) {
         this.postJSON("/cluster/envs", body, done, fail);
@@ -403,8 +407,16 @@ export class ClusterApi extends V1Api {
         this.getJSON(`/cluster/environments/${segment(name)}/log${query}`, done, fail);
     }
 
+    deployments(done, fail) {
+        this.getJSON("/cluster/deployments", done, fail);
+    }
+
     environmentDeployments(name, done, fail) {
         this.getJSON(`/cluster/envs/${segment(name)}/deployments`, done, fail);
+    }
+
+    environmentPlacement(name, done, fail) {
+        this.postJSON(`/cluster/envs/${segment(name)}/placement`, {}, done, fail);
     }
 
     createEnvironmentDeployment(name, body, done, fail) {

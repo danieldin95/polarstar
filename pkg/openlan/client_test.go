@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -48,15 +49,82 @@ func TestLoopbackTLSIdentity(t *testing.T) {
 		}
 		t.Cleanup(c.Close)
 		cfg := c.http.Transport.(*http.Transport).TLSClientConfig
-		if c.endpoint != "https://127.0.0.1:11000" || cfg.ServerName != name || cfg.InsecureSkipVerify {
+		if c.RemoteConsoleURL() != "" || c.endpoint != "https://127.0.0.1:11000" || cfg.ServerName != name || cfg.InsecureSkipVerify {
 			t.Errorf("unexpected endpoint or TLS identity for %s: %s, %s", name, c.endpoint, cfg.ServerName)
 		}
 	}
 }
 
-func TestNoRedirectOrRemoteEndpoint(t *testing.T) {
-	for _, url := range []string{"http://127.0.0.1", "https://example.org", "https://admin@127.0.0.1", "https://127.0.0.1/other"} {
-		if _, err := New(url, t.TempDir(), "172.31.255.1", "172.31.255.0/29"); err == nil || !strings.Contains(err.Error(), "loopback") {
+func TestRemoteOpenLANEndpoint(t *testing.T) {
+	for endpoint, name := range map[string]string{
+		"https://localhost.example.org:11000": "localhost.example.org",
+		"https://openlan.example.org":         "openlan.example.org",
+		"https://192.0.2.1:10000":             "192.0.2.1",
+		"https://[2001:db8::1]:10000":         "2001:db8::1",
+	} {
+		c, err := NewWithCredentials(endpoint+"/", "", "172.31.255.1", "172.31.255.0/29", "test.value", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		cfg := c.http.Transport.(*http.Transport).TLSClientConfig
+		if c.RemoteConsoleURL() != endpoint || cfg.ServerName != name || cfg.InsecureSkipVerify || cfg.RootCAs != nil {
+			t.Errorf("unexpected console URL or TLS settings for %s", endpoint)
+		}
+	}
+}
+
+func TestRemoteOpenLANTLS(t *testing.T) {
+	sw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.TLS.ServerName != "example.com" || r.Header.Get("Authorization") != "Bearer test.value" {
+			t.Error("unexpected remote hostname or authorization")
+		}
+		io.WriteString(w, `{"name":"polar","config":{"snat":"disable"}}`)
+	}))
+	defer sw.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sw.Certificate().Raw})
+	// The httptest certificate includes example.com. Keep the test entirely local.
+	c, err := NewWithCredentials("https://example.com", "", "172.31.255.1", "172.31.255.0/29", "test.value", string(ca))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.http.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, sw.Listener.Addr().String())
+	}
+	if _, err := c.Read(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOptionalMountedCA(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("test.value"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"test.value", ""} {
+		c, err := NewWithCredentials("https://openlan.example.org", dir, "172.31.255.1", "172.31.255.0/29", token, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		if cfg := c.http.Transport.(*http.Transport).TLSClientConfig; cfg.RootCAs != nil || cfg.InsecureSkipVerify {
+			t.Fatal("missing CA must use system trust")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New("https://openlan.example.org", dir, "172.31.255.1", "172.31.255.0/29"); err == nil {
+		t.Fatal("invalid CA accepted")
+	}
+}
+
+func TestOpenLANInvalidURLAndNoRedirect(t *testing.T) {
+	for _, url := range []string{"http://127.0.0.1", "https://", "https://admin@127.0.0.1", "https://127.0.0.1/other",
+		"https://example.org?key=value", "https://example.org/#x", "https://host:", "https://host:0", "https://host:65536",
+		"https://[host]", "https://2001:db8::1", "https://[fe80::1%25eth0]"} {
+		if _, err := NormalizeURL(url); err == nil {
 			t.Errorf("accepted %s", url)
 		}
 	}

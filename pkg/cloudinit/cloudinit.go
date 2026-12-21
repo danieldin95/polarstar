@@ -14,11 +14,12 @@ import (
 
 // Config is the rendered first-boot configuration.
 type Config struct {
-	NetworkConfig []byte
-	Hostname      string
-	User          string
-	SSHKeys       []string
-	UserData      string
+	ConsolePasswordHash string `json:"-"`
+	NetworkConfig       []byte
+	Hostname            string
+	User                string
+	SSHKeys             []string
+	UserData            string
 }
 
 func (c *Config) normalize() {
@@ -63,6 +64,11 @@ func RenderUserData(cfg Config) (string, error) {
 		"shell":       "/bin/bash",
 		"lock_passwd": true,
 	}
+	if cfg.ConsolePasswordHash != "" {
+		// hashed_passwd also works for users already present in a cloud image.
+		user["hashed_passwd"] = cfg.ConsolePasswordHash
+		user["lock_passwd"] = false
+	}
 	if keys := sshKeyList(cfg.SSHKeys); len(keys) > 0 {
 		user["ssh_authorized_keys"] = keys
 	}
@@ -79,6 +85,9 @@ func RenderUserData(cfg Config) (string, error) {
 			return "", fmt.Errorf("parse userData: %w", err)
 		}
 		mergeInto(base, custom)
+		if cfg.ConsolePasswordHash != "" {
+			base["ssh_pwauth"] = false
+		}
 	}
 	out, err := yaml.Marshal(base)
 	if err != nil {

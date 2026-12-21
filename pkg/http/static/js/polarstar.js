@@ -21,7 +21,7 @@ import {DataStoreDetail} from "./container/polarstar-datastore-detail.js";
 import {Networks} from "./container/polarstar-networks.js";
 import {OpenLAN} from "./container/polarstar-openlan.js";
 import {DataStores} from "./container/polarstar-datastores.js";
-import {Environments, EnvironmentDetail} from "./container/polarstar-environments.js";
+import {Environments, Deployments, EnvironmentDetail} from "./container/polarstar-environments.js";
 import {Catalog} from "./container/polarstar-catalog.js";
 import {Audit} from "./container/polarstar-audit.js";
 import {Users} from "./container/users.js";
@@ -37,6 +37,7 @@ const PAGES = {
     openlan: OpenLAN,
     datastores: DataStores,
     environments: Environments,
+    deployments: Deployments,
     catalog: Catalog,
     audit: Audit,
     users: Users,
@@ -49,7 +50,7 @@ function canOpenPage(page) {
         // shell has no such page and administrators use the Users page.
         return Permission.canManageOwnTokens();
     }
-    if (page === "environments") {
+    if (page === "environments" || page === "deployments") {
         return Permission.canReadEnvironments();
     }
     if (page === "catalog") {
@@ -131,6 +132,9 @@ function resolveRoute(route) {
         return {page, view: "node-detail", parts};
     }
     if (parts.length === 2 && parts[0] && parts[1]) {
+        if (page === "deployments") {
+            return {page, view: "deployment-detail", parts};
+        }
         if (page === "guests") {
             return {page, view: "guest-detail", parts};
         }
@@ -261,6 +265,12 @@ export class PolarStarRouter {
                 node: resolved.parts[0],
                 name: resolved.parts[1],
             });
+        } else if (resolved.view === "deployment-detail") {
+            this.page = new EnvironmentDetail({
+                parent: this.parent,
+                environment: resolved.parts[0],
+                name: resolved.parts[1],
+            });
         } else if (resolved.view === "environment-detail") {
             this.page = new EnvironmentDetail({
                 parent: this.parent,
@@ -274,8 +284,8 @@ export class PolarStarRouter {
         } else {
             this.page = new PAGES[resolved.page]({parent: this.parent});
         }
-        const activeTab = resolved.page === "openlan" ? "networks" : resolved.page;
-        $("#polarstar-tabs .polarstar-tab").each(function () {
+        const activeTab = {openlan: "networks", deployments: "environments"}[resolved.page] || resolved.page;
+        $("#polarstar-tabs [data-tab]").each(function () {
             const tab = $(this);
             const active = tab.attr("data-tab") === activeTab;
             tab.toggleClass("active", active);
@@ -312,7 +322,7 @@ $(function () {
         Container.alias("PolarStar");
 
         // Replace only the label: the icon markup stays part of the shell.
-        $("#polarstar-tabs .polarstar-tab").each(function () {
+        $("#polarstar-tabs [data-tab]").each(function () {
             const tab = $(this);
             if (!canOpenPage(tab.attr("data-tab"))) {
                 tab.remove();

@@ -16,6 +16,7 @@ import (
 	"github.com/danieldin95/lightstar/pkg/service"
 	"github.com/danieldin95/lightstar/pkg/storage"
 	"github.com/gorilla/mux"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // TemplateLabel records which template created a guest.
@@ -318,17 +319,18 @@ func (Catalog) ImageDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 type templateRequest struct {
-	Name        string             `json:"name"`
-	Arch        string             `json:"arch"`
-	Version     string             `json:"version"`
-	Image       string             `json:"image"`
-	OsFamily    string             `json:"osFamily"`
-	DefaultUser string             `json:"defaultUser"`
-	DefaultCpu  uint               `json:"defaultCpu"`
-	DefaultMem  uint               `json:"defaultMem"`
-	MinDisk     string             `json:"minDisk"`
-	Interfaces  []schema.Interface `json:"interfaces"`
-	Protected   bool               `json:"protected"`
+	ConsolePassword string             `json:"consolePassword,omitempty"`
+	Name            string             `json:"name"`
+	Arch            string             `json:"arch"`
+	Version         string             `json:"version"`
+	Image           string             `json:"image"`
+	OsFamily        string             `json:"osFamily"`
+	DefaultUser     string             `json:"defaultUser"`
+	DefaultCpu      uint               `json:"defaultCpu"`
+	DefaultMem      uint               `json:"defaultMem"`
+	MinDisk         string             `json:"minDisk"`
+	Interfaces      []schema.Interface `json:"interfaces"`
+	Protected       bool               `json:"protected"`
 }
 
 // TemplateCreate registers a template on top of an image.
@@ -345,6 +347,7 @@ func (Catalog) TemplateCreate(w http.ResponseWriter, r *http.Request) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Image = strings.TrimSpace(req.Image)
 	req.MinDisk = strings.TrimSpace(req.MinDisk)
+	req.DefaultUser = strings.TrimSpace(req.DefaultUser)
 	if !service.ValidCatalogName(req.Name) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_name", "a valid template name is required")
 		return
@@ -382,6 +385,19 @@ func (Catalog) TemplateCreate(w http.ResponseWriter, r *http.Request) {
 		// Templates created by older clients still get a usable NIC.
 		req.Interfaces = []schema.Interface{{Source: "virbr0", Model: "virtio"}}
 	}
+	var hash []byte
+	if req.ConsolePassword != "" {
+		if strings.TrimSpace(req.ConsolePassword) == "" || strings.ContainsAny(req.ConsolePassword, "\x00\r\n") || len(req.ConsolePassword) > 72 {
+			ErrorJson(w, http.StatusUnprocessableEntity, "invalid_console_password", "use a nonblank console password of at most 72 bytes without NUL or line breaks")
+			return
+		}
+		var err error
+		hash, err = bcrypt.GenerateFromPassword([]byte(req.ConsolePassword), bcrypt.DefaultCost)
+		if err != nil {
+			ErrorJson(w, http.StatusInternalServerError, "console_password_failed", "could not hash console password")
+			return
+		}
+	}
 	templateNetworkChanges.Lock()
 	defer templateNetworkChanges.Unlock()
 	if err := bindLocalTemplateNetworks(req.Interfaces); err != nil {
@@ -416,18 +432,20 @@ func (Catalog) TemplateCreate(w http.ResponseWriter, r *http.Request) {
 		req.DefaultUser = "ubuntu"
 	}
 	template := schema.Template{
-		Name:        req.Name,
-		Owner:       user.Name,
-		Version:     req.Version,
-		Image:       req.Image,
-		OsFamily:    req.OsFamily,
-		DefaultUser: req.DefaultUser,
-		DefaultCpu:  req.DefaultCpu,
-		DefaultMem:  req.DefaultMem,
-		MinDisk:     req.MinDisk,
-		Interfaces:  req.Interfaces,
-		Protected:   req.Protected,
-		CreatedAt:   time.Now().Format(time.RFC3339),
+		ConsolePasswordSet:  len(hash) > 0,
+		ConsolePasswordHash: string(hash),
+		Name:                req.Name,
+		Owner:               user.Name,
+		Version:             req.Version,
+		Image:               req.Image,
+		OsFamily:            req.OsFamily,
+		DefaultUser:         req.DefaultUser,
+		DefaultCpu:          req.DefaultCpu,
+		DefaultMem:          req.DefaultMem,
+		MinDisk:             req.MinDisk,
+		Interfaces:          req.Interfaces,
+		Protected:           req.Protected,
+		CreatedAt:           time.Now().Format(time.RFC3339),
 	}
 	if err := service.SERVICE.Templates.Add(template); err != nil {
 		ErrorJson(w, http.StatusConflict, "already_exists", err.Error())

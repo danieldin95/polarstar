@@ -458,3 +458,11 @@ func TestClusterCatalogCopyGroupValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogCopyRequiresNewConsolePassword(t *testing.T) {
+	run := &catalogCopyRun{}
+	err := run.copyTemplate(schema.ClusterNode{}, schema.Template{ConsolePasswordSet: true})
+	if err == nil || !strings.Contains(err.Error(), "console password") {
+		t.Fatal("copy must not silently drop a console password")
+	}
+}

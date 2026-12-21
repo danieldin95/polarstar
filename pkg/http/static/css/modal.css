@@ -44,6 +44,183 @@
     max-width: min(800px, 94vw);
 }
 
+#env-import-modal .modal-dialog:has([data-import-review]:not([hidden])) {
+    width: min(94vw, 720px);
+}
+
+#env-renew-modal .modal-dialog,
+#catalog-detail-modal .modal-dialog {
+    min-height: calc(100% - 2rem);
+    margin: 1rem auto;
+    align-items: center;
+}
+
+#env-renew-modal .modal-dialog {
+    width: min(94vw, 500px);
+}
+
+#catalog-detail-modal .modal-content {
+    max-height: calc(100vh - 2rem);
+}
+
+#catalog-detail-body {
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+}
+
+#catalog-detail-body > .card {
+    overflow: hidden;
+    border: 1px solid var(--card-border) !important;
+    border-radius: .75rem !important;
+    background: var(--card-bg-top);
+}
+
+#catalog-detail-body > .card:first-child {
+    margin-top: 0;
+}
+
+#catalog-detail-body .card-header {
+    display: flex;
+    gap: .5rem;
+    align-items: center;
+    color: #eee;
+    background: var(--card-head-bg);
+}
+
+#catalog-detail-body .card-header .bi {
+    color: #9acfe9;
+}
+
+#catalog-detail-body .res-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: .75rem 1rem;
+}
+
+#catalog-detail-body .res-fact {
+    display: block;
+}
+
+#catalog-detail-body .res-fact-wide {
+    grid-column: 1 / -1;
+}
+
+#catalog-detail-body .res-fact dt {
+    margin-bottom: .15rem;
+    font-size: .66rem;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+}
+
+#catalog-detail-body .res-fact dd:not(.res-code) {
+    font-size: .86rem;
+    color: #f0f0f0;
+}
+
+#catalog-detail-modal .modal-footer,
+#catalog-detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem;
+}
+
+#env-import-files {
+    max-height: 46vh;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+}
+
+.env-import-grid {
+    display: grid;
+    grid-template-columns: 1rem minmax(0, 1fr) minmax(0, .9fr) 7rem;
+    align-items: center;
+    gap: .5rem .75rem;
+    padding: .6rem .5rem;
+    border-bottom: 1px solid #2b2b2b;
+    overflow-wrap: anywhere;
+}
+
+.env-import-grid label {
+    margin: 0;
+    cursor: pointer;
+}
+
+.env-import-head {
+    color: #aab4bd;
+    font-size: .875rem;
+}
+
+.env-import-grid:has([data-import-check]:checked) {
+    background: rgba(23, 162, 184, .08);
+}
+
+.env-import-grid [data-import-credentials],
+.env-import-grid [data-import-json],
+.env-import-grid [data-import-status] {
+    grid-column: 2 / -1;
+}
+
+.env-import-grid [data-import-status]:empty {
+    display: none;
+}
+
+@media (max-width: 575px) {
+    .env-import-grid {
+        grid-template-columns: 1rem minmax(0, 1fr) auto;
+    }
+
+    .env-import-head span {
+        display: none;
+    }
+
+    .env-import-grid [data-import-name] {
+        grid-column: 2;
+    }
+
+    .env-import-grid:not(.env-import-head) label {
+        grid-column: 2 / -1;
+    }
+
+    .env-import-grid [data-import-json] {
+        grid-column: 1 / -1;
+    }
+}
+
+#environment-deploy-modal .modal-content {
+    height: min(86vh, 660px);
+}
+
+#environment-deploy-modal .env-wizard-steps button:not(.active):not(:hover) {
+    background: transparent;
+}
+
+#environment-deploy-modal label .env-step-status {
+    margin-left: .3rem;
+    font-size: .65rem;
+    vertical-align: middle;
+}
+
+@media (max-width: 480px) {
+    #environment-deploy-modal .modal-footer {
+        padding: .5rem;
+        gap: .25rem;
+    }
+
+    #environment-deploy-modal .modal-footer .btn {
+        margin: 0;
+        padding-inline: .375rem;
+    }
+}
+
+#environment-deploy-modal .deploy-instance {
+    border-top: 1px solid #2b2b2b;
+}
+
+#environment-deploy-modal summary {
+    cursor: pointer;
+    color: #89c4df;
+}
+
 /* The environment create wizard pairs a left step column with multi-column
    forms, so it needs a little more room than the plain modal-lg cap. */
 .modal-dialog.environment-create-modal {
@@ -135,7 +312,8 @@
     cursor: pointer;
 }
 
-.env-wizard-steps .env-step-status {
+.env-wizard-steps .env-step-status,
+#environment-deploy-modal .env-step-status {
     flex: none;
     padding: .125rem;
     color: #aab6c5;
@@ -143,7 +321,8 @@
     line-height: 1;
 }
 
-.env-wizard-steps .env-step-status.is-required {
+.env-wizard-steps .env-step-status.is-required,
+#environment-deploy-modal .env-step-status.is-required {
     color: #ffb454;
 }
 
@@ -182,7 +361,6 @@
     min-width: 9rem;
 }
 
-.environment-create-modal #create-env-members .env-member-row .env-member-node,
 .environment-create-modal #create-env-members .env-member-row .env-member-template {
     flex: 1 1 7rem;
     min-width: 6rem;

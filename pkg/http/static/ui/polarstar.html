@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-manager="true">
+<html lang="en" data-manager="true" data-openlan-enabled="{{.OpenLANEnabled}}" data-openlan-configurable="{{.OpenLANConfigurable}}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,6 +16,7 @@
             // Keep the rail expanded.
         }
     </script>
+    <script src="/static/js/polarstar-theme.js"></script>
     <!-- Bootstrap CSS -->
     <link rel="stylesheet" href="/static/asset/bootstrap/4.0.0/css/bootstrap.css">
     <!-- Bootstrap icons -->
@@ -95,6 +96,9 @@
             width: 17px;
             height: 17px;
             border-radius: 5px;
+        }
+        .polarstar-tab:not(.active):not(:hover):not(:focus-visible) .polarstar-tab-logo {
+            filter: grayscale(1) brightness(.78);
         }
         .polarstar-tab:hover,
         .polarstar-tab:focus {
@@ -729,6 +733,7 @@
             cursor: pointer;
         }
     </style>
+    <link rel="stylesheet" href="/static/css/polarstar-theme.css">
 </head>
 <body class="polarstar">
 <hyper name="PolarStar" alias="PolarStar" user="{{.User.Name}}" role="{{.User.Type}}" scopes="{{.User.ScopeAttr}}" groups="{{.User.GroupAttr}}">
@@ -756,7 +761,7 @@
                 <span class="polarstar-tab-count" data-tab-count="cluster" aria-label="">—</span>
             </a>
             <a class="polarstar-tab" href="#/guests" data-tab="guests">
-                <i class="bi bi-window" aria-hidden="true"></i>
+                <img class="polarstar-tab-logo" src="/static/images/guest-vm.svg" alt="" aria-hidden="true">
                 <span class="polarstar-tab-label">Guests</span>
                 <span class="polarstar-tab-count" data-tab-count="guests" aria-label="">—</span>
             </a>
@@ -805,6 +810,12 @@
             </a>
             {{ end }}
         </nav>
+        <button type="button" id="polarstar-theme" class="polarstar-tab">
+            <i class="bi bi-sun" aria-hidden="true"></i>
+            <span data-i18n="switch to light theme">Switch to light theme</span>
+            <i class="bi bi-moon" aria-hidden="true"></i>
+            <span data-i18n="switch to dark theme">Switch to dark theme</span>
+        </button>
         <div class="polarstar-account dropup">
             <button class="polarstar-side-user {{.RoleClass}}" id="polarstar-user" type="button"
                     data-toggle="dropdown" aria-expanded="false" aria-controls="polarstar-account-menu"

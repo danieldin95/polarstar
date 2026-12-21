@@ -27,7 +27,7 @@ func TestInstance2XMLCloudInit(t *testing.T) {
 	conf := &schema.Instance{
 		Name: "ci-1", Family: "linux", MaxCpu: 1, MaxMem: 1024,
 		CloudInit: &schema.CloudInit{
-			Hostname: "ci-1", User: "ubuntu",
+			Hostname: "ci-1", User: "ubuntu", ConsolePasswordHash: "test-hash",
 			SSHKeys: []string{"ssh-ed25519 AAAA user@host"},
 		},
 	}
@@ -37,7 +37,7 @@ func TestInstance2XMLCloudInit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Hostname != "ci-1" || got.User != "ubuntu" || len(got.SSHKeys) != 1 {
+	if got.ConsolePasswordHash != "test-hash" || got.Hostname != "ci-1" || got.User != "ubuntu" || len(got.SSHKeys) != 1 {
 		t.Fatalf("seed config = %+v", got)
 	}
 	seed := filepath.Join(dir, "seed.iso")

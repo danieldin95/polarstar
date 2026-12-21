@@ -69,6 +69,12 @@ func (n *vxlanTestNode) serve(t *testing.T, w http.ResponseWriter, r *http.Reque
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/facts" && len(n.templates) > 0:
+		catalog := &schema.NodeCatalog{}
+		for name := range n.templates {
+			catalog.Templates = append(catalog.Templates, name)
+		}
+		writeTestJSON(t, w, schema.NodeFacts{Catalog: catalog})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/templates":
 		items := make([]schema.Template, 0, len(n.templates))
 		for _, template := range n.templates {

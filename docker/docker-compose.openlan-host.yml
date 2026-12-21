@@ -4,6 +4,7 @@ services:
     environment:
       POLARSTAR_OPENLAN_DIR: /run/polar-openlan
       POLARSTAR_OPENLAN_URL: https://127.0.0.1:${OPENLAN_API_PORT:-10000}
+      POLARSTAR_OPENLAN_CONSOLE_URL: ${POLARSTAR_OPENLAN_CONSOLE_URL:-}
       POLARSTAR_OPENLAN_GATEWAY: host
     volumes:
       - ${POLARSTAR_ROOT:-/opt/polarstar}/openlan/client:/run/polar-openlan:ro

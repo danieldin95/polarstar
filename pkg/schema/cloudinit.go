@@ -7,6 +7,8 @@ type CloudInit struct {
 	// User is the initial login account. Defaults to the template user or
 	// "ubuntu".
 	User string `json:"user,omitempty"`
+	// Only populated from the template on the node, never from a client.
+	ConsolePasswordHash string `json:"-"`
 	// Hostname defaults to the guest name.
 	Hostname string `json:"hostname,omitempty"`
 	// SSHKeys are injected as authorized_keys for User.

@@ -125,17 +125,21 @@ func (ClusterUI) Index(w http.ResponseWriter, r *http.Request) {
 		roleLabel, roleClass = "Administrator", "is-admin"
 	}
 	data := struct {
-		User      schema.User
-		Version   schema.Version
-		Initial   string
-		RoleLabel string
-		RoleClass string
+		User                schema.User
+		Version             schema.Version
+		Initial             string
+		RoleLabel           string
+		RoleClass           string
+		OpenLANEnabled      bool
+		OpenLANConfigurable bool
 	}{
-		User:      public,
-		Version:   schema.NewVersion(),
-		Initial:   initial,
-		RoleLabel: roleLabel,
-		RoleClass: roleClass,
+		User:                public,
+		Version:             schema.NewVersion(),
+		Initial:             initial,
+		RoleLabel:           roleLabel,
+		RoleClass:           roleClass,
+		OpenLANEnabled:      public.Type == "admin" && api.OpenLANEnabled(),
+		OpenLANConfigurable: public.Type == "admin" && api.OpenLANConfigurable(),
 	}
 	file := api.GetFile("ui/polarstar.html")
 	if err := api.ParseFiles(w, file, data); err != nil {

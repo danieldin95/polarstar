@@ -10,9 +10,13 @@ import (
 // OpenLANConnection is private manager state. Never use it as an HTTP response.
 // Empty fields fall back to the deployment's read-only credentials.
 type OpenLANConnection struct {
-	URL   string `json:"url"`
-	Token string `json:"token"`
-	CA    string `json:"ca"`
+	URL      string `json:"url"`
+	Token    string `json:"token"`
+	CA       string `json:"ca"`
+	Insecure bool   `json:"insecure,omitempty"`
+	// An absent credential mount must not turn an existing host-mode
+	// connection into an isolated Switch with unpinned routes.
+	Manual bool `json:"manual,omitempty"`
 }
 
 func (c *Cluster) OpenLANConnection() (OpenLANConnection, error) {

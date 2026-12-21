@@ -48,10 +48,6 @@ function nodeStateLabel(state) {
     return label === key ? (state || "—") : label;
 }
 
-function pctTone(pct) {
-    return pct > 90 ? "bg-danger" : pct >= 70 ? "bg-warning" : pct >= 50 ? "bg-info" : "bg-success";
-}
-
 // Utilization cells: under 50% green, 50-70% blue, 70-90% yellow, above 90% red.
 function utilizationTone(value) {
     if (!Number.isFinite(value)) {
@@ -163,12 +159,13 @@ export class Dashboard extends Container {
             this.request((done, fail) => this.api.datastores(done, fail)),
             Permission.canReadCatalog() ? this.request((done, fail) => this.api.templates({limit: 1000}, done, fail)) : {},
             Permission.canReadCatalog() ? this.request((done, fail) => this.api.images({limit: 1000}, done, fail)) : {},
-        ]).then(([nodes, instances, networks, datastores, templates, images]) => {
+            Permission.canReadEnvironments() ? this.request((done, fail) => this.api.deployments(done, fail)) : undefined,
+        ]).then(([nodes, instances, networks, datastores, templates, images, deployments]) => {
             if (!this.alive || seq !== this.seq) {
                 return;
             }
             const view = this.viewModel({
-                nodes, instances, networks, datastores, templates, images,
+                nodes, instances, networks, datastores, templates, images, deployments,
             });
             this.renderView(view);
             this.loadNodeUtilization(seq);
@@ -315,7 +312,7 @@ export class Dashboard extends Container {
                 usedText: sizeText(allocatedBytes),
                 capacityText: sizeText(cap),
                 pct,
-                tone: pctTone(pct),
+                tone: utilizationTone(pct),
             };
         }).sort((a, b) => b.pct - a.pct);
         const datastorePct = percent(used, capacity);
@@ -331,7 +328,7 @@ export class Dashboard extends Container {
                 meta: `${ready} ${I18N.i("ready")} · ${nodeItems.length} ${I18N.i("total")}`,
             },
             {
-                label: "guests", icon: "bi-window", href: "#/guests",
+                label: "guests", icon: "guest-vm-icon", href: "#/guests",
                 value: String(running.length), suffix: `/${instances.length}`,
                 meta: `${running.length} ${I18N.i("running")} · ${instances.length} ${I18N.i("total")}`,
             },
@@ -346,7 +343,7 @@ export class Dashboard extends Container {
                 meta: `${sizeText(memoryRunning)} ${I18N.i("running")} · ${percent(memoryRunning, memory)}%`,
             },
             {
-                label: "datastores", icon: "bi-hdd-stack", href: "#/datastores",
+                label: "tab datastores", icon: "bi-hdd-stack", href: "#/datastores",
                 value: `${datastorePct}%`, suffix: "",
                 meta: `${sizeText(used)} / ${sizeText(capacity)}`,
             },
@@ -377,7 +374,19 @@ export class Dashboard extends Container {
                 ? `#/guests/${encodeURIComponent(guest.node)}/${encodeURIComponent(guest.uuid)}`
                 : "",
         }));
-        return {cards, nodes, allNodesReady, runningGuests, guestUsagePartial, datastores};
+        const runs = itemsOf(data.deployments);
+        const counts = {ready: 0, creating: 0, deleting: 0, failed: 0};
+        let other = 0;
+        for (const run of runs) {
+            if (Object.hasOwn(counts, run.state)) counts[run.state]++;
+            else other++;
+        }
+        if (other) counts["other states"] = other;
+        const deployments = data.deployments === undefined ? null : {
+            available: !!data.deployments, total: runs.length,
+            states: Object.entries(counts).map(([label, count]) => ({label, count})),
+        };
+        return {cards, nodes, allNodesReady, runningGuests, guestUsagePartial, datastores, deployments};
     }
 
     renderView(view) {
@@ -398,6 +407,20 @@ export class Dashboard extends Container {
             </a>
             {{/each}}
         </section>
+        {{if deployments}}
+        <a href="#/deployments" id="dashboard-deployments" class="dash-card">
+            <span class="dash-card-title"><i class="bi bi-play-circle mr-2" aria-hidden="true"></i>{{'project deployments' | i}}
+                {{if deployments.available}}<strong class="ml-2">{{deployments.total}}</strong>{{/if}}</span>
+            {{if deployments.available}}
+            {{each deployments.states state}}
+            <span class="text-muted" data-deployment-state="{{state.label}}">{{state.label | i}}
+                <strong class="ml-2 {{if state.label === 'failed' && state.count}}text-danger{{else if state.label === 'ready' && state.count}}text-success{{/if}}">{{state.count}}</strong>
+            </span>
+            {{/each}}
+            {{else}}<span class="text-muted">{{'statistics unavailable' | i}}</span>{{/if}}
+            <i class="bi bi-chevron-right ml-auto" aria-hidden="true"></i>
+        </a>
+        {{/if}}
         <div class="dash-panels">
             <article id="dashboard-node-health" class="dash-card dash-card-wide{{if allNodesReady}} is-healthy{{/if}}">
                 <div class="dash-card-head">
@@ -460,7 +483,7 @@ export class Dashboard extends Container {
                         {{each runningGuests guest}}
                         <tr data-node="{{guest.node}}" data-guest="{{guest.id}}">
                             <th scope="row">
-                                {{if guest.href}}<a class="text-light" href="{{guest.href}}">{{guest.name}}</a>
+                                {{if guest.href}}<a href="{{guest.href}}">{{guest.name}}</a>
                                 {{else}}{{guest.name}}{{/if}}
                                 {{if guest.node}}<div class="small text-muted">{{guest.node}}</div>{{/if}}
                             </th>
@@ -519,14 +542,14 @@ export class Dashboard extends Container {
         <div class="card shadow">
             <div class="card-header">
                 <div class="d-flex align-items-center flex-wrap">
-                    <div class="page-head mr-2 flex-grow-1" style="min-width:0">
+                    <div class="page-head mr-2">
                         <span class="page-mark tone-sky"><i class="bi bi-speedometer2" aria-hidden="true"></i></span>
                         <span class="page-head-text">
                             <span class="page-head-title">{{'dashboard' | i}}</span>
                             <span class="page-head-desc">{{'cluster dashboard description' | i}}</span>
                         </span>
                     </div>
-                    <div class="col-auto d-flex align-items-center">
+                    <div class="col-auto d-flex align-items-center ml-auto">
                         <span id="dashboard-updated" class="text-muted small mr-3">—</span>
                         <button id="dashboard-refresh" type="button" class="btn btn-outline-dark btn-sm">
                             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'refresh' | i}}

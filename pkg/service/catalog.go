@@ -188,6 +188,23 @@ type Templates struct {
 	dirty bool
 }
 
+// Only the private catalog file carries password hashes. The ordinary
+// template representation is also used in list, detail and cluster APIs.
+type storedTemplate struct {
+	schema.Template
+	ConsolePasswordHash string `json:"consolePasswordHash,omitempty"`
+}
+
+func (t *Templates) saveLocked() error {
+	items := make(map[string]storedTemplate, len(t.Items))
+	for name, item := range t.Items {
+		if item != nil {
+			items[name] = storedTemplate{Template: *item, ConsolePasswordHash: item.ConsolePasswordHash}
+		}
+	}
+	return savePrivateJSON(t.File, items)
+}
+
 func (t *Templates) Load(file string) error {
 	t.Lock.Lock()
 	defer t.Lock.Unlock()
@@ -200,12 +217,16 @@ func (t *Templates) Load(file string) error {
 		}
 		return err
 	}
-	if err := json.Unmarshal(data, &t.Items); err != nil {
-		t.Items = make(map[string]*schema.Template)
+	var items map[string]*storedTemplate
+	if err := json.Unmarshal(data, &items); err != nil {
 		return err
 	}
-	if t.Items == nil {
-		t.Items = make(map[string]*schema.Template)
+	for name, item := range items {
+		if item != nil {
+			item.Template.ConsolePasswordHash = item.ConsolePasswordHash
+			item.Template.ConsolePasswordSet = item.ConsolePasswordHash != ""
+			t.Items[name] = &item.Template
+		}
 	}
 	return nil
 }
@@ -216,7 +237,7 @@ func (t *Templates) Save() error {
 	if !t.dirty || t.File == "" {
 		return nil
 	}
-	if err := savePrivateJSON(t.File, t.Items); err != nil {
+	if err := t.saveLocked(); err != nil {
 		return err
 	}
 	t.dirty = false
@@ -236,9 +257,10 @@ func (t *Templates) Add(template schema.Template) error {
 		return fmt.Errorf("template %q already exists", template.Name)
 	}
 	copy := template
+	copy.ConsolePasswordSet = copy.ConsolePasswordHash != ""
 	t.Items[template.Name] = &copy
 	t.dirty = true
-	if err := savePrivateJSON(t.File, t.Items); err != nil {
+	if err := t.saveLocked(); err != nil {
 		delete(t.Items, template.Name)
 		return err
 	}
@@ -270,7 +292,7 @@ func (t *Templates) SetOwner(name, owner string) error {
 	if t.File == "" {
 		return nil
 	}
-	if err := savePrivateJSON(t.File, t.Items); err != nil {
+	if err := t.saveLocked(); err != nil {
 		item.Owner = old
 		return err
 	}
@@ -287,7 +309,7 @@ func (t *Templates) SetPublic(name string, public bool) error {
 	old := item.Public
 	item.Public = public
 	if t.File != "" {
-		if err := savePrivateJSON(t.File, t.Items); err != nil {
+		if err := t.saveLocked(); err != nil {
 			item.Public = old
 			return err
 		}
@@ -318,7 +340,7 @@ func (t *Templates) Del(name string) (bool, error) {
 		return false, nil
 	}
 	delete(t.Items, name)
-	if err := savePrivateJSON(t.File, t.Items); err != nil {
+	if err := t.saveLocked(); err != nil {
 		t.Items[name] = template
 		return false, err
 	}

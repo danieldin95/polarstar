@@ -723,8 +723,18 @@ func applyGuestImage(conf *schema.Instance, image schema.Image, template schema.
 	if conf.MaxMem == 0 {
 		conf.MaxMem = 2 * 1024 * 1024
 	}
-	if conf.CloudInit != nil && conf.CloudInit.User == "" {
-		conf.CloudInit.User = template.DefaultUser
+	if template.ConsolePasswordHash != "" && conf.CloudInit == nil {
+		conf.CloudInit = &schema.CloudInit{}
+	}
+	if init := conf.CloudInit; init != nil {
+		if init.User == "" {
+			init.User = template.DefaultUser
+		}
+		// Never apply a shared password to a different login account or
+		// replace a caller-provided seed.
+		if init.User == template.DefaultUser && init.SeedIso == "" {
+			init.ConsolePasswordHash = template.ConsolePasswordHash
+		}
 	}
 	// System labels are added after validating user-supplied labels.
 	if conf.Labels == nil {
