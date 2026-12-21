@@ -111,10 +111,30 @@ export class ClusterApi extends V1Api {
         this.getJSON(`/cluster/instances/${segment(uuid)}${query}`, done, fail);
     }
 
-    // Read-only guest detail tabs: snapshots, the newest usage sample and the
+    // Guest detail reads: snapshots, the newest usage sample and the
     // SSH access bundle used by the cross-node console/SSH proxy.
     instanceSnapshots(uuid, node, done, fail) {
         this.getJSON(`/cluster/instances/${segment(uuid)}/snapshots?node=${segment(node)}`, done, fail);
+    }
+
+    // Device writes reuse the legacy node API through the manager. Each
+    // variable path segment is encoded independently (including MACs).
+    guestMutation(node, uuid, method, parts, body, done, fail) {
+        const path = parts.map(segment).join("/");
+        this.request(method, `/nodes/${segment(node)}/proxy/api/instance/${segment(uuid)}/${path}`,
+            body, done, fail);
+    }
+
+    nodeBridges(node, done, fail) {
+        this.getJSON(`/nodes/${segment(node)}/proxy/api/bridge`, done, fail);
+    }
+
+    nodeSRIOV(node, done, fail) {
+        this.getJSON(`/nodes/${segment(node)}/proxy/api/sriov`, done, fail);
+    }
+
+    nodeISOs(node, store, done, fail) {
+        this.getJSON(`/nodes/${segment(node)}/proxy/api/iso?datastore=${segment(store)}`, done, fail);
     }
 
     instanceUsage(uuid, node, done, fail) {

@@ -328,7 +328,7 @@ func managerCatalogOwnerPath(path string) bool {
 
 // managerGuestOwnerSelfService reports whether a guest password session may
 // attempt an owner-scoped manager write. The handlers enforce ownership (and
-// the node proxy limits guest sessions to catalog resources and preflight).
+// the node proxy checks guest access to each target).
 func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly bool) bool {
 	if !clusterOnly || user.Token != "" || user.Type != "guest" {
 		return false
@@ -369,36 +369,7 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/v1/cluster/instances/") &&
 		strings.Count(strings.Trim(path, "/"), "/") == 4:
 		return true
-	case managerGuestCatalogProxyPath(path):
-		return true
-	}
-	return false
-}
-
-// managerGuestCatalogProxyPath limits the guest password session's proxy
-// writes to the catalog create/read paths and the environment preflight.
-// Other proxy resources stay administrator/token-only.
-func managerGuestCatalogProxyPath(path string) bool {
-	const marker = "/proxy/"
-	index := strings.Index(path, marker)
-	if !strings.HasPrefix(path, "/api/v1/nodes/") || index < 0 {
-		return false
-	}
-	target := "/" + path[index+len(marker):]
-	switch {
-	case strings.HasPrefix(target, "/api/v1/template"):
-		return true
-	case strings.HasPrefix(target, "/api/v1/image"):
-		return true
-	case strings.HasPrefix(target, "/api/v1/secret"):
-		return true
-	case strings.HasPrefix(target, "/api/v1/node/images/"):
-		return true
-	case strings.HasPrefix(target, "/api/v1/instance/"):
-		return true
-	case strings.HasPrefix(target, "/api/v1/bundle/"):
-		return true
-	case strings.TrimSuffix(target, "/") == "/api/v1/environment/preflight":
+	case api.ManagerGuestProxyAllowed(r):
 		return true
 	}
 	return false

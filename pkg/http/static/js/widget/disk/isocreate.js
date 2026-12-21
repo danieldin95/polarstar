@@ -1,5 +1,5 @@
 import {FormModalWid} from "../form/formmodal.js";
-import {Option} from "../option.js";
+import {I18N} from "../../lib/i18n.js";
 import {DataStoreApi} from "../../api/datastoresapi.js";
 import {IsoApi} from "../../api/isoapi.js";
 
@@ -25,9 +25,9 @@ export class IsoCreateWid extends FormModalWid {
         let seqSelector = this.view.find("select[name='seq']");
         let current = seqSelector.val();
         seqSelector.find("option").remove();
-        for (let i = 1; i < 16; i++) {
+        for (let i = 1; i <= 26; i++) {
             if (!this.usedDriveSeqs.has(i)) {
-                seqSelector.append(Option(i, i));
+                seqSelector.append(new Option(i, i));
             }
         }
         if (current && !this.usedDriveSeqs.has(Number(current))) {
@@ -39,41 +39,44 @@ export class IsoCreateWid extends FormModalWid {
         super.render();
         this.renderSeqOptions();
 
-        let iso = {
-            selector: this.view.find("select[name='source']"),
-            fresh: function (datastore) {
-                let selector = this.selector;
-
-                new IsoApi().list(datastore, (data) => {
-                    selector.find("option").remove();
-                    for (let ele of data.resp) {
-                        selector.append(Option(ele['path'], ele['path']));
-                    }
-                    selector.append(Option('CDROM device:/sr0', '/dev/sr0'));
-                });
-            },
+        const listStores = this.props.listStores || ((done) =>
+            new DataStoreApi().list(this, ({resp}) => done(resp.items)));
+        const listISOs = this.props.listISOs || ((store, done) =>
+            new IsoApi().list(store, ({resp}) => done(resp)));
+        const stores = this.view.find("[name=datastore]").empty();
+        const sources = this.view.find("[name=source]").empty();
+        const finish = this.view.find("[name=finish-btn]");
+        const empty = (select, label) => select.empty().append(new Option(I18N.i(label), ""));
+        empty(stores, "loading");
+        finish.prop("disabled", true);
+        let request = 0;
+        const refresh = () => {
+            const seq = ++request;
+            finish.prop("disabled", true);
+            if (!stores.val()) {
+                empty(sources, "no ISO files");
+                return;
+            }
+            empty(sources, "loading");
+            listISOs(stores.val(), (files) => {
+                if (seq !== request) return;
+                sources.empty();
+                for (const file of files || []) {
+                    // The node ISO inventory also lists disk images.
+                    if (/\.(iso|ISO)$/.test(file.path)) sources.append(new Option(file.path, file.path));
+                }
+                if (!sources.val()) empty(sources, "no ISO files");
+                finish.prop("disabled", !sources.val());
+            });
         };
-
-        let store = {
-            selector: this.view.find("select[name='datastore']"),
-            refresh: function () {
-                let selector = this.selector;
-                new DataStoreApi().list(this,  (data) => {
-                    let resp = data.resp;
-                    selector.find("option").remove();
-                    for (let ele of resp.items) {
-                        selector.append(Option(ele['name'], ele['name']));
-                    }
-                    if (resp.items.length > 0) {
-                        iso.fresh(resp.items[0]['name']);
-                    }
-                });
-            },
-        };
-
-        store.refresh();
-        store.selector.on("change", this, function (e) {
-            iso.fresh($(this).val());
+        stores.on("change", refresh);
+        listStores((items) => {
+            stores.empty();
+            for (const item of items || []) {
+                stores.append(new Option(item.name, item.name));
+            }
+            if (!stores.val()) empty(stores, "no datastores");
+            refresh();
         });
     }
 
@@ -92,18 +95,13 @@ export class IsoCreateWid extends FormModalWid {
                     <div class="form-group">
                         <label for="datastore" class="col-form-label-sm">{{'datastore location' | i}}</label>
                         <div class="input-group">
-                            <select class="select-lg" id="datastore" name="datastore">
-                                <option value="datastore/01" selected>datastore01</option>
-                                <option value="datastore/02">datastore02</option>
-                            </select>
+                            <select class="select-lg" id="datastore" name="datastore"></select>
                         </div>
                     </div>
                     <div class="form-group">
                         <label for="source" class="col-form-label-sm">{{'select ISO file' | i}}</label>
                         <div class="input-group">
-                            <select class="form-control form-control-sm" id="source" name=source>
-                                <option value="/dev/sr0">sr0</option>
-                            </select>
+                            <select class="form-control form-control-sm" id="source" name="source"></select>
                         </div>
                     </div>
                     <div class="form-group">

@@ -1,5 +1,4 @@
 import {FormModalWid} from "../form/formmodal.js";
-import {Option} from "../option.js";
 
 
 export class DiskCreateWid extends FormModalWid {
@@ -27,8 +26,10 @@ export class DiskCreateWid extends FormModalWid {
         let bus = this.view.find("select[name='bus']").val();
         let usedSeqs = (bus === 'ide') ? this.usedDriveSeqs : this.usedPciSeqs;
 
-        console.log("diskcreate.renderSeqOptions", bus, usedSeqs);
-        for (let i = 1; i < 16; i++) {
+        if (this.props.usedSlots) {
+            usedSeqs = this.props.usedSlots(bus);
+        }
+        for (let i = 1; i <= 26; i++) {
             if (!usedSeqs.has(i)) {
                 seqSelector.append(new Option(i, i));
             }
@@ -70,7 +71,7 @@ export class DiskCreateWid extends FormModalWid {
                         <div class="input-group">
                             <input type="text" class="form-control form-control-sm" id="size" name="size" value="10"/>
                             <select class="select-unit-right" name="sizeUnit">
-                                <option value="Mib">MiB</option>
+                                <option value="MiB">MiB</option>
                                 <option value="GiB" selected>GiB</option>
                                 <option value="TiB">TiB</option>
                             </select>

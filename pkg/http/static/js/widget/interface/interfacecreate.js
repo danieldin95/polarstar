@@ -1,5 +1,4 @@
 import {FormModalWid} from "../form/formmodal.js";
-import {Option} from "../option.js";
 import {BridgeApi} from "../../api/bridgeapi.js";
 import {SRIOVApi} from "../../api/sriovapi.js";
 import {I18N} from "../../lib/i18n.js";
@@ -9,7 +8,7 @@ export class InterfaceCreateWid extends FormModalWid {
     //
     constructor (props) {
         super(props);
-        this.usedPciSeqs = new Set();
+        this.usedPciSeqs = new Set(props.usedSlots || []);
         this.vfAvailable = false;
         this.sriovSeq = 0;
         this.sriovLoaded = false;
@@ -49,24 +48,28 @@ export class InterfaceCreateWid extends FormModalWid {
 
     render() {
         super.render();
-        let iface = {
-            fresh: function () {
-                let selector = this.selector;
-
-                new BridgeApi().list((data) => {
-                    selector.find("option").remove();
-                    for (let e of data.resp) {
-                        selector.append(Option(e.network ? `${e.network} #${e.name}` : e.name, e['name']));
-                    }
-                });
-            },
-            selector: this.view.find("[data-bridge-source]"),
-        };
-
+        const listBridges = this.props.listBridges || ((done) =>
+            new BridgeApi().list(({resp}) => done(resp)));
+        const selector = this.view.find("[data-bridge-source]").empty();
+        selector.append(new Option(I18N.i("loading bridges"), ""));
+        listBridges((items) => {
+            selector.empty();
+            for (const item of items || []) {
+                const label = item.network ? `${item.network} #${item.name}` : item.name;
+                const option = new Option(label, item.name);
+                option.dataset.network = item.network || "";
+                selector.append(option);
+            }
+            if (!selector.val()) selector.append(new Option(I18N.i("no available networks"), ""));
+            this.syncMode();
+        });
+        if (this.props.allowHostdev === false) {
+            this.view.find("[name=type]").closest(".form-group").remove();
+        }
         this.renderSeqOptions();
-        iface.fresh();
         this.view.find("select[name='type']").on("change", () => this.syncMode());
         this.renderVFOptions();
+        this.syncMode();
         this.loadSRIOV();
     }
 
@@ -77,7 +80,7 @@ export class InterfaceCreateWid extends FormModalWid {
         this.view.find("[data-sriov-fields]").toggleClass("d-none", !hostdev);
         this.view.find("[data-sriov-fields]").find("select,input").prop("disabled", !hostdev);
         this.view.find("[data-sriov-source]").prop("disabled", !hostdev || !this.vfAvailable);
-        const finishDisabled = hostdev && !this.vfAvailable;
+        const finishDisabled = hostdev ? !this.vfAvailable : !this.view.find("[data-bridge-source]").val();
         this.view.find("[name=finish-btn]")
             .prop("disabled", finishDisabled)
             .toggleClass("disabled", finishDisabled);
@@ -109,8 +112,11 @@ export class InterfaceCreateWid extends FormModalWid {
     }
 
     loadSRIOV() {
+        if (this.props.allowHostdev === false) return;
         const seq = ++this.sriovSeq;
-        new SRIOVApi({silent: true}).list(({resp}) => {
+        const listSRIOV = this.props.listSRIOV || ((done, fail) =>
+            new SRIOVApi({silent: true}).list(({resp}) => done(resp), fail));
+        listSRIOV((resp) => {
             if (seq !== this.sriovSeq) {
                 return;
             }

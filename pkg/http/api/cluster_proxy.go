@@ -30,9 +30,13 @@ type proxyResourceRef struct {
 	id          string
 	name        string
 	collection  bool
+	guestPart   string // a device or snapshot belongs to the VM, not a separate ledger entry
 }
 
 func proxyResourceRefFor(target string, r *http.Request) proxyResourceRef {
+	if id, part := guestMutation(r.Method, target); part != "" {
+		return proxyResourceRef{kind: clusterResourceInstance, id: id, guestPart: part}
+	}
 	parts := strings.Split(strings.Trim(target, "/"), "/")
 	if len(parts) < 3 || parts[0] != "api" || parts[1] != "v1" {
 		return proxyResourceRef{}
@@ -159,7 +163,7 @@ func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target
 	// catalog uses. Internal catalog copy reads the private key from the node
 	// directly with the service token, not through this proxy. This also blocks
 	// a read-only/public-secret bypass of the node handler's secret:rw scope.
-	if strings.HasSuffix(strings.TrimSuffix(target, "/"), "/private-key") {
+	if ref.guestPart == "" && strings.HasSuffix(strings.TrimSuffix(target, "/"), "/private-key") {
 		ErrorJson(w, http.StatusForbidden, "forbidden",
 			"private deploy key material is not available through the node proxy")
 		return ref, schema.User{}, false
@@ -175,6 +179,23 @@ func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target
 	if user.Token == "" && !guest {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "node proxy requires an API token or administrator session")
 		return ref, schema.User{}, false
+	}
+	if ref.guestPart != "" {
+		if !guest && !HasAnyScope(user, service.ScopeClusterRW, service.ScopeGuestRW) {
+			ErrorJson(w, http.StatusForbidden, "forbidden", "guest write access required")
+			return ref, schema.User{}, false
+		}
+		// Resolve the live owner just like lifecycle writes, including VMs
+		// created by automation before the manager ledger was populated.
+		_, uuid, allowed := scopedGuestTarget(w, r, user, node, ref.id)
+		if !allowed {
+			return ref, schema.User{}, false
+		}
+		if uuid != ref.id {
+			ErrorJson(w, http.StatusBadRequest, "invalid_id", "use the guest UUID")
+			return ref, schema.User{}, false
+		}
+		return ref, user, true
 	}
 	if guest && strings.HasPrefix(target, "/api/v1/bundle/") {
 		// Evidence-bundle IDs are node-local; only the owner of the bundle's
@@ -279,16 +300,19 @@ func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target
 	return ref, user, true
 }
 
-// isGuestCatalogProxyURL limits manager guest password sessions to the catalog
-// proxy paths (and environment preflight); all other proxy resources stay
-// administrator/token-only.
-func isGuestCatalogProxyURL(path string) bool {
+// ManagerGuestProxyAllowed is the shared middleware and proxy route gate.
+// The proxy still checks the owner and every referenced host resource.
+func ManagerGuestProxyAllowed(r *http.Request) bool {
+	path := r.URL.Path
 	const marker = "/proxy/"
 	index := strings.Index(path, marker)
 	if !strings.HasPrefix(path, "/api/v1/nodes/") || index < 0 {
 		return false
 	}
 	target := "/" + path[index+len(marker):]
+	if _, part := guestMutation(r.Method, target); part != "" {
+		return true
+	}
 	switch {
 	case strings.HasPrefix(target, "/api/v1/template"):
 		return true
@@ -373,9 +397,9 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusForbidden, "forbidden",
 			"node proxy requires an administrator session or an API token")
 		return
-	} else if isManagerGuestSession(user) && !isGuestCatalogProxyURL(r.URL.Path) {
+	} else if isManagerGuestSession(user) && !ManagerGuestProxyAllowed(r) {
 		ErrorJson(w, http.StatusForbidden, "forbidden",
-			"guest sessions may only manage their own catalog resources")
+			"guest sessions may only manage their own catalog resources and guests")
 		return
 	}
 	name := strings.TrimSpace(mux.Vars(r)["node"])
@@ -430,6 +454,10 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if (ref.guestPart == "disk" || ref.guestPart == "interface") && r.Method == http.MethodPost && !isManagerAdmin(user) &&
+		!guestAttachmentAllowed(w, r, node, user, ref.guestPart) {
+		return
+	}
 	if node.AuthType == schema.NodeAuthLegacyBasic && !strings.HasPrefix(target, "/api/") {
 		ErrorJson(w, http.StatusBadRequest, "unsupported",
 			"legacy_basic nodes only expose the node API")
@@ -470,8 +498,8 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadGateway, "node_unavailable", err.Error())
 		return
 	}
-	if proxyLongWrite(r.Method, target) {
-		// Image upload/registration reads the whole disk image before the node
+	if ref.guestPart == "snapshot" || proxyLongWrite(r.Method, target) {
+		// Snapshots and image transfers can process an entire disk before the node
 		// sends response headers; the normal 60s header deadline would cut a
 		// legitimate transfer.
 		client, err = clusterHTTPClientLongFor(node)
@@ -527,7 +555,8 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 			streamResponseBody(w, resp.Body)
 		}
 	}
-	if r.Method == http.MethodDelete && ref.kind != "" && ref.id != "" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if r.Method == http.MethodDelete && ref.guestPart == "" && ref.kind != "" && ref.id != "" &&
+		resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		clearClusterResourceOwner(ref.kind, name, ref.id)
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {

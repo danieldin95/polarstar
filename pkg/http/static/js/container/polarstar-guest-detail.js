@@ -4,21 +4,20 @@ import {Alert} from "../lib/alert.js";
 import {Role} from "../lib/role.js";
 import {Permission} from "../lib/permission.js";
 import {DiagnosticsWid} from "../widget/instance/diagnostics.js";
+import {GuestDevices} from "../widget/instance/guestdevices.js";
 import {bindGuestTabs} from "../widget/instance/guesttabs.js";
 import {ImageExportWid} from "../widget/instance/imageexport.js";
 import {SshInfoWid} from "../widget/instance/sshinfo.js";
 import {ClusterGuestFactsApi, ClusterBundleApi} from "../api/clusterapi.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 
-// One guest on one node. The manager already returns the full instance
-// (disks, interfaces, graphics) from
-// GET /api/v1/cluster/instances/{uuid}?node=<node>, so the page is read-only
-// apart from the power and delete actions that the guests table also offers.
-//
-// The node dashboard's guest page is the reference for the layout: an overview
-// with resource tiles and facts, then the device tables. Facts that need a
-// node-local endpoint (snapshots, diagnostics, console/WebSSH) are not shown
-// yet; the manager can add them once a narrow federation endpoint exists.
+const selectDevices = `
+    {{if showDevices}}
+    <th class="cell-select"><input type="checkbox" class="js-select-all"
+        aria-label="{{'select all rows' | i}}" disabled></th>
+    {{/if}}`;
+
+// Federated reads and device writes stay pinned to the same node.
 export class GuestDetail extends PolarStarPage {
     // {
     //    parent: "#container",
@@ -52,6 +51,7 @@ export class GuestDetail extends PolarStarPage {
     loading() {
         this.title(I18N.i("guest details"));
         $(this.id("#refresh")).off("click").on("click", () => this.refresh());
+        this.devices = new GuestDevices(this);
         this.diagnosticsWid = new DiagnosticsWid({
             id: this.id("#guest-diagnostics-modal"),
             uuid: this.uuid,
@@ -113,6 +113,7 @@ export class GuestDetail extends PolarStarPage {
             <div id="guest-body" class="card-body"></div>
         </div>
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
+        <div id="guest-device-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         <div id="guest-diagnostics-modal" class="modal fade detail-modal" tabindex="-1" role="dialog"
              aria-hidden="true"></div>
         <div id="guest-export-modal" class="modal fade detail-modal" tabindex="-1" role="dialog"
@@ -125,6 +126,8 @@ export class GuestDetail extends PolarStarPage {
 
     refresh() {
         const seq = ++this.seq;
+        this.guestNetworks = [];
+        this.canManageDevices = false;
         this.networkIndex = new Map();
         $(this.id("#guest-state")).attr("class", "res-state st-unknown").text("—");
         $(this.id("#guest-subtitle")).text(I18N.i("guest details"));
@@ -182,6 +185,7 @@ export class GuestDetail extends PolarStarPage {
                 index.set(`name\u0000${name}`, name);
                 const bridge = String((item && item.bridge) || "").trim();
                 if (bridge) {
+                    this.guestNetworks.push({name, bridge});
                     index.set(`bridge\u0000${bridge}`, name);
                 }
             }
@@ -248,6 +252,12 @@ export class GuestDetail extends PolarStarPage {
         // A manager guest password session sees every VM action; actions it
         // cannot perform stay visibly disabled instead of disappearing.
         view.showAllActions = Permission.isManagerGuestSession();
+        this.canManageDevices = view.canOperate && (this.devices.admin || (me !== "" && inst.owner === me));
+        view.canManageDevices = this.canManageDevices;
+        view.showDevices = this.canManageDevices || view.showAllActions;
+        view.canAttachISO = this.devices.admin;
+        view.canAttachInterface = this.canManageDevices && Permission.canReadNetworks();
+        this.showDevices = view.showDevices;
         this.guestOwner = guestOwner;
         this.title(`${name} · ${this.node}`);
         $(this.id("#guest-title")).text(name);
@@ -259,6 +269,8 @@ export class GuestDetail extends PolarStarPage {
         if (this.diagnosticsWid) {
             this.diagnosticsWid.setTarget({uuid: this.uuid, name});
         }
+        this.devices.syncSelection($(this.id("#guest-disks")));
+        this.devices.syncSelection($(this.id("#guest-interfaces")));
         this.setupExport(disks, state, name);
         this.bindActions();
     }
@@ -346,26 +358,34 @@ export class GuestDetail extends PolarStarPage {
     // loadSnapshots renders the snapshots tab; the manager forwards this to the
     // node's live libvirt snapshot list.
     loadSnapshots() {
+        const seq = this.seq;
         this.api.instanceSnapshots(this.uuid, this.node, (resp) => {
-            if (!this.alive) {
+            if (!this.alive || seq !== this.seq) {
                 return;
             }
             const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
             $(this.id("#guest-snapshot-body")).html(this.compile(`
                 {{if (items.length === 0)}}
-                <tr><td colspan="4" class="text-center text-muted">{{'no snapshots' | i}}</td></tr>
+                <tr><td colspan="{{if showDevices}}5{{else}}4{{/if}}" class="text-center text-muted">{{'no snapshots' | i}}</td></tr>
                 {{/if}}
                 {{each items sn}}
-                <tr>
+                <tr class="js-row">
+                    {{if showDevices}}
+                    <td class="cell-select"><input type="checkbox" class="js-select" value="{{sn.name}}"
+                        aria-label="{{'select row' | i}} {{sn.name}}" {{if !canManageDevices || !sn.name}}disabled{{/if}}></td>
+                    {{/if}}
                     <td>{{sn.name}}</td>
                     <td>{{sn.state}}</td>
                     <td>{{if sn.isCurrent}}{{'current' | i}}{{else}}—{{/if}}</td>
                     <td>{{sn.uptime}}</td>
                 </tr>
-                {{/each}}`, {items: items}));
-        }, () => {
-            $(this.id("#guest-snapshot-body")).html(
-                `<tr><td colspan="4" class="text-center text-muted">${I18N.i("no snapshots")}</td></tr>`);
+                {{/each}}`, {items, showDevices: this.showDevices, canManageDevices: this.canManageDevices}));
+            this.devices.syncSelection($(this.id("#guest-snapshots")));
+        }, (_, reason) => {
+            if (!this.alive || seq !== this.seq) return;
+            $(this.id("#guest-snapshot-body")).html(this.compile(`
+                <tr><td colspan="{{columns}}" class="text-center text-danger">{{'failed to load snapshots' | i}} {{reason}}</td></tr>
+            `, {reason, columns: this.showDevices ? 5 : 4}));
         });
     }
 
@@ -411,6 +431,7 @@ export class GuestDetail extends PolarStarPage {
         const source = String(disk.source || "");
         const store = this.datastoreSource(source);
         return Object.assign({}, disk, {
+            isMedia: disk.kind === "cdrom" || (!disk.kind && /\.iso$/i.test(path)),
             capacityText: disk.volume && disk.volume.capacity ? disk.volume.capacity : 0,
             allocationText: disk.volume && disk.volume.allocation ? disk.volume.allocation : 0,
             addressText: address,
@@ -600,10 +621,25 @@ export class GuestDetail extends PolarStarPage {
                     </div>
                 </div>
                 <div class="tab-pane fade" id="guest-disks" role="tabpanel" aria-labelledby="guest-disks-tab">
+                    {{if showDevices}}
+                    <div class="row card-body-hdl">
+                        <div class="col-auto">
+                            <button type="button" class="btn btn-outline-dark btn-sm" data-guest-action="disk"
+                                    {{if !canManageDevices}}disabled{{/if}}><i class="bi bi-plus-lg" aria-hidden="true"></i>{{'attach disk' | i}}</button>
+                            {{if canAttachISO}}
+                            <button type="button" class="btn btn-outline-dark btn-sm" data-guest-action="cdrom">
+                                <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'attach cdrom' | i}}</button>
+                            {{/if}}
+                            <button type="button" class="btn btn-outline-danger btn-sm" data-guest-action="remove-disk" disabled>
+                                <i class="bi bi-trash" aria-hidden="true"></i>{{'remove' | i}}</button>
+                        </div>
+                    </div>
+                    {{/if}}
                     <div class="card-body-tbl">
                         <table class="table table-striped">
                             <thead>
                             <tr>
+                                ${selectDevices}
                                 <th>{{'id' | i}}</th>
                                 <th>{{'bus' | i}}</th>
                                 <th>{{'device' | i}}</th>
@@ -616,10 +652,15 @@ export class GuestDetail extends PolarStarPage {
                             </thead>
                             <tbody>
                             {{if disks.length === 0}}
-                            <tr><td colspan="8" class="text-center text-muted">{{'no disks' | i}}</td></tr>
+                            <tr><td colspan="{{if showDevices}}9{{else}}8{{/if}}" class="text-center text-muted">{{'no disks' | i}}</td></tr>
                             {{/if}}
                             {{each disks disk}}
                             <tr class="js-row">
+                                {{if showDevices}}
+                                <td class="cell-select"><input type="checkbox" class="js-select" value="{{disk.device}}"
+                                    aria-label="{{'select row' | i}} {{disk.device}}" {{if disk.isMedia}}data-media{{/if}}
+                                    {{if !canManageDevices || !disk.device}}disabled{{/if}}></td>
+                                {{/if}}
                                 <td class="text-truncate" title="{{disk.nameText}}">{{disk.nameText}}</td>
                                 <td>{{disk.bus}}</td>
                                 <td>{{disk.device}}</td>
@@ -638,10 +679,21 @@ export class GuestDetail extends PolarStarPage {
                 </div>
                 <div class="tab-pane fade" id="guest-interfaces" role="tabpanel"
                      aria-labelledby="guest-interfaces-tab">
+                    {{if showDevices}}
+                    <div class="row card-body-hdl">
+                        <div class="col-auto">
+                            <button type="button" class="btn btn-outline-dark btn-sm" data-guest-action="interface"
+                                    {{if !canAttachInterface}}disabled{{/if}}><i class="bi bi-plus-lg" aria-hidden="true"></i>{{'attach interface' | i}}</button>
+                            <button type="button" class="btn btn-outline-danger btn-sm" data-guest-action="remove-interface" disabled>
+                                <i class="bi bi-trash" aria-hidden="true"></i>{{'remove' | i}}</button>
+                        </div>
+                    </div>
+                    {{/if}}
                     <div class="card-body-tbl">
                         <table class="table table-striped">
                             <thead>
                             <tr>
+                                ${selectDevices}
                                 <th>{{'id' | i}}</th>
                                 <th>{{'model' | i}}</th>
                                 <th>{{'device' | i}}</th>
@@ -653,10 +705,15 @@ export class GuestDetail extends PolarStarPage {
                             </thead>
                             <tbody>
                             {{if interfaces.length === 0}}
-                            <tr><td colspan="7" class="text-center text-muted">{{'no network interfaces' | i}}</td></tr>
+                            <tr><td colspan="{{if showDevices}}8{{else}}7{{/if}}" class="text-center text-muted">{{'no network interfaces' | i}}</td></tr>
                             {{/if}}
                             {{each interfaces item}}
                             <tr class="js-row">
+                                {{if showDevices}}
+                                <td class="cell-select"><input type="checkbox" class="js-select" value="{{item.address}}"
+                                    aria-label="{{'select row' | i}} {{item.address}}"
+                                    {{if !canManageDevices || !item.address}}disabled{{/if}}></td>
+                                {{/if}}
                                 <td>{{item.idText}}</td>
                                 <td>{{item.modelText}}</td>
                                 <td>{{item.deviceText}}</td>
@@ -680,10 +737,23 @@ export class GuestDetail extends PolarStarPage {
                 </div>
                 <div class="tab-pane fade" id="guest-snapshots" role="tabpanel"
                      aria-labelledby="guest-snapshots-tab">
+                    {{if showDevices}}
+                    <div class="row card-body-hdl">
+                        <div class="col-auto">
+                            <button type="button" class="btn btn-outline-dark btn-sm" data-guest-action="snapshot"
+                                    {{if !canManageDevices}}disabled{{/if}}><i class="bi bi-plus-lg" aria-hidden="true"></i>{{'create snapshot' | i}}</button>
+                            <button type="button" class="btn btn-outline-dark btn-sm" data-guest-action="revert-snapshot" disabled>
+                                <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>{{'revert' | i}}</button>
+                            <button type="button" class="btn btn-outline-danger btn-sm" data-guest-action="remove-snapshot" disabled>
+                                <i class="bi bi-trash" aria-hidden="true"></i>{{'remove' | i}}</button>
+                        </div>
+                    </div>
+                    {{/if}}
                     <div class="card-body-tbl">
                         <table class="table table-striped">
                             <thead>
                             <tr>
+                                ${selectDevices}
                                 <th>{{'name' | i}}</th>
                                 <th>{{'state' | i}}</th>
                                 <th>{{'current' | i}}</th>
@@ -691,7 +761,7 @@ export class GuestDetail extends PolarStarPage {
                             </tr>
                             </thead>
                             <tbody id="guest-snapshot-body">
-                            <tr><td colspan="4" class="text-center text-muted">{{'loading' | i}}</td></tr>
+                            <tr><td colspan="{{if showDevices}}5{{else}}4{{/if}}" class="text-center text-muted">{{'loading' | i}}</td></tr>
                             </tbody>
                         </table>
                     </div>

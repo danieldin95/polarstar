@@ -31,6 +31,7 @@
    hiding the less common types behind a dropdown. Long labels must not push the
    toolbar search box out of the row, so the action column and the create group
    are both allowed to wrap. */
+#guest-detail #guest-actions,
 #networks .card-body-hdl > .col-auto.mr-auto,
 #datastores .card-body-hdl > .col-auto.mr-auto {
     display: flex;
@@ -1647,6 +1648,27 @@ select {
 #instance .header .card-body,
 #network #header .card-body {
     max-height: none;
+}
+
+#guest-detail-content .cell-select {
+    width: 2rem;
+    text-align: center;
+}
+
+#guest-detail-content .cell-select input:enabled {
+    cursor: pointer;
+}
+
+#guest-detail-content .js-select-all:indeterminate {
+    background: linear-gradient(currentColor, currentColor) center / 65% 2px no-repeat var(--selected-bg);
+    border-color: var(--selected-border);
+    color: white;
+}
+
+#guest-detail-content .card-body-hdl > .col-auto {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
 }
 
 /* PolarStar detail pages stack overview panels and device tables in one card;

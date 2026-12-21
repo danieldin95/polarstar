@@ -802,6 +802,10 @@ const server = createServer(async (req, res) => {
         }
         if (pathname.endsWith("/deployments")) return reply(res, {taskId: "ct-test"}, 202);
     }
+    if (pathname === "/api/v1/nodes/node-a/proxy/api/instance/g-1/snapshot" &&
+        req.method === "POST" && JSON.parse(body).name === "exists") {
+        return reply(res, {error: {message: "duplicate snapshot"}}, 409);
+    }
     if (req.method !== "GET") {
         // One datastore and one volume removal fail so the partial-failure
         // summary can be verified on both tables.
@@ -908,15 +912,22 @@ const server = createServer(async (req, res) => {
             }))});
     }
     switch (pathname) {
+    case "/api/v1/nodes/node-a/proxy/api/bridge":
+        return reply(res, [{name: "virbr0", network: "net-a"}]);
+    case "/api/v1/nodes/node-a/proxy/api/sriov":
+        return reply(res, {ports:[{name:"eth0", vfs:[{index:0, guest:"db-2"}, {index:1, name:"vf-free"}]}]});
+    case "/api/v1/nodes/node-a/proxy/api/iso":
+        return reply(res, [{path: "/store-a/disk.qcow2"}, {path: "/" + url.searchParams.get("datastore") + "/boot.iso"}]);
     case "/api/v1/cluster/instances/g-1":
         reply(res, {
             node: "node-a", uuid: "g-1", name: "db-1", state: "shutoff",
             maxCpu: 2, maxMem: 1048576, owner: "admin", title: "database",
             type: "qemu", arch: "x86_64", createdAt: "2026-12-13T10:00:00+08:00",
             disks: [{name: "/lightstar/datastore/01/db-1.img", source: "/lightstar/datastore/01/db-1.img",
-                bus: "virtio", device: "disk", format: "qcow2", addrType: "pci",
+                bus: "virtio", device: "vda", kind: "disk", format: "qcow2", addrType: "pci",
                 addrBus: 0, addrSlot: 4, addrFunc: 0,
-                volume: {capacity: 1073741824, allocation: 536870912}}],
+                volume: {capacity: 1073741824, allocation: 536870912}},
+                {device: "hda", bus: "ide", source: "/store-a/rescue.iso", kind: "cdrom", format: "raw"}],
             interfaces: [
                 {seq: "0", address: "52:54:00:00:00:01", network: "net-a",
                     type: "network", model: "virtio", ipaddr: "192.168.122.10"},
@@ -963,6 +974,7 @@ const server = createServer(async (req, res) => {
     case "/api/v1/cluster/instances/g-1/snapshots":
         reply(res, {metadata: meta(), items: [
             {name: "clean", state: "shutoff", isCurrent: true, uptime: "—"},
+            {name: "before upgrade", state: "running", isCurrent: false, uptime: "1h"},
         ]});
         return;
     case "/api/v1/cluster/instances/g-1/usage":
@@ -1564,6 +1576,147 @@ checks: try {
         }
         await click("#catalog-tabs [data-tab=auth]");
         await waitFor("$('#catalog-auth-panel').is(':visible') && !$('#catalog-pager:visible').length");
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
+    if (process.argv.includes("--guest-devices")) {
+        await evaluate("location.hash = '#/guests/node-a/g-1'");
+        await waitFor("$('#guest-snapshot-body').text().includes('clean')");
+        const modal = "#guest-device-modal";
+        const base = "/api/v1/nodes/node-a/proxy/api/instance/g-1/";
+        const open = async (action, dialog = modal) => {
+            await waitFor(`$('[data-guest-action="${action}"]:visible:enabled').length`);
+            await click(`[data-guest-action="${action}"]`);
+            await waitFor(`$('${dialog}').hasClass('show') && !$('${dialog}').data('bs.modal')._isTransitioning`);
+        };
+        const finish = async (tab, method, path, dialog = modal) => {
+            await evaluate("window.oldBody = document.querySelector('#guest-snapshot-body')");
+            await click(dialog + " [name=finish-btn]");
+            await waitFor(`!window.oldBody.isConnected && $('#guest-${tab}.show.active').length &&
+                $('#guest-snapshot-body').text().includes('clean') && !$('.modal-backdrop').length`);
+            const list = await evaluate("fetch('/__requests').then(r => r.json())");
+            const last = list.filter(r => r.path.startsWith(base)).at(-1);
+            assert.equal(last.method, method);
+            assert.equal(decodeURIComponent(last.path), base + path);
+            console.log("PASS " + method + " " + path + " refreshes the active tab");
+            return last.body && JSON.parse(last.body);
+        };
+        const confirm = async (action, tab, method, path) => {
+            await open(action, "#confirm-modal");
+            await check(action + " identifies target and warns before submission",
+                "$('#confirm-modal .font-weight-bold').text().length > 0 && $('#confirm-modal .small').text().length > 0");
+            await finish(tab, method, path, "#confirm-modal");
+        };
+        await click("#guest-disks-tab");
+        await check("device tables have select-all checkboxes instead of action columns", `
+            $('#guest-detail-content .js-select-all').length === 3 &&
+            !$('#guest-detail-content thead').text().includes('Actions') &&
+            !$('#guest-detail-content tbody [data-guest-action]').length &&
+            $('#guest-detail-content .js-select').length === 6 &&
+            !$('[data-guest-action^=remove-]:enabled').length`);
+        await open("disk");
+        await check("occupied targets and PCI slots are excluded",
+            "$('#guest-device-modal [name=seq]').val() === '2' && !$('#guest-device-modal [name=seq] option[value=4]').length");
+        await evaluate("$('#guest-device-modal [name=size]').val('24')");
+        assert.deepEqual(await finish("disks", "POST", "disk"), {bus:"virtio", size:"24", sizeUnit:"GiB", seq:"2"});
+        await open("cdrom");
+        await waitFor("$('#guest-device-modal [name=source]').val() === '/store-a/boot.iso'");
+        await check("ISO inventory excludes other nodes and ordinary disk images", `
+            $('#guest-device-modal [name=datastore] option').length === 1 &&
+            $('#guest-device-modal [name=source] option').length === 1`);
+        assert.deepEqual(await finish("disks", "POST", "disk"), {source:"/store-a/boot.iso", datastore:"store-a", seq:"2"});
+        await click('#guest-disks .js-select[value=hda]');
+        await check("one disk enables its toolbar and marks the header indeterminate", `
+            $('#guest-disks .js-select-all').prop('indeterminate') &&
+            $('[data-guest-action=remove-disk]').is(':enabled') &&
+            $('[data-guest-action=remove-interface]').is(':disabled')`);
+        await open("remove-disk", "#confirm-modal");
+        await check("CD-ROM selection warns only about the selected medium", `
+            $('#confirm-modal .font-weight-bold').text().includes('hda') &&
+            !$('#confirm-modal .font-weight-bold').text().includes('vda') &&
+            $('#confirm-modal .small').text().includes('ISO')`);
+        await finish("disks", "DELETE", "disk/hda", "#confirm-modal");
+        await check("refresh clears device selection", `
+            !$('#guest-disks :checked').length && $('[data-guest-action=remove-disk]').is(':disabled')`);
+        await click("#guest-disks .js-select[value=vda]");
+        await open("remove-disk", "#confirm-modal");
+        await click("#confirm-modal [name=cancel-btn]");
+        await waitFor("!$('.modal-backdrop').length");
+        await check("cancel sends no disk removal", `fetch('/__requests').then(r => r.json()).then(list =>
+            !list.some(r => r.method === "DELETE" && r.path.endsWith("/disk/vda")))`);
+        await confirm("remove-disk", "disks", "DELETE", "disk/vda");
+        await click("#guest-interfaces-tab");
+        await open("interface");
+        await waitFor("$('#guest-device-modal [data-bridge-source]').val() === 'virbr0'");
+        assert.deepEqual(await finish("interfaces", "POST", "interface"),
+            {source:"virbr0", model:"virtio", seq:"2", network:"net-a"});
+        await open("interface");
+        await evaluate("$('#guest-device-modal [name=type]').val('hostdev').trigger('change')");
+        await waitFor("$('#guest-device-modal [data-sriov-source]').val() === 'vf-free'");
+        assert.equal((await finish("interfaces", "POST", "interface")).type, "hostdev");
+        await click("#guest-interfaces .js-select-all");
+        await check("select all includes both interfaces", "$('#guest-interfaces .js-select:checked').length === 2");
+        await open("remove-interface", "#confirm-modal");
+        await check("one confirmation lists both selected MACs", `
+            $('#confirm-modal .font-weight-bold').text().includes('52:54:00:00:00:01') &&
+            $('#confirm-modal .font-weight-bold').text().includes('52:54:00:cf:c8:16')`);
+        await finish("interfaces", "DELETE", "interface/52:54:00:cf:c8:16", "#confirm-modal");
+        assert.deepEqual(requests.filter(r => r.method === "DELETE" && r.path.startsWith(base + "interface/"))
+            .map(r => decodeURIComponent(r.path.slice(base.length))),
+            ["interface/52:54:00:00:00:01", "interface/52:54:00:cf:c8:16"]);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 375, height: 820, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await click("#guest-snapshots-tab");
+        await waitFor("$('#guest-snapshots.show.active').length");
+        await check("narrow guest view keeps controls inside the page and scrolls the table", `
+            document.documentElement.scrollWidth <= window.innerWidth &&
+            $('#guest-snapshots .card-body-tbl').get(0).scrollWidth > $('#guest-snapshots .card-body-tbl').innerWidth()`);
+        await open("snapshot");
+        await evaluate("$('#guest-device-modal [name=name]').val('../bad')");
+        await click(modal + " [name=finish-btn]");
+        await check("invalid snapshot stays in the form", "$('#guest-device-modal [role=alert]:visible').length === 1");
+        await evaluate("$('#guest-device-modal [name=name]').val('exists')");
+        await click(modal + " [name=finish-btn]");
+        await waitFor("$('#guest-device-modal [role=alert]:visible').text() === 'duplicate snapshot'");
+        await evaluate("$('#guest-device-modal [name=name]').val('before upgrade')");
+        assert.deepEqual(await finish("snapshots", "POST", "snapshot"), {name:"before upgrade"});
+        await click("#guest-snapshots .js-select-all");
+        await check("multiple snapshots allow removal and disable revert", `
+            $('[data-guest-action=remove-snapshot]').is(':enabled') &&
+            $('[data-guest-action=revert-snapshot]').is(':disabled')`);
+        await click("#guest-snapshots .js-select-all");
+        await check("clearing all disables both snapshot actions", `
+            !$('#guest-snapshots :checked').length && $('[data-guest-action=remove-snapshot]').is(':disabled') &&
+            $('[data-guest-action=revert-snapshot]').is(':disabled')`);
+        await click("#guest-snapshots .js-select[value=clean]");
+        await confirm("revert-snapshot", "snapshots", "PUT", "snapshot/clean/revert");
+        await click('#guest-snapshots .js-select[value="before upgrade"]');
+        await confirm("remove-snapshot", "snapshots", "DELETE", "snapshot/before upgrade");
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await send("Page.navigate", {url: new URL("/guest#/guests/node-a/g-1", url).href}, sessionId);
+        await waitFor("$('hyper').attr('role') === 'guest' && $('#guest-snapshot-body').text().includes('clean')");
+        await check("non-owner cannot select devices or change a visible guest", `
+            $('[data-guest-action]').length > 0 && !$('[data-guest-action]:enabled').length &&
+            !$('#guest-detail-content input:enabled').length`);
+        await evaluate("location.hash = '#/guests/node-a/g-9'");
+        await waitFor("$('#guest-title').text() === 'owned-1'");
+        await check("owner can manage devices without raw ISO access",
+            "$('[data-guest-action]:enabled').length === 3 && !$('[data-guest-action=cdrom]').length");
+        await click("#guest-interfaces-tab");
+        await open("interface");
+        await check("owner sees only visible networks on this node and no host VF controls",
+            "!$('#guest-device-modal [name=type]').length && $('#guest-device-modal [data-bridge-source] option').length === 1");
+        await click(modal + " [name=finish-btn]");
+        const ownerPort = "/api/v1/nodes/node-a/proxy/api/instance/g-9/interface";
+        const list = await waitRequests(items => items.some(r => r.path === ownerPort), "owner interface");
+        assert.deepEqual(JSON.parse(list.find(r => r.path === ownerPort).body),
+            {model:"virtio", source:"virbr0", network:"net-a", seq:"1"});
+        await waitFor("!$('.modal-backdrop').length && $('#guest-interfaces.show.active').length");
+        await send("Page.navigate", {url: new URL("/reader#/guests/node-a/g-9", url).href}, sessionId);
+        await waitFor("$('hyper').attr('scopes') === 'cluster:r' && $('#guest-snapshot-body').length");
+        await check("read-only token has no device writes or selection", `
+            !$('[data-guest-action]').length && !$('#guest-detail-content input:checkbox').length`);
         assert.equal(browserErrors, 0, "browser exceptions");
         break checks;
     }
@@ -3154,9 +3307,9 @@ checks: try {
         $('#guest-disks').text().includes('virtio') &&
         $('#guest-disks').text().includes('1.00GiB') &&
         $('#guest-disks').text().includes('512.00MiB') &&
-        $('#guest-disks tbody tr:first-child td').eq(3).text().trim() === 'datastore@01:/db-1.img' &&
+        $('#guest-disks tbody tr:first-child td').eq(4).text().trim() === 'datastore@01:/db-1.img' &&
         $('#guest-disks a[href="#/datastores/node-a/datastore%4001"]').text() === 'datastore@01' &&
-        $('#guest-disks tbody tr:first-child td').eq(3).find('span').text() === ':/db-1.img' &&
+        $('#guest-disks tbody tr:first-child td').eq(4).find('span').text() === ':/db-1.img' &&
         !$('#guest-disks').text().includes('/lightstar/datastore/01/')`);
     await click("#guest-interfaces-tab");
     await waitFor("$('#guest-interfaces').hasClass('show')");

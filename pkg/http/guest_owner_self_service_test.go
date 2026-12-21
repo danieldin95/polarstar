@@ -8,9 +8,7 @@ import (
 	"github.com/danieldin95/lightstar/pkg/schema"
 )
 
-// The manager middleware guest owner allow-list is intentionally narrow: only
-// owner environments, catalog copy/owner, catalog proxies and preflight become
-// reachable; task history, nodes, guests and non-catalog proxies stay denied.
+// Owner self-service only opens specific writes and proxy operations.
 func TestManagerGuestOwnerSelfServiceAllowList(t *testing.T) {
 	user := schema.User{Name: "bob", Type: "guest"}
 	for _, tc := range []struct {
@@ -35,6 +33,11 @@ func TestManagerGuestOwnerSelfServiceAllowList(t *testing.T) {
 		{http.MethodPut, "/api/v1/cluster/templates/tpl/owner", true},
 		{http.MethodPut, "/api/v1/cluster/images/img/owner", true},
 		{http.MethodPut, "/api/v1/cluster/secrets/key/owner", true},
+		{http.MethodPost, "/api/v1/nodes/node-a/proxy/api/instance/g/disk", true},
+		{http.MethodDelete, "/api/v1/nodes/node-a/proxy/api/instance/g/interface/mac", true},
+		{http.MethodPut, "/api/v1/nodes/node-a/proxy/api/instance/g/snapshot/name/revert", true},
+		{http.MethodDelete, "/api/v1/nodes/node-a/proxy/api/instance/g", false},
+		{http.MethodPut, "/api/v1/nodes/node-a/proxy/api/instance/g/snapshot/name/other", false},
 		{http.MethodPost, "/api/v1/nodes/node-a/proxy/api/v1/template", true},
 		{http.MethodDelete, "/api/v1/nodes/node-a/proxy/api/v1/image/img", true},
 		{http.MethodGet, "/api/v1/nodes/node-a/proxy/api/v1/node/images/img/data", true},

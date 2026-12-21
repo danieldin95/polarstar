@@ -863,8 +863,18 @@ and memory usage next to the vCPU and memory configuration, disk and interface
 counts, architecture, UUID, owner, creation time, title and labels, with tabs
 for **Virtual disk**, **Network interface** and **Snapshots**. Both PolarStar
 and the node dashboard keep the selected tab when you click **Refresh** or
-reload the browser page. A different guest opens on its default tab. The **Network
-interface** tab lists each interface's IP address; for an environment VXLAN
+reload the browser page. A different guest opens on its default tab.
+
+In PolarStar, administrators and guest owners with write access can add and
+remove disks and network interfaces, create and delete snapshots, and revert
+to a snapshot. Select rows with the checkboxes and use the toolbar to remove
+one or more devices or snapshots. Select exactly one snapshot to revert.
+Removing a VM-owned disk permanently deletes its image.
+Reverting discards changes made after the snapshot. Owners can attach networks
+they can read on the guest's node. Selecting a host bridge, SR-IOV VF or ISO
+file directly requires administrator access.
+
+The **Network interface** tab lists each interface's IP address; for an environment VXLAN
 interface, where libvirt reports only the bridge (for example `vr-10001`), the
 manager fills the missing address from the environment's member IP ledger, so
 the mesh network address is shown next to the MAC and bridge. The owning node is
