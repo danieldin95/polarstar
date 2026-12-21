@@ -1576,7 +1576,7 @@ func TestDefaultPostCreateRunsCodexAnalysisAfterCase(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--dangerously-bypass-approvals-and-sandbox",
-		"--skip-git-repo-check", "-o " + report, "-C " + run.Repo,
+		"--skip-git-repo-check", "-o " + filepath.Join(run.Repo, ".star", "ai-reply."), "-C " + run.Repo,
 	} {
 		if !strings.Contains(string(args), want) {
 			t.Fatalf("codex args missing %q: %s", want, args)
@@ -1589,7 +1589,7 @@ func TestDefaultPostCreateRunsCodexAnalysisAfterCase(t *testing.T) {
 	for _, want := range []string{
 		"case_exit_code: 0", "job: test-auto",
 		"失败原因分析", "分析失败原因",
-		"失败用例清单", "逐 case 原因",
+		"失败用例清单", "逐 case 原因", "完整的 Markdown 验证报告正文",
 		"report_path: " + report, "bootstrap_log: " + bootLog,
 	} {
 		if !strings.Contains(string(prompt), want) {
@@ -1600,6 +1600,27 @@ func TestDefaultPostCreateRunsCodexAnalysisAfterCase(t *testing.T) {
 	aiIdx := strings.Index(run.Output, "ai: verifying the test conclusion")
 	if caseIdx < 0 || aiIdx < 0 || caseIdx > aiIdx {
 		t.Fatalf("analysis did not run after the case stage:\n%s", run.Output)
+	}
+}
+
+func TestDefaultPostCreatePreservesReportWhenReplyIsLink(t *testing.T) {
+	shim := `#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done
+[ "$1" = -o ] || exit 1
+report=$(sed -n 's/^- report_path: //p')
+printf '# AGREE\n\n## 验证证据\ncase-ran\n' > "$report"
+printf '[查看完整 Markdown 验证报告](%s)\n' "$report" > "$2"
+`
+	run := runDefaultPostCreateProject(t, map[string]string{
+		"LIGHTSTAR_ANALYZE": "1",
+		"LIGHTSTAR_AI_LOG":  filepath.Join(t.TempDir(), "ai.log"),
+	}, map[string]string{"codex": shim}, nil)
+	content, err := os.ReadFile(filepath.Join(run.Repo, ".star", "ai-report.md"))
+	if run.Err != nil || err != nil || string(content) != "# AGREE\n\n## 验证证据\ncase-ran\n" {
+		t.Fatalf("report = %q, read = %v, runner = %v\n%s", content, err, run.Err, run.Output)
+	}
+	if replies, err := filepath.Glob(filepath.Join(run.Repo, ".star", "ai-reply.*")); err != nil || len(replies) != 0 {
+		t.Fatalf("temporary replies = %v, err = %v", replies, err)
 	}
 }
 

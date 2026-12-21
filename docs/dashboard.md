@@ -1060,7 +1060,12 @@ environment, node or instance. Open a deployment to see the source environment
 and revision, task progress, instance placement and expiration. The instance
 table shows each guest's node, IP addresses and state. **Bootstrap logs** opens
 the selected guest's **Console log** by default. Switch to **Bootstrap log**
-for just the checkout and setup output. The network and project cards show the settings used for that deployment.
+for just the checkout and setup output. **AI report** displays the contents of
+the selected guest's `.star/ai-report.md` inline. Select **Markdown source** to
+read or copy the original text in a read-only text box. Leave the tab open to
+refresh automatically while the report is being generated. The viewer shows
+the first 1 MiB and warns you if the report is longer.
+The network and project cards show the settings used for that deployment.
 Select the source environment name to open its current parameters. Deleting a deployment
 keeps the Env available for another run. Deleting an Env leaves existing
 deployments and their instances intact. Their original environment name stays

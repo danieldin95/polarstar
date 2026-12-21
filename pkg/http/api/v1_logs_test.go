@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,6 +162,15 @@ func TestV1LogsAIReport(t *testing.T) {
 	if w.Header().Get("Content-Type") != "text/markdown; charset=utf-8" ||
 		w.Header().Get("Content-Disposition") != `attachment; filename="ai-report.md"` {
 		t.Fatalf("ai-report headers = %v", w.Header())
+	}
+
+	report = strings.Repeat("x", aiReportMaxBytes+1)
+	w = httptest.NewRecorder()
+	serveAIReport(w, nil)
+	capped := aiReportRef("uuid-1", "", report)
+	if w.Body.Len() != aiReportMaxBytes || w.Header().Get("X-LightStar-Truncated") != "true" ||
+		capped.Size != aiReportMaxBytes || capped.SHA256 != w.Header().Get("X-LightStar-SHA256") {
+		t.Fatalf("oversized report: size=%d, headers=%v, ref=%+v", w.Body.Len(), w.Header(), capped)
 	}
 
 	readGuestAIReport = func(*compute.Domain) (string, error) { return "", errAIReportMissing }

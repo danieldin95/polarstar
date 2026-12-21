@@ -78,12 +78,13 @@ const aiReportMaxBytes = 1 << 20
 // The AI report lives in the project checkout of the guest. The bootstrap env
 // file records the checkout path (which may not be the current build default),
 // so read it through the guest agent instead of assuming a path on the host.
-const aiReportReadCommand = `env=/var/lib/lightstar-bootstrap/env
+// Read one extra byte so the viewer can distinguish a partial report.
+var aiReportReadCommand = `env=/var/lib/lightstar-bootstrap/env
 repo=$(sed -n 's/^BOOT_REPO=//p' "$env" 2>/dev/null | tail -n 1)
 [ -n "$repo" ] || repo="$HOME/repo"
 report="$repo/.star/ai-report.md"
 [ -r "$report" ] || exit 44
-head -c ` + "1048576" + ` "$report"`
+head -c ` + strconv.Itoa(aiReportMaxBytes+1) + ` "$report"`
 
 var errAIReportMissing = errors.New("the guest has no AI report")
 
@@ -105,6 +106,7 @@ var readGuestAIReport = func(dom *compute.Domain) (string, error) {
 const aiReportMissingCode = 44
 
 func aiReportRef(uuid, firstSeen, report string) logRef {
+	report = report[:min(len(report), aiReportMaxBytes)]
 	sum := sha256.Sum256([]byte(report))
 	return logRef{
 		Name:      "ai-report",
@@ -252,8 +254,9 @@ func serveAIReport(w http.ResponseWriter, dom *compute.Domain) {
 		ErrorJson(w, http.StatusConflict, "ai_report_unavailable", err.Error())
 		return
 	}
-	if int64(len(report)) > aiReportMaxBytes {
+	if len(report) > aiReportMaxBytes {
 		report = report[:aiReportMaxBytes]
+		w.Header().Set("X-LightStar-Truncated", "true")
 	}
 	sum := sha256.Sum256([]byte(report))
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

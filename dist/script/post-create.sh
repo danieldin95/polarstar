@@ -186,7 +186,16 @@ analyze_bootstrap() {
   _report="$PWD/.star/ai-report.md"
   _ai_log=${LIGHTSTAR_AI_LOG:-$HOME/star-ai.log}
   mkdir -p "$PWD/.star" 2>/dev/null || true
-  rm -f "$_report" 2>/dev/null || true
+  if ! rm -f "$_report"; then
+    say "warn: ai: cannot clear previous report $_report"
+    return 0
+  fi
+  # -o captures the final reply, which can be a short link to the report
+  # Codex already wrote. Never overwrite the report with that reply.
+  _reply=$(mktemp "$PWD/.star/ai-reply.XXXXXX") || {
+    say "warn: ai: cannot create temporary reply file"
+    return 0
+  }
   say "ai: verifying the test conclusion (result rc=${CASE_RC:-?})"
   {
     cat <<'LIGHTSTAR_AI_PROMPT'
@@ -214,6 +223,7 @@ analyze_bootstrap() {
 5. 疑点/不一致：日志缺口、矛盾、截断、疑似环境问题。
 6. 限制：未能确认的部分。
 报告保持简洁（建议 200 行以内），不要包含密钥或大段日志。
+最终回复也必须包含完整的 Markdown 验证报告正文，不能只给摘要、文件路径或链接。
 
 运行上下文：
 LIGHTSTAR_AI_PROMPT
@@ -227,9 +237,13 @@ LIGHTSTAR_AI_PROMPT
 runner 已把结果行记为 <job>_RESULT rc=<case_exit_code>。如果日志与产物能支持该结论，回答 AGREE；如果已有证据表明结论不成立，回答 DISAGREE；如果无法确认，回答 UNCONFIRMED。
 LIGHTSTAR_AI_PROMPT
   } | timeout "$T_AI" codex exec --dangerously-bypass-approvals-and-sandbox \
-      --skip-git-repo-check --color never -C "$PWD" -o "$_report" - \
+      --skip-git-repo-check --color never -C "$PWD" -o "$_reply" - \
       >"$_ai_log" 2>&1
   _rc=$?
+  if [ "$_rc" -eq 0 ] && [ ! -s "$_report" ] && [ -s "$_reply" ]; then
+    mv -f "$_reply" "$_report"
+  fi
+  rm -f "$_reply"
   if [ "$_rc" -ne 0 ]; then
     say "warn: ai: codex analysis failed rc=$_rc (see $_ai_log)"
     return 0

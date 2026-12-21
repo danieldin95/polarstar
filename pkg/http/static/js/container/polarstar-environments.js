@@ -13,6 +13,7 @@ import {hideModal} from "../lib/modal.js";
 import {formatShortTime, formatTime} from "../lib/time.js";
 import {Utils} from "../lib/utils.js";
 import {ansiToHtml} from "../lib/ansilog.js";
+import {markdownToHtml} from "../lib/markdown.js";
 import {diagnosticsDialog, LOG_REFRESH_MS} from "../widget/instance/diagnostics.js";
 import {EnvironmentImportWid} from "../widget/automation/environmentimport.js";
 import {EnvironmentBundlesWid} from "../widget/automation/environmentbundles.js";
@@ -602,31 +603,48 @@ class EnvironmentPage extends PolarStarPage {
         }
         const member = trigger.dataset.memberLog;
         const guest = this.environment && this.view?.members[trigger.dataset.memberIndex];
-        const consoleApi = guest?.node && guest.instanceHref ? new ClusterGuestFactsApi(guest.node) : null;
-        const tabs = consoleApi ? `
+        const guestApi = guest?.node && guest.instanceHref ? new ClusterGuestFactsApi(guest.node) : null;
+        const tabs = guestApi ? `
             <div class="diag-tabs" role="group" aria-label="${I18N.i("logs")}">
                 <button type="button" class="diag-tab active" data-member-view="console" aria-pressed="true">${I18N.i("console log")}</button>
                 <button type="button" class="diag-tab" data-member-view="bootstrap" aria-pressed="false">${I18N.i("bootstrap log")}</button>
+                <button type="button" class="diag-tab" data-member-view="ai-report" aria-pressed="false">${I18N.i("ai-report")}</button>
+                <label class="ml-auto mb-0 align-self-center small d-none" data-report-source>
+                    <input type="checkbox"> ${I18N.i("markdown source")}
+                </label>
             </div>` : "";
         const modal = $(`<div id="envLogModal" class="modal detail-modal" tabindex="-1" role="dialog"
                             aria-labelledby="envLogTitle" aria-hidden="true"></div>`)
-            .html(diagnosticsDialog(tabs + '<pre class="bootstrap-log diag-log mb-0" data-diag-log data-log-output tabindex="0" aria-labelledby="envLogTitle"></pre>'))
+            .html(diagnosticsDialog(`${tabs}
+                <div class="bootstrap-log diag-log mb-0" data-diag-log data-log-output tabindex="0" aria-labelledby="envLogTitle"></div>
+                <textarea class="bootstrap-log diag-log mb-0 d-none" data-report-text readonly
+                          aria-label="${I18N.i("markdown source")}"></textarea>`))
             .appendTo(this.id());
         modal.find("[data-diag-title]").attr("id", "envLogTitle")
             .text(`${I18N.i(this.environment ? "bootstrap logs" : "bootstrap log")} · ${member || name}`);
         const status = modal.find("[data-diag-status]").text(I18N.i("loading"));
         const output = modal.find("[data-log-output]");
+        const raw = modal.find("[data-report-text]");
+        const sourceToggle = modal.find("[data-report-source]");
+        const checkbox = sourceToggle.find("input");
+        const showSource = (enabled) => {
+            checkbox.prop("checked", enabled);
+            output.toggleClass("d-none", enabled);
+            raw.toggleClass("d-none", !enabled);
+        };
+        checkbox.on("change", () => showSource(checkbox.prop("checked")));
         const refresh = modal.find("[data-diag-refresh]");
         const readBootstrap = this.environment
             ? this.api.environmentDeploymentLog.bind(this.api, this.environment)
             : this.api.environmentLog.bind(this.api);
-        let source = consoleApi ? "console" : "bootstrap";
+        let source = guestApi ? "console" : "bootstrap";
         let previous;
         let sequence = 0;
         const poll = () => {
             if (!modal[0].isConnected || refresh.prop("disabled")) return;
             refresh.prop("disabled", true);
             const request = ++sequence;
+            const report = source === "ai-report";
             const current = () => modal[0].isConnected && request === sequence;
             const show = (text, progress, truncated) => {
                 if (!current()) return;
@@ -634,17 +652,43 @@ class EnvironmentPage extends PolarStarPage {
                 status.text([progress, truncated && I18N.i(source + " log truncated")].filter(Boolean).join(" · "));
                 if (text === previous) return;
                 previous = text;
-                if (text) output.html(ansiToHtml(text));
-                else output.text(I18N.i(source + " log empty"));
-                output[0].scrollTop = output[0].scrollHeight;
+                if (report) {
+                    const position = raw.scrollTop();
+                    raw.val(text).scrollTop(position);
+                    sourceToggle.toggleClass("d-none", !text);
+                    if (!text) showSource(false);
+                }
+                const scrollTop = output[0].scrollTop;
+                if (!text) {
+                    output.text(I18N.i(source + " log empty"));
+                } else if (report) {
+                    output.html(markdownToHtml(text));
+                    // Older runners could replace the report with a link to itself.
+                    const link = output.find(".md-link-local").first();
+                    if (link.length && link.text() === output.text().trim()) {
+                        output.prepend($("<p>").text(I18N.i("ai-report link only")));
+                    }
+                } else {
+                    output.html(ansiToHtml(text));
+                }
+                output[0].scrollTop = report ? scrollTop : output[0].scrollHeight;
             };
             const fail = err => {
                 if (!current()) return;
+                let error = err.responseJSON?.error;
+                if (report && !error) {
+                    // The log client requests text, including for JSON errors.
+                    try { error = JSON.parse(err.responseText).error; } catch (_) { /* plain text */ }
+                }
+                if (report && err.status === 404 && error?.code === "log_not_found") {
+                    show("");
+                    return;
+                }
                 refresh.prop("disabled", false);
-                status.text(`${I18N.i(source + " log unavailable")}: ${this.reason(err)}`);
+                status.text(`${I18N.i(source + " log unavailable")}: ${error?.message || this.reason(err)}`);
             };
-            if (source === "console") {
-                consoleApi.log(guest.instance, "console", 0, (text, _, xhr) =>
+            if (source !== "bootstrap") {
+                guestApi.log(guest.instance, source, 0, (text, _, xhr) =>
                     show(text, "", xhr.getResponseHeader("X-LightStar-Truncated") === "true"), fail);
             } else {
                 // Keep the environment-scoped reader independent of node proxy access.
@@ -660,7 +704,10 @@ class EnvironmentPage extends PolarStarPage {
             buttons.removeClass("active").attr("aria-pressed", "false");
             $(button).addClass("active").attr("aria-pressed", "true");
             previous = undefined;
-            output.empty();
+            sourceToggle.addClass("d-none");
+            showSource(false);
+            raw.val("");
+            output.empty().toggleClass("diag-markdown", source === "ai-report").scrollTop(0);
             status.text(I18N.i("loading"));
             refresh.prop("disabled", false);
             poll();

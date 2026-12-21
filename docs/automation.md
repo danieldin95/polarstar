@@ -234,7 +234,9 @@ Dashboard 的 **Codex 认证** 卡片可按提供方 **下载配置**：把该�
 认证前不会获得 Codex 认证。
 
 默认 postCreate 在 `case` 阶段结束、`post` 收尾执行后，会用 `codex exec` 复核引导和
-测试日志，并把 Markdown 报告写到项目仓库的 `.star/ai-report.md`。默认认证为 Codex（API Key/auth.json）、DeepSeek 或 codex-lb 时，Codex 自动使用对应配置的模型和思考模式。Codex 以最高权限
+测试日志，并把 Markdown 报告写到项目仓库的 `.star/ai-report.md`。脚本单独接收 Codex
+的最终回复，优先保留已写入的报告正文。仅在分析成功且报告文件为空或不存在时，才用最终回复作为报告。
+默认认证为 Codex（API Key/auth.json）、DeepSeek 或 codex-lb 时，Codex 自动使用对应配置的模型和思考模式。Codex 以最高权限
 运行（`--dangerously-bypass-approvals-and-sandbox`），但 prompt 限定它只验证测试结论和
 分析失败原因，不得修改源码、测试、日志或产物；报告给出 `AGREE`/`DISAGREE`/
 `UNCONFIRMED` 并引用证据，测试失败时必须先列出具体的失败 case/测试名称清单，再逐个

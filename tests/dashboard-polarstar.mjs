@@ -57,6 +57,8 @@ function renderShell(role, scopes = "") {
         .replaceAll("{{.Version.CommitShort}}", "1234abcd5678");
 }
 let nodeBState = "ready";
+let deploymentReport = "# AGREE\n\n## 验证证据\n\n" + "- case passed <unsafe>\n".repeat(90) +
+    "\n最后一项证据：exit 0\n\n[查看完整 Markdown 验证报告](/repo/.star/ai-report.md)";
 const guests = [
     {node: "node-a", uuid: "g-1", name: "db-1", arch: "aarch64", state: "shutoff", maxCpu: 2, maxMem: 1024, owner: "admin"},
     {node: "node-b", uuid: "g-2", name: "web-1", state: "shutoff", maxCpu: 2, maxMem: 2048, owner: "admin"},
@@ -963,6 +965,13 @@ const server = createServer(async (req, res) => {
     case "/api/v1/nodes/node-b/proxy/api/v1/instance/g-4/logs/console":
         res.writeHead(200, {"Content-Type": "text/plain", "X-LightStar-Truncated": "true"});
         res.end("cloud-init <db-2>");
+        return;
+    case "/api/v1/nodes/node-b/proxy/api/v1/instance/g-4/logs/ai-report":
+        res.writeHead(200, {"Content-Type": "text/markdown; charset=utf-8"});
+        res.end(deploymentReport);
+        return;
+    case "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/logs/ai-report":
+        reply(res, {error: {code: "log_not_found", message: "the guest has no AI report"}}, 404);
         return;
     case "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/logs/console":
         res.writeHead(200, {"Content-Type": "text/plain"});
@@ -2235,11 +2244,44 @@ checks: try {
         await waitFor("$('#envLogModal.show [data-log-output]').text() === 'run-c / env-1-b'");
         await check("Bootstrap logs identifies the selected instance",
             "$('#envLogTitle').text() === 'Bootstrap logs · env-1-b'");
+        await click("#envLogModal [data-member-view=ai-report]");
+        await waitFor("$('#envLogModal [data-log-output] h1').text() === 'AGREE'");
+        await check("the selected guest's complete AI report opens at the top in the log viewer", `
+            $('#envLogModal [data-member-view=ai-report][aria-pressed=true]').text() === 'AI report' &&
+            $('#envLogModal [data-log-output]').scrollTop() === 0 &&
+            $('#envLogModal [data-log-output] li').length === 90 &&
+            $('#envLogModal [data-log-output]').text().includes('最后一项证据：exit 0') &&
+            $('#envLogModal [data-log-output]').text().includes('<unsafe>') &&
+            !$('#envLogModal unsafe, #envLogModal [data-log-output] a').length`);
+        await evaluate("$('#envLogModal [data-log-output]').scrollTop(100)");
+        deploymentReport += "\n\nUpdated evidence";
+        await click("#envLogModal [data-diag-refresh]");
+        await waitFor("$('#envLogModal [data-log-output]').text().includes('Updated evidence')");
+        await check("report refresh preserves the reading position",
+            "$('#envLogModal [data-log-output]').scrollTop() === 100");
+        await click("#envLogModal [data-report-source] input");
+        await check("the read-only text box contains the entire original Markdown", `
+            $('#envLogModal textarea[readonly]:visible').val() === ${JSON.stringify(deploymentReport)} &&
+            !$('#envLogModal [data-log-output]').is(':visible')`);
+        await click("#envLogModal [data-report-source] input");
+        deploymentReport = "[查看完整 Markdown 验证报告](/repo/.star/ai-report.md)";
+        await click("#envLogModal [data-diag-refresh]");
+        await waitFor("$('#envLogModal [data-log-output]').text().includes('Only a link was saved')");
+        await check("a legacy link-only report explains that the body is missing",
+            "!$('#envLogModal [data-log-output] a, #envLogModal [data-log-output] h1').length");
+        await click("#envLogModal [data-report-source] input");
         await click("#envLogModal [data-member-view=console]");
         await waitFor("$('#envLogModal [data-log-output]').text() === 'cloud-init <db-2>'");
+        await check("the console returns to the transcript layout", `
+            !$('#envLogModal .diag-markdown, #envLogModal textarea:visible, #envLogModal [data-report-source]:visible').length &&
+            $('#envLogModal [data-log-output]').is(':visible')`);
         await click("#envLogModal [data-diag-close]");
         await click('#deployment-instances [data-member-log="env-1"]');
         await waitFor("$('#envLogModal [data-log-output]').text().includes('boot log line')");
+        await click("#envLogModal [data-member-view=ai-report]");
+        await waitFor("$('#envLogModal [data-log-output]').text().includes('No AI report yet')");
+        await check("an absent report never shows the other guest's evidence",
+            "!$('#envLogModal [data-log-output]').text().includes('AGREE') && $('#envLogModal [data-diag-refresh]').is(':enabled')");
         await click("#envLogModal [data-diag-close]");
         await click("#deployment-instances tr:last-child [data-member-ssh]");
         await waitFor("$('#guest-ssh-modal.show #guest-ssh-command').length");
