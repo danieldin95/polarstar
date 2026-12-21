@@ -42,8 +42,9 @@ Use HTTPS when certificates are configured. Change the administrator password im
 ## Create your first project environment
 
 1. In PolarStar **Catalog**, register a cloud-init image or choose an existing template.
-2. Open **Environments → Create environment** and enter a name and Git URL. Leave the first instance name blank to use the environment name. Select a deploy key for private repositories.
-3. Add instances and up to three private VXLAN networks as needed. Each network initially connects all instances. Adjust membership per network. After creation, open **Bootstrap log** beside each instance to verify checkout and setup.
+2. Open **Environments → Environment Parameters → Create Environment** and enter a name and Git URL. Leave the first instance name blank to use the environment name. Select a deploy key for private repositories.
+3. Add instances and up to three private VXLAN networks as needed. Each network initially connects all instances. Adjust membership per network and save the parameters.
+4. Open **Project Deployments → Add Deployment**, select the saved parameters and choose **Next**. Review the settings and click **Deploy**. Open the deployment and select **Bootstrap logs** beside an instance to see its console output.
 
 New environments default to **365 days**. The list and detail pages warn you during the last seven days. Each renewal can extend the expiry up to 365 days from the renewal date. **Expired environments and their instances are deleted automatically.** Export any data you need to keep.
 
@@ -57,7 +58,7 @@ Use the [polar-env](https://github.com/danieldin95/polar-env) examples to create
 | Kubernetes + OVN | Open vSwitch on each VM and OVN in Kubernetes. Flannel still provides Pod networking. | OVN control plane readiness and chassis registration on each node | `ovn/auto` |
 | PostgreSQL 16 | One primary and two replicas with Patroni and etcd running directly on three VMs | Streaming replication, primary failover and client reconnection | `postgresql/auto` |
 
-In **Environments → Create environment**, set **Project URL** to `git@github.com:danieldin95/polar-env.git`. Set the instance labels and private VXLAN subnet using the [project environment guide (Chinese)](docs/project-enviroment.md). Enter the command once under **Post-create commands**. After the VMs start, check each bootstrap log and verify cluster health.
+In **Environments → Environment Parameters → Create Environment**, set **Project URL** to `git@github.com:danieldin95/polar-env.git`. Set the instance labels and private VXLAN subnet using the [project environment guide (Chinese)](docs/project-enviroment.md). Enter the command once under **Post-create commands**. After the VMs start, check each bootstrap log and verify cluster health.
 
 Kubernetes has been tested across two hosts and OVN on two VMs on a single host. **The PostgreSQL deployment scripts have only passed offline tests.** Use them in an isolated test environment.
 

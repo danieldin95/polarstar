@@ -77,10 +77,6 @@ export class EnvironmentDeployWid extends Widget {
               </button>
               {{/each}}
             </nav>
-            <div class="d-flex flex-wrap align-items-center small text-muted mt-2" data-deploy-legend>
-                <span class="mr-3">${requirementMark(true)} {{'required' | i}}</span>
-                <span>${requirementMark(false)} {{'optional' | i}}</span>
-            </div>
           </div>
           <div class="col-md-9">
             <p class="small text-muted mb-3">{{'deployment defaults hint' | i}}</p>
@@ -206,6 +202,14 @@ export class EnvironmentDeployWid extends Widget {
         find("#deploy-post").val(project.postCreate || "");
         for (const [id, repo] of [["project", project], ["auto", project.auto || {}]]) {
             for (const field of ["url", "ref", "path", "dir"]) find(`#deploy-${id}-${field}`).val(repo[field] || "");
+            find(`#deploy-${id}-url`).on("input", event => {
+                const input = event.currentTarget;
+                const {url, ref} = Utils.repositoryInput(input.value);
+                if (url !== input.value.trim()) {
+                    input.value = url;
+                    find(`#deploy-${id}-ref`).val(ref);
+                }
+            });
             const key = repo.auth?.secretRef;
             if (key) find(`#deploy-${id}-key`).append(new Option(key, key));
         }

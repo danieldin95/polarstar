@@ -5,7 +5,7 @@ import {isSSHRepository, environmentKeys, environmentSource, fillKeySelect, form
 import {readDataDisks, renderDataDisks} from "../widget/automation/environmentdisks.js";
 import {architectureLabel} from "../lib/architecture.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
-import {ClusterApi} from "../api/clusterapi.js";
+import {ClusterApi, ClusterGuestFactsApi} from "../api/clusterapi.js";
 import {Alert} from "../lib/alert.js";
 import {I18N} from "../lib/i18n.js";
 import {Permission} from "../lib/permission.js";
@@ -520,7 +520,7 @@ const DEPLOYMENT_MEMBERS_TEMPLATE = `
                     <td class="text-nowrap">
                         {{if member.instanceHref && managed}}
                         <button type="button" class="btn btn-outline-dark btn-sm"
-                                data-member-log="{{member.name}}" aria-haspopup="dialog">
+                                data-member-log="{{member.name}}" data-member-index="{{index}}" aria-haspopup="dialog">
                             <i class="bi bi-file-text" aria-hidden="true"></i>{{'bootstrap logs' | i}}
                         </button>
                         {{if deployment && member.canSSH}}
@@ -555,7 +555,7 @@ const DEPLOYMENT_MEMBERS_TEMPLATE = `
     {{/if}}`;
 
 function environmentTabs(active) {
-    const tabs = [["environments", "bi-sliders", "env configuration"], ["deployments", "bi-play-circle", "project deployments"]];
+    const tabs = [["deployments", "bi-play-circle", "project deployments"], ["environments", "bi-sliders", "env configuration"]];
     return `<div id="environment-tabs" class="devices-subnav px-0 d-inline-flex align-middle" role="tablist">
         ${tabs.map(([id, icon, label]) => `
             <a class="devices-tab${active === id ? " is-active" : ""}" href="#/${id}" data-tab="${id}"
@@ -575,6 +575,8 @@ class EnvironmentPage extends PolarStarPage {
     destroy() {
         super.destroy();
         hideModal(this.formModal("#env-import-modal"));
+        hideModal(this.formModal("#select-parameters-modal"));
+        hideModal(this.formModal("#environment-deploy-modal"));
         hideModal(this.formModal("#envLogModal"));
         hideModal(this.formModal("#env-bundles-modal"));
     }
@@ -599,56 +601,70 @@ class EnvironmentPage extends PolarStarPage {
             return;
         }
         const member = trigger.dataset.memberLog;
+        const guest = this.environment && this.view?.members[trigger.dataset.memberIndex];
+        const consoleApi = guest?.node && guest.instanceHref ? new ClusterGuestFactsApi(guest.node) : null;
+        const tabs = consoleApi ? `
+            <div class="diag-tabs" role="group" aria-label="${I18N.i("logs")}">
+                <button type="button" class="diag-tab active" data-member-view="console" aria-pressed="true">${I18N.i("console log")}</button>
+                <button type="button" class="diag-tab" data-member-view="bootstrap" aria-pressed="false">${I18N.i("bootstrap log")}</button>
+            </div>` : "";
         const modal = $(`<div id="envLogModal" class="modal detail-modal" tabindex="-1" role="dialog"
                             aria-labelledby="envLogTitle" aria-hidden="true"></div>`)
-            .html(diagnosticsDialog('<pre class="bootstrap-log diag-log mb-0" data-diag-log data-log-output tabindex="0" aria-labelledby="envLogTitle"></pre>'))
+            .html(diagnosticsDialog(tabs + '<pre class="bootstrap-log diag-log mb-0" data-diag-log data-log-output tabindex="0" aria-labelledby="envLogTitle"></pre>'))
             .appendTo(this.id());
         modal.find("[data-diag-title]").attr("id", "envLogTitle")
             .text(`${I18N.i(this.environment ? "bootstrap logs" : "bootstrap log")} · ${member || name}`);
         const status = modal.find("[data-diag-status]").text(I18N.i("loading"));
         const output = modal.find("[data-log-output]");
         const refresh = modal.find("[data-diag-refresh]");
+        const readBootstrap = this.environment
+            ? this.api.environmentDeploymentLog.bind(this.api, this.environment)
+            : this.api.environmentLog.bind(this.api);
+        let source = consoleApi ? "console" : "bootstrap";
         let previous;
-        // The environment endpoint also works for tokens without node proxy access.
+        let sequence = 0;
         const poll = () => {
-            if (!modal[0].isConnected || refresh.prop("disabled")) {
-                return;
-            }
+            if (!modal[0].isConnected || refresh.prop("disabled")) return;
             refresh.prop("disabled", true);
-            const readLog = this.environment
-                ? this.api.environmentDeploymentLog.bind(this.api, this.environment)
-                : this.api.environmentLog.bind(this.api);
-            readLog(name, member, (resp) => {
-                if (!modal[0].isConnected) {
-                    return;
-                }
+            const request = ++sequence;
+            const current = () => modal[0].isConnected && request === sequence;
+            const show = (text, progress, truncated) => {
+                if (!current()) return;
                 refresh.prop("disabled", false);
-                const boot = resp.bootstrap || {};
-                const parts = [boot.stage, taskStateLabel(boot.state)];
-                if (boot.state === "failed") {
-                    parts.push(`${I18N.i("bootstrap exit code")} ${boot.exitCode}`);
-                }
-                if (resp.truncated) {
-                    parts.push(I18N.i("bootstrap log truncated"));
-                }
-                status.text(parts.filter(Boolean).join(" · "));
-                const text = resp.log || "";
-                if (text !== previous) {
-                    previous = text;
-                    if (text) {
-                        output.html(ansiToHtml(text));
-                    } else {
-                        output.text(I18N.i("bootstrap log empty"));
-                    }
-                    output[0].scrollTop = output[0].scrollHeight;
-                }
-            }, (err) => {
-                if (modal[0].isConnected) {
-                    refresh.prop("disabled", false);
-                    status.text(`${I18N.i("bootstrap log unavailable")}: ${this.reason(err)}`);
-                }
-            });
+                status.text([progress, truncated && I18N.i(source + " log truncated")].filter(Boolean).join(" · "));
+                if (text === previous) return;
+                previous = text;
+                if (text) output.html(ansiToHtml(text));
+                else output.text(I18N.i(source + " log empty"));
+                output[0].scrollTop = output[0].scrollHeight;
+            };
+            const fail = err => {
+                if (!current()) return;
+                refresh.prop("disabled", false);
+                status.text(`${I18N.i(source + " log unavailable")}: ${this.reason(err)}`);
+            };
+            if (source === "console") {
+                consoleApi.log(guest.instance, "console", 0, (text, _, xhr) =>
+                    show(text, "", xhr.getResponseHeader("X-LightStar-Truncated") === "true"), fail);
+            } else {
+                // Keep the environment-scoped reader independent of node proxy access.
+                readBootstrap(name, member, resp =>
+                    show(resp.log || "", bootstrapProgress(resp.bootstrap), resp.truncated), fail);
+            }
         };
+        const buttons = modal.find("[data-member-view]");
+        buttons.on("click", event => {
+            const button = event.currentTarget;
+            if (source === button.dataset.memberView) return;
+            source = button.dataset.memberView;
+            buttons.removeClass("active").attr("aria-pressed", "false");
+            $(button).addClass("active").attr("aria-pressed", "true");
+            previous = undefined;
+            output.empty();
+            status.text(I18N.i("loading"));
+            refresh.prop("disabled", false);
+            poll();
+        });
         refresh.on("click", poll);
         modal.find("[data-diag-close]").on("click", () => hideModal(modal));
         const timer = window.setInterval(poll, LOG_REFRESH_MS);
@@ -760,6 +776,88 @@ class EnvironmentPage extends PolarStarPage {
         });
     }
 
+    // Both entry points edit a fresh copy of the selected environment.
+    openDeployment(environment, deployments) {
+        if (!this.alive || !this.canCreate || this.formModal("#environment-deploy-modal").length) return;
+        const existing = new Set(deployments.map(run => run.name));
+        let index = 1;
+        while (existing.has(`${environment}-${index}`)) index++;
+        const name = `${environment}-${index}`;
+        const modal = $(this.compile(`
+        <div id="environment-deploy-modal" class="modal" tabindex="-1" role="dialog" aria-labelledby="env-deploy-title" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered modal-lg create-modal create-modal-scrollable environment-create-modal" role="document"><div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title text-break" id="env-deploy-title">{{'create deployment' | i}} · {{environment}}</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="{{'close' | i}}"><span>&times;</span></button></div>
+                <div class="alert alert-danger mx-3 mt-3 mb-0 d-none" role="alert" data-deploy-error></div>
+                <div class="modal-body" data-deploy-form></div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-dark btn-sm mr-auto" data-deploy-reset>{{'reset' | i}}</button>
+                    <button type="button" class="btn btn-outline-dark btn-sm" data-dismiss="modal">{{'cancel' | i}}</button>
+                    <button type="button" class="btn btn-outline-dark btn-sm" data-deploy-prev disabled>
+                        <i class="bi bi-chevron-left" aria-hidden="true"></i>{{'previous step' | i}}
+                    </button>
+                    <button type="button" class="btn btn-outline-info btn-sm" data-deploy-next disabled>
+                        {{'next step' | i}}<i class="bi bi-chevron-right" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="btn btn-outline-success btn-sm" data-deploy-submit hidden disabled>{{'deploy' | i}}</button>
+                </div>
+            </div></div>
+        </div>`, {environment})).appendTo(this.id());
+        const host = modal.find("[data-deploy-form]").text(I18N.i("loading nodes"));
+        const error = modal.find("[data-deploy-error]");
+        const reset = modal.find("[data-deploy-reset]").prop("disabled", true);
+        this.bindFormDismiss(modal);
+        modal.one("hidden.bs.modal", () => modal.modal("dispose").remove());
+        this.openModal(modal);
+        let form;
+        this.api.environmentPlacement(environment, choices => {
+            if (!this.alive || !modal[0].isConnected) return;
+            form = new EnvironmentDeployWid({host, name, api: this.api, choices});
+            reset.prop("disabled", false);
+            modal.find("#environment-deploy-name").trigger("focus").select();
+        }, err => {
+            if (!this.alive || !modal[0].isConnected) return;
+            host.empty();
+            error.removeClass("d-none").text(this.reason(err));
+        });
+        modal.on("input change", ":input", () => error.addClass("d-none"));
+        reset.on("click", () => {
+            error.addClass("d-none");
+            form.render();
+        });
+        modal.find("[data-deploy-prev], [data-deploy-next], [data-deploy-submit]").on("click", event => {
+            const button = event.currentTarget;
+            if (!form || button.disabled || button.hidden) return;
+            error.addClass("d-none").text("");
+            let body;
+            try {
+                if (button.hasAttribute("data-deploy-prev")) return form.move(-1);
+                if (button.hasAttribute("data-deploy-next")) return form.move(1);
+                body = form.request();
+            } catch (err) {
+                error.removeClass("d-none").text(err.message);
+                return;
+            }
+            const controls = modal.find(":input:enabled").prop("disabled", true);
+            modal.on("hide.bs.modal.saving", e => {
+                if (this.alive) e.preventDefault();
+            });
+            this.api.createEnvironmentDeployment(environment, body, resp => {
+                if (!this.alive) return;
+                modal.off(".saving");
+                hideModal(modal);
+                Alert.success(this.api.tasks, I18N.i("deployment queued").replace("{task}", resp?.taskId || "—"));
+                document.dispatchEvent(new Event("polarstar:stats"));
+                this.refresh();
+            }, err => {
+                if (!this.alive || !modal[0].isConnected) return;
+                modal.off(".saving");
+                controls.prop("disabled", false);
+                error.removeClass("d-none").text(this.reason(err));
+            });
+        });
+    }
+
     cloneModalHTML() {
         return `
         <div id="environment-clone-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true">
@@ -819,9 +917,8 @@ class EnvironmentPage extends PolarStarPage {
         });
     }
 
-    // openClone copies a managed environment definition into a second manager
-    // task on the same node. Only a new name is requested; the backend copies
-    // template, project, clone mode, deploy key and SSH keys from the source.
+    // Server-side cloning retains the entire definition, including any Git
+    // manifest source that the create wizard cannot represent.
     openClone(item) {
         if (!item || !item.writable || !item.managed) {
             return;
@@ -1110,7 +1207,7 @@ export class Environments extends EnvironmentPage {
         if (!item || !item.writable || !item.managed) {
             return;
         }
-        if (this.canCreate && item.template && item.template !== "—") {
+        if (this.canCreate && !item.source && item.template && item.template !== "—") {
             this.openCreate(item);
             return;
         }
@@ -1493,22 +1590,6 @@ export class Environments extends EnvironmentPage {
                             <section class="card" aria-labelledby="create-env-repo-heading">
                                 <h2 class="card-header" id="create-env-repo-heading">{{'git repository' | i}}</h2>
                                 <div class="card-body">
-                                    <div class="form-row">
-                                        <div class="form-group col-md-6">
-                                            <label class="col-form-label-sm">{{'deployment source url' | i}}</label>
-                                            <input name="sourceUrl" type="url" class="form-control form-control-sm"
-                                                   placeholder="https://github.com/danieldin95/polar-env.git">
-                                        </div>
-                                        <div class="form-group col-md-3">
-                                            <label class="col-form-label-sm">{{'git ref' | i}}</label>
-                                            <input name="sourceRef" class="form-control form-control-sm" placeholder="main">
-                                        </div>
-                                        <div class="form-group col-md-3">
-                                            <label class="col-form-label-sm">{{'deployment source path' | i}}</label>
-                                            <input name="sourcePath" class="form-control form-control-sm" placeholder="env.json">
-                                        </div>
-                                    </div>
-                                    <small class="form-text text-muted mb-3">{{'deployment source hint' | i}}</small>
                                     <div class="form-group">
                                         <label for="create-env-project" class="col-form-label-sm">{{'project url' | i}}</label>
                                         <div class="input-group input-group-sm">
@@ -2031,15 +2112,12 @@ export class Environments extends EnvironmentPage {
                 modal.find("[name=name]").focus();
                 return false;
             }
-            const error = value("template") !== "" && value("sourceUrl") === ""
+            const error = value("template") !== ""
                 ? this.createMemberError(this.readCreateMembers(value("name"))) : "";
             if (error) {
                 this.showCreateError(error);
                 return false;
             }
-        } else if (pos === 1 && ((value("sourceUrl") === "") !== (value("sourcePath") === ""))) {
-            this.showCreateError(I18N.i("deployment source incomplete"));
-            return false;
         }
         if ((pos === 1 && isSSHRepository(Utils.repositoryURL(value("projectUrl"))) && !value("secretRef")) ||
             (pos === 2 && isSSHRepository(Utils.repositoryURL(value("autoUrl"))) && !value("autoSecretRef") && !value("secretRef"))) {
@@ -2122,9 +2200,6 @@ export class Environments extends EnvironmentPage {
         modal.find("[name=firstMemberName]").val(first && first.name !== source.name ? first.name : "");
         modal.find("[name=firstMemberLabels]").val(formatInstanceLabels(first?.labels || source.labels, true));
         modal.find("[name=clone]").val(source.clone === "full" ? "full" : "linked");
-        modal.find("[name=sourceUrl]").val(source.source?.url || "");
-        modal.find("[name=sourceRef]").val(source.source?.ref || "");
-        modal.find("[name=sourcePath]").val(source.source?.path || "");
         modal.find("[name=projectUrl]").val(source.projectURL || "");
         modal.find("[name=projectPath]").val(source.projectPath || "");
         modal.find("[name=postCreate]").val(source.postCreate || "");
@@ -2378,15 +2453,13 @@ export class Environments extends EnvironmentPage {
         const name = String(modal.find("[name=name]").val() || "").trim();
         const template = String(modal.find("[name=template]").val() || "");
         const projectURL = Utils.repositoryURL(modal.find("[name=projectUrl]").val());
-        const sourceURL = Utils.repositoryURL(modal.find("[name=sourceUrl]").val());
-        const sourcePath = String(modal.find("[name=sourcePath]").val() || "").trim();
         if (name === "") {
             this.showCreateStep(0);
             this.showCreateError(I18N.i("environment name required"));
             return;
         }
         const members = this.readCreateMembers(name);
-        const error = template !== "" && sourceURL === "" ? this.createMemberError(members) : "";
+        const error = template !== "" ? this.createMemberError(members) : "";
         if (error) {
             this.showCreateStep(0);
             this.showCreateError(error);
@@ -2396,11 +2469,6 @@ export class Environments extends EnvironmentPage {
         if (form.length > 0 && typeof form[0].checkValidity === "function" &&
             !form[0].checkValidity()) {
             form[0].reportValidity();
-            return;
-        }
-        if ((sourceURL === "") !== (sourcePath === "")) {
-            this.showCreateStep(1);
-            this.showCreateError(I18N.i("deployment source incomplete"));
             return;
         }
         for (const step of [1, 2]) {
@@ -2472,13 +2540,7 @@ export class Environments extends EnvironmentPage {
         const errorBox = modal.find("[data-environment-error]");
         errorBox.addClass("d-none").text("");
         this.setFormBusy("#create-modal", true);
-        const request = {name, parameters: body};
-        if (sourceURL !== "") {
-            request.source = {url: sourceURL, path: sourcePath};
-            const sourceRef = String(modal.find("[name=sourceRef]").val() || "").trim();
-            if (sourceRef !== "") request.source.ref = sourceRef;
-        }
-        this.api.createEnvironment(request, (resp) => {
+        this.api.createEnvironment({name, parameters: body}, (resp) => {
             if (!this.alive) {
                 return;
             }
@@ -2500,8 +2562,8 @@ export class Environments extends EnvironmentPage {
     }
 }
 
-// Cross-Env deployment list. The detail page owns deployment actions.
-export class Deployments extends PolarStarPage {
+// The deployment list can start a run without enabling row or batch actions.
+export class Deployments extends EnvironmentPage {
     constructor(props) {
         super({...props, title: "environment", description: "cluster environments description",
             icon: "bi-box-seam", tone: "tone-amber", filter: "filter deployments",
@@ -2514,6 +2576,71 @@ export class Deployments extends PolarStarPage {
 
     toolbar() {
         return environmentTabs("deployments");
+    }
+
+    rightToolbar() {
+        if (!this.canCreate) return "";
+        return `<button type="button" id="add-deployment" class="btn btn-outline-info btn-sm ml-auto" aria-haspopup="dialog">
+            <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add deployment' | i}}
+        </button>`;
+    }
+
+    loading() {
+        super.loading();
+        $(this.id("#add-deployment")).on("click", () => this.selectParameters());
+    }
+
+    selectParameters() {
+        if (!this.canCreate || this.formModal("#select-parameters-modal").length) return;
+        const modal = $(this.compile(`
+        <div id="select-parameters-modal" class="modal" tabindex="-1" role="dialog" aria-labelledby="select-parameters-title">
+          <div class="modal-dialog modal-dialog-centered" role="document">
+            <form class="modal-content">
+              <div class="modal-header">
+                <h5 id="select-parameters-title" class="modal-title">{{'add deployment' | i}}</h5>
+                <button type="button" class="close" data-dismiss="modal" aria-label="{{'close' | i}}">&times;</button>
+              </div>
+              <div class="modal-body">
+                <label for="deploy-environment">{{'env configuration' | i}}</label>
+                <select id="deploy-environment" class="form-control form-control-sm" required disabled>
+                  <option value="">{{'loading' | i}}</option>
+                </select>
+                <small class="form-text text-muted" data-select-hint>{{'deployment defaults hint' | i}}</small>
+                <a href="#/environments" class="small" data-select-empty hidden>{{'env configuration' | i}}</a>
+                <div class="text-danger mt-2" role="alert" data-select-error></div>
+              </div>
+              <div class="modal-footer">
+                <button type="button" class="btn btn-outline-dark btn-sm" data-dismiss="modal">{{'cancel' | i}}</button>
+                <button type="submit" class="btn btn-outline-info btn-sm" disabled>{{'next step' | i}}</button>
+              </div>
+            </form>
+          </div>
+        </div>`)).appendTo(this.id());
+        const select = modal.find("#deploy-environment");
+        const next = modal.find("[type=submit]");
+        select.on("change", () => next.prop("disabled", !select.val()));
+        modal.find("form").on("submit", event => {
+            event.preventDefault();
+            const environment = select.val();
+            if (!environment || next.prop("disabled")) return;
+            modal.one("hidden.bs.modal", () => this.openDeployment(environment, this.items));
+            hideModal(modal);
+        });
+        modal.one("hidden.bs.modal", () => modal.modal("dispose").remove());
+        this.openModal(modal);
+        this.api.environments(resp => {
+            if (!this.alive || !modal[0].isConnected) return;
+            const items = (resp.items || []).filter(item => Permission.canWriteEnvironments(item.owner));
+            modal.find("[data-select-hint]").prop("hidden", !items.length);
+            modal.find("[data-select-empty]").prop("hidden", !!items.length);
+            select.empty().append(new Option(I18N.i(items.length ? "select environment parameters" : "no cluster environments"), ""));
+            for (const item of items) select.append(new Option(item.name, item.name));
+            select.prop("disabled", !items.length).trigger("focus");
+        }, err => {
+            if (!this.alive || !modal[0].isConnected) return;
+            select.empty();
+            modal.find("[data-select-error]").text(this.reason(err));
+        });
     }
 
     fetch(done, fail) {
@@ -2581,7 +2708,6 @@ export class EnvironmentDetail extends EnvironmentPage {
         this.title(I18N.i(this.environment ? "deployment" : "env configuration"));
         $(this.id("#refresh")).off("click").on("click", () => this.refresh());
         this.bindCloneModal();
-        this.bindDeployModal();
         this.refresh();
     }
 
@@ -2591,7 +2717,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         if (!item || !item.writable || !item.managed) {
             return;
         }
-        if (this.canCreate && item.template && item.template !== "—") {
+        if (this.canCreate && !item.source && item.template && item.template !== "—") {
             pendingEnvironmentClone = item;
             window.location.hash = "#/environments";
             return;
@@ -2639,25 +2765,6 @@ export class EnvironmentDetail extends EnvironmentPage {
         <div id="guest-ssh-modal" class="modal fade detail-modal" tabindex="-1" role="dialog" aria-hidden="true"></div>
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         ${this.writer ? this.cloneModalHTML() : ""}
-        ${this.writer ? `<div id="environment-deploy-modal" class="modal" tabindex="-1" role="dialog" aria-hidden="true">
-            <div class="modal-dialog modal-dialog-centered modal-lg create-modal create-modal-scrollable environment-create-modal" role="document"><div class="modal-content">
-                <div class="modal-header"><h5 class="modal-title">{{'create deployment' | i}}</h5>
-                    <button type="button" class="close" data-dismiss="modal" aria-label="{{'close' | i}}"><span>&times;</span></button></div>
-                <div class="alert alert-danger mx-3 mt-3 mb-0 d-none" role="alert" data-deploy-error></div>
-                <div class="modal-body" data-deploy-form></div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-outline-dark btn-sm mr-auto" data-deploy-reset>{{'reset' | i}}</button>
-                    <button type="button" class="btn btn-outline-dark btn-sm" data-dismiss="modal">{{'cancel' | i}}</button>
-                    <button type="button" class="btn btn-outline-dark btn-sm" data-deploy-prev disabled>
-                        <i class="bi bi-chevron-left" aria-hidden="true"></i>{{'previous step' | i}}
-                    </button>
-                    <button type="button" class="btn btn-outline-info btn-sm" data-deploy-next disabled>
-                        {{'next step' | i}}<i class="bi bi-chevron-right" aria-hidden="true"></i>
-                    </button>
-                    <button type="button" class="btn btn-outline-success btn-sm" data-deploy-submit hidden disabled>{{'deploy' | i}}</button>
-                </div>
-            </div></div>
-        </div>` : ""}
         </div>`, {name: this.name, isDeployment: Boolean(this.environment), backHref: this.environment ? "#/deployments" : "#/environments",
             backLabel: this.environment ? "project deployments" : "env configuration"});
     }
@@ -2913,65 +3020,6 @@ export class EnvironmentDetail extends EnvironmentPage {
         {{/if}}`;
     }
 
-    loadPlacement(modal, name) {
-        const host = modal.find("[data-deploy-form]").empty();
-        const pending = $("<span>", {class: "small text-muted"}).text(I18N.i("loading nodes")).appendTo(host);
-        modal.find("[data-deploy-submit]").prop({disabled: true, hidden: true});
-        modal.find("[data-deploy-next]").prop({disabled: true, hidden: false});
-        modal.find("[data-deploy-prev], [data-deploy-reset]").prop("disabled", true);
-        this.deployForm = null;
-        this.api.environmentPlacement(this.name, choices => {
-            if (!this.alive || !pending[0].isConnected) return;
-            this.deployForm = new EnvironmentDeployWid({host, name, api: this.api, choices});
-            modal.find("[data-deploy-reset]").prop("disabled", false);
-            modal.find("#environment-deploy-name").trigger("focus").select();
-        }, err => {
-            if (!this.alive || !pending[0].isConnected) return;
-            pending.remove();
-            modal.find("[data-deploy-error]").removeClass("d-none").text(this.reason(err));
-        });
-    }
-
-    bindDeployModal() {
-        const modal = this.formModal("#environment-deploy-modal");
-        if (!modal.length) return;
-        this.bindFormDismiss(modal);
-        modal.off("input.deploy change.deploy").on("input.deploy change.deploy", ":input", () =>
-            modal.find("[data-deploy-error]").addClass("d-none"));
-        modal.find("[data-deploy-reset]").off("click.polarstar").on("click.polarstar", () => {
-            modal.find("[data-deploy-error]").addClass("d-none");
-            this.deployForm.render();
-        });
-        const navigation = modal.find("[data-deploy-prev], [data-deploy-next], [data-deploy-submit]");
-        navigation.off("click.polarstar").on("click.polarstar", event => {
-            const button = event.currentTarget;
-            if (!this.deployForm || button.disabled || button.hidden) return;
-            const error = modal.find("[data-deploy-error]").addClass("d-none").text("");
-            let body;
-            try {
-                if (button.hasAttribute("data-deploy-prev")) return this.deployForm.move(-1);
-                if (button.hasAttribute("data-deploy-next")) return this.deployForm.move(1);
-                body = this.deployForm.request();
-            } catch (err) {
-                error.removeClass("d-none").text(err.message);
-                return;
-            }
-            const controls = modal.find(":input:enabled").prop("disabled", true);
-            this.api.createEnvironmentDeployment(this.name, body, (resp) => {
-                if (!this.alive) return;
-                controls.prop("disabled", false);
-                this.closeForm("#environment-deploy-modal");
-                Alert.success(this.api.tasks, I18N.i("deployment queued").replace("{task}", resp?.taskId || "—"));
-                document.dispatchEvent(new Event("polarstar:stats"));
-                this.refresh();
-            }, (err) => {
-                if (!this.alive) return;
-                controls.prop("disabled", false);
-                error.removeClass("d-none").text(this.reason(err));
-            });
-        });
-    }
-
     openRenew(trigger) {
         if (!this.view?.deployment || !this.view.writable || this.formModal("#env-renew-modal").length) return;
         const modal = $(this.compile(`
@@ -3065,13 +3113,7 @@ export class EnvironmentDetail extends EnvironmentPage {
             return;
         }
         if (action === "deploy") {
-            const modal = this.formModal("#environment-deploy-modal");
-            modal.find("[data-deploy-error]").addClass("d-none").text("");
-            const existing = new Set(this.view.deployments.map(run => run.name));
-            let index = 1;
-            while (existing.has(`${this.name}-${index}`)) index++;
-            this.loadPlacement(modal, `${this.name}-${index}`);
-            this.openModal(modal);
+            this.openDeployment(this.name, this.view.deployments);
             return;
         }
         if (action === "clone") {

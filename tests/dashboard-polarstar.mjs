@@ -875,7 +875,8 @@ const server = createServer(async (req, res) => {
         pathname === "/api/v1/cluster/deployments")) {
         const envs = ["shared", "other"].map((name, i) => ({
             name, owner: "admin", revision: 3, createdAt:"2026-12-21T03:36:58Z",
-            parameters: i ? {template:"ubuntu"} : {
+            source: i ? {url:"https://example.org/env.git", path:"env.other.json"} : undefined,
+            parameters: i ? {template:"ubuntu", members:[]} : {
                 template:"ubuntu-24.04", ttl:"4h", dataDisks:[{sizeGiB:8}],
                 project:{url:"git@example.org:app.git", ref:"main", auth:{type:"ssh_deploy_key",secretRef:"ci-key"}, postCreate:"./start"},
                 members:[{name:"db",labels:{role:"db"}},{name:"web",dataDisks:[],clone:"full",labels:{role:"web"}}],
@@ -947,6 +948,10 @@ const server = createServer(async (req, res) => {
     case "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/logs":
         reply(res, {items: [{name: "console", kind: "console", size: 1234,
             sha256: "abcdef0123456789", updatedAt: "2026-12-14T10:00:00+08:00"}], notes: []});
+        return;
+    case "/api/v1/nodes/node-b/proxy/api/v1/instance/g-4/logs/console":
+        res.writeHead(200, {"Content-Type": "text/plain", "X-LightStar-Truncated": "true"});
+        res.end("cloud-init <db-2>");
         return;
     case "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/logs/console":
         res.writeHead(200, {"Content-Type": "text/plain"});
@@ -1711,6 +1716,7 @@ checks: try {
         await check("the Environment entry remains active for the project deployments tab", `
             $('#polarstar-tabs [data-tab=environments]').attr('aria-current') === 'page' &&
             !$('#polarstar-tabs [data-tab=deployments],#env-submenu').length &&
+            $('#environment-tabs .devices-tab').first().is('.is-active[data-tab=deployments]') &&
             $('#environment-tabs .devices-tab.is-active').text().trim() === 'Project Deployments'`);
         const checkEnvironmentTab = () => check("the selected dark Environment tab uses a neutral underline", `
             $('#environment-tabs .is-active').css('border-bottom-color') === $('#refresh').css('border-bottom-color') &&
@@ -1810,18 +1816,39 @@ checks: try {
             $('#create-modal [data-env-member-row]').length === 1 &&
             !$('#create-env-node,#create-modal [name=memberNode]').length`);
         await evaluate(`$('#create-env-name').val('auto-lab').trigger('input');
-            $('#create-modal [name=memberName]').val('worker').trigger('input');
-            $('#create-env-project').val('https://example.org/app.git').trigger('input')`);
+            $('#create-modal [name=memberName]').val('worker').trigger('input')`);
         await click("#env-wizard-next");
-        await evaluate("$('#create-env-project').val('git@example.org:app.git').trigger('input')");
+        await waitFor("$('#create-env-project').is(':visible')");
+        await check("Create Environment starts the repository step with Project URL and has no manifest fields", `
+            $('#create-env-pane-repository input:visible').first().is('#create-env-project') &&
+            !$('#create-modal [name=sourceUrl], #create-modal [name=sourceRef], #create-modal [name=sourcePath]').length`);
+        const projectURL = "ssh://user@review.example.org:29418/team/app";
+        const patchRef = "refs/changes/18/98518/1";
+        await evaluate("document.querySelector('#create-env-project').focus()");
+        await send("Input.insertText", {text: `git fetch "${projectURL}" ${patchRef} && git checkout FETCH_HEAD`}, sessionId);
+        await check("a copied Gerrit checkout fills the project URL and patch set", `
+            $('#create-env-project').val() === '${projectURL}' && $('#create-env-ref').val() === '${patchRef}' &&
+            !$('#create-env-post').val()`);
         await click("#env-wizard-next");
         await check("the create wizard requires a deploy key for SSH", `
             !$('#create-env-pane-repository').hasClass('d-none') && $('[data-environment-error]:not(.d-none)').text().includes('deploy key')`);
-        await evaluate("$('#create-env-project').val('https://example.org/app.git').trigger('input')");
-        for (let i = 0; i < 2; i++) await click("#env-wizard-next");
+        await waitFor("$('#create-env-secret option[value=ci-key]').length");
+        await evaluate("$('#create-env-secret').val('ci-key').trigger('change')");
+        await click("#create-modal [data-test-project]");
+        await waitFor("$('#create-env-ref option[value=main]').length");
+        assert.deepEqual(preflightRequests.at(-1).body, {url: projectURL, ref: patchRef, secretRef: "ci-key", branches: true});
+        await click("#env-wizard-next");
+        await evaluate("document.querySelector('#create-env-auto-url').focus()");
+        await send("Input.insertText", {text: 'git clone "https://review.example.org/team/auto"'}, sessionId);
+        await click("#env-wizard-next");
         await click("#env-wizard-submit");
         await waitFor("!$('#create-modal').is(':visible')");
         const saved = JSON.parse(requests.findLast(r => r.method === "POST" && r.path.endsWith("/cluster/envs")).body);
+        assert.ok(!("source" in saved));
+        assert.deepEqual(saved.parameters.project, {
+            url: projectURL, ref: patchRef, auth: {type: "ssh_deploy_key", secretRef: "ci-key"},
+            auto: {url: "https://review.example.org/team/auto"},
+        });
         assert.equal(saved.parameters.members.length, 2);
         assert.ok(!("node" in saved.parameters) && saved.parameters.members.every(member => !("node" in member)));
         await waitFor(`$('#table-body a[href="#/environments/shared"]').length === 1`);
@@ -1861,10 +1888,10 @@ checks: try {
         await check("Deploy starts with Previous disabled and Next visible", `
             $('[data-deploy-prev]').is(':disabled') && $('[data-deploy-next]').is(':visible') &&
             !$('[data-deploy-submit]').is(':visible') && $('[data-deploy-tab=basics]').hasClass('active')`);
-        await check("Deploy marks required steps and fields and explains both symbols", `
+        await check("Deploy keeps step and field markers without a separate legend", `
             $('[data-deploy-tab] .is-required').length === 2 &&
             $('[data-deploy-tab] .bi-circle').length === 2 &&
-            $('[data-deploy-legend]').text().includes('Optional') &&
+            !$('[data-deploy-legend]').length &&
             $('label[for=environment-deploy-name] .is-required').length === 1 &&
             $('label[for=deploy-template-0] .is-required').length === 1 &&
             $('label[for=deploy-node-0] .bi-circle').length === 1`);
@@ -1884,7 +1911,9 @@ checks: try {
         await check("Next opens the repository step without submitting", `
             $('[data-deploy-panel=project]').is(':visible') && $('[data-deploy-prev]').is(':enabled') &&
             $('label[for=deploy-project-key] .bi-circle').length === 1`);
-        await evaluate("$('#deploy-project-url').val('git@example.org:app.git').trigger('input'); $('#deploy-project-ref').val('develop')");
+        await evaluate(`$('#deploy-project-url').val('git fetch ${projectURL} ${patchRef} && git checkout FETCH_HEAD').trigger('input')`);
+        await check("a Gerrit checkout replaces the deployment's default branch", `
+            $('#deploy-project-url').val() === '${projectURL}' && $('#deploy-project-ref').val() === '${patchRef}'`);
         await check("SSH makes the deploy key required", `
             $('#deploy-project-key').prop('required') && $('label[for=deploy-project-key] .is-required').length === 1`);
         await click("[data-deploy-next]");
@@ -1896,7 +1925,7 @@ checks: try {
         await evaluate("$('#deploy-auto-ref').val('release')");
         await click("[data-deploy-prev]");
         await check("Previous keeps the repository URL and selected key", `
-            $('[data-deploy-panel=project]').is(':visible') && $('#deploy-project-ref').val() === 'develop' &&
+            $('[data-deploy-panel=project]').is(':visible') && $('#deploy-project-ref').val() === '${patchRef}' &&
             $('#deploy-project-key').val() === 'ci-key'`);
         await click("[data-deploy-next]");
         await click("[data-deploy-next]");
@@ -1920,7 +1949,8 @@ checks: try {
         assert.equal(firstRun.envId,"saved-id");
         assert.equal(firstRun.envRevision,3);
         assert.equal(firstRun.parameters.ttl,"6h");
-        assert.equal(firstRun.parameters.project.ref,"develop");
+        assert.equal(firstRun.parameters.project.url, projectURL);
+        assert.equal(firstRun.parameters.project.ref, patchRef);
         assert.equal(firstRun.parameters.project.auto.ref,"release");
         assert.equal(firstRun.parameters.project.postCreate,"./custom");
         assert.equal(firstRun.parameters.project.auth.secretRef,"ci-key");
@@ -1941,8 +1971,36 @@ checks: try {
         assert.equal(nextRun.parameters.members[0].clone, undefined);
         assert.deepEqual(nextRun.parameters.sshKeys, ["ssh-ed25519 AAAABASE"]);
         await click("#polarstar-tabs [data-tab=environments]");
-        await waitFor("$('#environment-tabs').length");
-        await click("#environment-tabs [data-tab=deployments]");
+        await waitFor("location.hash === '#/deployments' && $('#add-deployment:visible').length");
+        const runsBefore = count(requests, "POST", "/deployments");
+        await click("#add-deployment");
+        await waitFor("$('#deploy-environment:enabled option[value=shared]').length");
+        await check("Add Deployment requires selecting saved parameters before editing", `
+            !$('#deploy-environment').val() && $('#select-parameters-modal [type=submit]').prop('disabled') &&
+            !$('#environment-deploy-modal').length`);
+        await click("#select-parameters-modal [data-dismiss=modal]");
+        await waitFor("!$('#select-parameters-modal,.modal-backdrop').length");
+        await click("#add-deployment");
+        await waitFor("$('#deploy-environment:enabled option[value=shared]').length");
+        await evaluate("$('#deploy-environment').val('shared').trigger('change')");
+        await click("#select-parameters-modal [type=submit]");
+        await waitFor("$('#environment-deploy-modal.show #environment-deploy-name').val() === 'shared-1'");
+        await check("the selected environment opens as an editable copy", `
+            $('#env-deploy-title').text().includes('shared') && $('#deploy-ttl').val() === '4h' &&
+            $('[data-deploy-member]').length === 2 && $('#deploy-project-ref').val() === 'main'`);
+        await evaluate("$('#deploy-ttl').val('8h'); $('#environment-deploy-name').val('from-list')");
+        await click('[data-deploy-tab="guest"]');
+        assert.equal(count(requests, "POST", "/deployments"), runsBefore);
+        await click("#environment-deploy-modal [data-deploy-submit]");
+        await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");
+        assert.equal(count(requests, "POST", "/deployments"), runsBefore + 1);
+        const fromList = requests.findLast(r => r.method === "POST" && r.path.endsWith("/deployments"));
+        assert.equal(fromList.path, "/api/v1/cluster/envs/shared/deployments");
+        const copy = JSON.parse(fromList.body);
+        assert.equal(copy.name, "from-list");
+        assert.equal(copy.parameters.ttl, "8h");
+        assert.equal(copy.envId, "saved-id");
+        assert.equal(copy.envRevision, 3);
         await waitFor("$('#table-body tr[data-environment=shared]').length === 2");
         await check("inactive Guest VM and Catalog logos are muted", `
             $('.polarstar-tab-logo').filter((_, img) => getComputedStyle(img).filter.includes('grayscale')).length === 2`);
@@ -1975,9 +2033,19 @@ checks: try {
             ['10.77.0.3','node-b','k8s-net','30 GiB'].every(v => $('#deployment-instances tr:last').text().includes(v)) &&
             $('#env-body').text().includes('10001')`);
         await click('#deployment-instances [data-member-log="env-1-b"]');
+        await waitFor("$('#envLogModal.show [data-log-output]').text() === 'cloud-init <db-2>'");
+        await check("deployment logs default to the selected instance's console and escape guest text", `
+            $('#envLogModal [data-member-view=console]').attr('aria-pressed') === 'true' &&
+            !$('#envLogModal db-2').length && $('#envLogModal [data-diag-status]').text().includes('most recent')`);
+        await click("#envLogModal [data-member-view=bootstrap]");
         await waitFor("$('#envLogModal.show [data-log-output]').text() === 'run-c / env-1-b'");
         await check("Bootstrap logs identifies the selected instance",
             "$('#envLogTitle').text() === 'Bootstrap logs · env-1-b'");
+        await click("#envLogModal [data-member-view=console]");
+        await waitFor("$('#envLogModal [data-log-output]').text() === 'cloud-init <db-2>'");
+        await click("#envLogModal [data-diag-close]");
+        await click('#deployment-instances [data-member-log="env-1"]');
+        await waitFor("$('#envLogModal [data-log-output]').text().includes('boot log line')");
         await click("#envLogModal [data-diag-close]");
         await click("#deployment-instances tr:last-child [data-member-ssh]");
         await waitFor("$('#guest-ssh-modal.show #guest-ssh-command').length");
@@ -2062,6 +2130,13 @@ checks: try {
         await check("configuration links back to its deployment", `
             $('[data-tab=environments]').attr('aria-current') === 'page' &&
             $('#env-body a[href="#/deployments/other/run-c"]').length === 1`);
+        await click("#env-actions [data-action=clone]");
+        await waitFor("$('#environment-clone-modal.show').is(':visible')");
+        await check("cloning a manifest-backed environment uses the server copy", `
+            $('#env-clone-source').val() === 'other' && $('#env-clone-name').val() === 'other-copy'`);
+        await click("#environment-clone-submit");
+        await waitFor("!$('#environment-clone-modal:visible,.modal-backdrop').length");
+        assert.equal(count(requests, "POST", "/cluster/envs/other/clone"), 1);
         await send("Emulation.setDeviceMetricsOverride",
             {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
         await check("detail cards fit the viewport while wide tables scroll inside them", `
@@ -2091,6 +2166,21 @@ checks: try {
             {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
         await click("#polarstar-tabs [data-tab=environments]");
         await waitFor("$('#environment-tabs a:visible').length === 2");
+        await check("the sidebar opens deployments first on mobile", `
+            $('#environment-tabs .is-active').is('[data-tab=deployments]') && $('#add-deployment').is(':visible') &&
+            $('#add-deployment')[0].getBoundingClientRect().right <= innerWidth`);
+        await click("#add-deployment");
+        await waitFor("$('#deploy-environment:enabled option[value=other]').length");
+        await check("parameter selection fits on mobile", `
+            $('#select-parameters-modal select, #select-parameters-modal button').toArray().every(el =>
+                el.getBoundingClientRect().right <= innerWidth)`);
+        await evaluate("$('#deploy-environment').val('other').trigger('change')");
+        await click("#select-parameters-modal [type=submit]");
+        await waitFor("$('#environment-deploy-name').val() === 'other-1'");
+        await click("#environment-deploy-modal .modal-footer [data-dismiss=modal]");
+        await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");
+        await click("#environment-tabs [data-tab=environments]");
+        await waitFor("$('#create:visible').length");
         await checkCreatePosition();
         await check("narrow navigation shows both entries inside the viewport", `
             $('#environment-tabs a:visible').length === 2 &&
@@ -2103,9 +2193,21 @@ checks: try {
             $('#polarstar-tabs [data-tab=environments]').attr('aria-current') === 'page' &&
             $('#env-subtitle').text() === 'Deployment · shared · v1' &&
             !$('#env-actions, [data-deployment-action], [data-member-ssh]').length`);
+        await click("#polarstar-tabs [data-tab=environments]");
+        await waitFor("$('#table-body tr[data-environment=shared]').length");
+        await check("read-only users cannot add deployments", "!$('#add-deployment').length");
         await send("Page.navigate", {url: new URL("/reader#/environments", url).href}, sessionId);
         await waitFor("$('#table-body tr[data-name=shared]').length");
         await check("read-only users cannot import parameters", "!$('#env-import').length");
+        await send("Page.navigate", {url: new URL("/guest#/deployments", url).href}, sessionId);
+        await waitFor("$('#add-deployment').is(':visible')");
+        await click("#add-deployment");
+        await waitFor("$('#select-parameters-modal [data-select-empty]').is(':visible')");
+        await check("the picker excludes other owners and links to parameters when empty", `
+            !$('#deploy-environment option[value=shared], #deploy-environment option[value=other]').length &&
+            $('#select-parameters-modal [type=submit]').prop('disabled')`);
+        await click("#select-parameters-modal [data-select-empty]");
+        await waitFor("location.hash === '#/environments' && $('#create:visible').length && !$('.modal-backdrop').length");
         await send("Page.navigate", {url: new URL("/owner-admin#/deployments", url).href}, sessionId);
         await waitFor("location.hash === '#/dashboard' && $('#polarstar-tabs').length");
         await check("users without Env read access see neither deployment stats nor navigation", `

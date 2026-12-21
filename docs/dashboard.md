@@ -1011,9 +1011,12 @@ a datastore is not available from PolarStar; use the node Dashboard.
 
 ### Environments
 
-Select **Environments** in the sidebar and switch between **Environment Parameters**
-and **Project Deployments** using the tabs above the list. **Environment Parameters**
-lists reusable configurations and their instances without assigning nodes.
+Select **Environments** in the sidebar to open **Project Deployments**.
+Choose **Add Deployment**, select a saved set of **Environment Parameters** and
+click **Next** to edit a copy. Only the final **Deploy** button starts a run.
+
+The second tab, **Environment Parameters**, lists reusable configurations
+and their instances without assigning nodes.
 Both tabs keep the **Environment** heading. Open a configuration to inspect
 instance labels, template or image, CPU and memory, minimum disk size when
 specified by a template, clone mode, data disks and networks. Different versions
@@ -1045,8 +1048,9 @@ login public keys separately under **Guest configuration · SSH**.
 **Project Deployments** lists all runs you can access. Search by deployment,
 environment, node or instance. Open a deployment to see the source environment
 and revision, task progress, instance placement and expiration. The instance
-table shows each guest's node, IP addresses, state and bootstrap log. The
-network and project cards show the settings used for that deployment.
+table shows each guest's node, IP addresses and state. **Bootstrap logs** opens
+the selected guest's **Console log** by default. Switch to **Bootstrap log**
+for just the checkout and setup output. The network and project cards show the settings used for that deployment.
 Select the source environment name to open its current parameters. Deleting a deployment
 keeps the Env available for another run. Deleting an Env leaves existing
 deployments and their instances intact. Their original environment name stays
@@ -1055,7 +1059,12 @@ visible. Creating another Env with that name does not link it to earlier runs.
 **Create Environment** uses orange asterisks for required steps (**Environment**
 and **Git repository**) and gray circles for optional steps (**Automation
 repository** and **Guest configuration**). Hover over an icon for its label. Enter an
-environment name, select a template and supply the project URL. Node placement happens at deployment time. **Linked** and
+environment name, select a template and supply the project URL. Paste a Gerrit
+checkout command into **Project URL** to fill in the repository and patch set.
+This also works in the project and automation URL fields in **Deploy**.
+To clone an existing Env linked to a Git manifest, enter a new name. PolarStar
+preserves its manifest source and saved parameters.
+Node placement happens at deployment time. **Linked** and
 **Full** control how the disk is cloned. You can also specify a Git ref, guest
 path, deploy key, post-create commands and SSH public keys. On deployment the manager queues a cluster task and
 returns its ID, so creation continues in the background; the list shows the
