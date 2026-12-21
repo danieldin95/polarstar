@@ -690,6 +690,55 @@ class LightStar:
         """Submit a PolarStar environment spec and return its task reference."""
         return self.request("POST", "/api/v1/cluster/environments", spec)
 
+    def cluster_env_create(self, name, parameters=None, source=None):
+        """Save reusable Env configuration without creating a Deployment."""
+        body = {"name": name, "parameters": parameters or {}}
+        if source:
+            body["source"] = source
+        return self.request("POST", "/api/v1/cluster/envs", body)
+
+    def cluster_envs(self):
+        """List reusable PolarStar Env definitions."""
+        return self.request("GET", "/api/v1/cluster/envs")
+
+    def cluster_env(self, name):
+        return self.request("GET", "/api/v1/cluster/envs/" + _quote(name))
+
+    def cluster_env_update(self, name, parameters=None, source=None):
+        body = {"parameters": parameters or {}}
+        if source:
+            body["source"] = source
+        return self.request("PUT", "/api/v1/cluster/envs/%s" % _quote(name), body)
+
+    def cluster_env_clone(self, source, name):
+        return self.request("POST", "/api/v1/cluster/envs/%s/clone" % _quote(source),
+                            {"name": name})
+
+    def cluster_env_delete(self, name):
+        return self.request("DELETE", "/api/v1/cluster/envs/" + _quote(name))
+
+    def cluster_deployments(self, environment):
+        return self.request("GET", "/api/v1/cluster/envs/%s/deployments" %
+                            _quote(environment))
+
+    def cluster_deployment_create(self, environment, name, source=None, overrides=None):
+        """Materialise one Deployment from an Env revision."""
+        body = {"name": name}
+        if source:
+            body["source"] = source
+        if overrides:
+            body["overrides"] = overrides
+        return self.request("POST", "/api/v1/cluster/envs/%s/deployments" %
+                            _quote(environment), body)
+
+    def cluster_deployment(self, environment, name):
+        return self.request("GET", "/api/v1/cluster/envs/%s/deployments/%s" %
+                            (_quote(environment), _quote(name)))
+
+    def cluster_deployment_delete(self, environment, name):
+        return self.request("DELETE", "/api/v1/cluster/envs/%s/deployments/%s" %
+                            (_quote(environment), _quote(name)))
+
     def cluster_environment(self, name):
         """Read the managed deployment state and its member placements."""
         return self.request("GET", "/api/v1/cluster/environments/" + _quote(name))

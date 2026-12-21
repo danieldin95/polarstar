@@ -774,7 +774,28 @@ MAC、IP、型号、类型、来源）和 **租约**（IP、MAC、主机名、�
 
 ### 环境页
 
-环境页聚合各节点的项目环境（客户机模板 + git 项目）：**节点**、**名称**、**状态**
+PolarStar 将 **Env 配置** 和 **Deployment 部署** 分开管理。Env 是可以先保存、编辑和复制的
+参数集合；保存 Env 不会创建客户机、分配 IP/VNI 或启动集群任务。一个 Env 可以创建任意多个
+Deployment，每个 Deployment 使用独立名称作为客户机和私网资源前缀，并保存创建时的 Env
+revision 与完整参数快照。之后修改 Env 只影响新 Deployment；失败重试仍使用原 Deployment
+快照。复制 Env 只复制参数和部署源，不复制或启动任何 Deployment。
+
+Env 可以直接保存向导中的参数，也可以指定一个 HTTPS Git 仓库、ref 和 JSON 清单路径。
+创建 Deployment 时，管理面先读取仓库清单，再依次合并 Env 参数和本次 overrides；对象递归
+合并，数组整体替换。比如将仓库设为
+`https://github.com/danieldin95/polar-env.git`、ref 设为 `main`、路径设为
+`env.ceph.json`，即可直接使用 polar-env 的部署定义。仓库文件不能携带私钥；部署密钥仍只按
+名称引用节点 catalog 中的 secret。
+
+新接口为 `POST/GET /api/v1/cluster/envs` 和
+`POST/GET /api/v1/cluster/envs/{env}/deployments`。原 `/cluster/environments` 保留给旧的一次性
+自动化客户端，不再是 Dashboard Env 页的数据源。
+
+环境页列出保存的 Env 定义：**版本**、**名称**、**状态**、**所有者**、**模板**、**项目**、
+**部署数量**和**更新时间**。打开 Env 详情可创建 Deployment，并查看每个 Deployment 的任务、
+状态、节点和实例。
+
+旧环境页聚合各节点项目环境时显示：**节点**、**名称**、**状态**
 （创建中时下方显示集群任务 ID）、**所有者**、**模板**、**项目**（URL 与 ref；只有
 http(s) URL 会渲染成链接）、**实例**（每个实例都链接到对应客户机，多个实例以逗号
 分隔）和 **创建时间**。受管环境名称会打开独立的 `#/environments/<名称>` 详情页（与客户机、

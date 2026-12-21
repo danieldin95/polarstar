@@ -31,6 +31,8 @@ func (c *commands) cluster(args []string) int {
 		return c.clusterEnvironments(args[1:])
 	case "environment":
 		return c.clusterEnvironment(args[1:])
+	case "env":
+		return c.clusterEnv(args[1:])
 	case "instance":
 		return c.clusterInstance(args[1:])
 	case "health":
@@ -42,6 +44,169 @@ func (c *commands) cluster(args []string) int {
 		fmt.Fprintf(os.Stderr, "starctl: unknown cluster command %q\n", args[0])
 		return 2
 	}
+}
+
+// cluster env manages reusable configuration and its materialised Deployments.
+// The older "cluster environment" group remains the legacy one-shot API.
+func (c *commands) clusterEnv(args []string) int {
+	if len(args) == 0 {
+		return c.missing("cluster env create|list|show|clone|delete|deploy|deployments ...")
+	}
+	switch args[0] {
+	case "create":
+		return c.clusterEnvCreate(args[1:])
+	case "list":
+		return c.clusterEnvList(args[1:])
+	case "show":
+		return c.clusterEnvShow(args[1:])
+	case "clone":
+		return c.clusterEnvClone(args[1:])
+	case "delete":
+		return c.clusterEnvDelete(args[1:])
+	case "deploy":
+		return c.clusterEnvDeploy(args[1:])
+	case "deployments":
+		return c.clusterEnvDeployments(args[1:])
+	default:
+		fmt.Fprintf(os.Stderr, "starctl: unknown cluster env command %q\n", args[0])
+		return 2
+	}
+}
+
+func envDefinitionSource(url, ref, path string) *schema.EnvironmentDeploymentSource {
+	if strings.TrimSpace(url) == "" && strings.TrimSpace(path) == "" {
+		return nil
+	}
+	return &schema.EnvironmentDeploymentSource{URL: strings.TrimSpace(url), Ref: strings.TrimSpace(ref), Path: strings.TrimSpace(path)}
+}
+
+func readJSONArgument(path string) (json.RawMessage, error) {
+	if strings.TrimSpace(path) == "" {
+		return json.RawMessage(`{}`), nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var object map[string]interface{}
+	if err := json.Unmarshal(data, &object); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return data, nil
+}
+
+func (c *commands) clusterEnvResult(raw []byte, err error, success func()) int {
+	if err != nil {
+		return c.fail(err)
+	}
+	if c.json {
+		return c.output(raw)
+	}
+	if success != nil {
+		success()
+	}
+	return 0
+}
+
+func (c *commands) clusterEnvCreate(args []string) int {
+	fs := flag.NewFlagSet("cluster env create", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	name := fs.String("name", "", "Env name")
+	parameters := fs.String("parameters", "", "JSON parameters file")
+	sourceURL := fs.String("source-url", "", "deployment Git repository")
+	sourceRef := fs.String("source-ref", "", "deployment Git ref")
+	sourcePath := fs.String("source-path", "", "deployment manifest path")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
+		return c.missing("cluster env create --name <name> [--parameters file.json] [--source-url URL --source-path env.json]")
+	}
+	raw, err := readJSONArgument(*parameters)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "starctl:", err)
+		return 1
+	}
+	body := schema.ClusterEnvironmentDefinitionRequest{Name: *name, Parameters: raw,
+		Source: envDefinitionSource(*sourceURL, *sourceRef, *sourcePath)}
+	result, err := c.client.Post("/api/v1/cluster/envs", body)
+	return c.clusterEnvResult(result, err, func() { fmt.Printf("environment %s saved\n", strings.TrimSpace(*name)) })
+}
+
+func (c *commands) clusterEnvList(args []string) int {
+	if len(args) != 0 {
+		return c.missing("cluster env list")
+	}
+	raw, err := c.client.Get("/api/v1/cluster/envs")
+	if err != nil {
+		return c.clusterEnvResult(raw, err, nil)
+	}
+	if c.json {
+		fmt.Println(string(raw))
+		return 0
+	}
+	var list schema.ListClusterEnvironmentDefinition
+	if err := json.Unmarshal(raw, &list); err != nil {
+		fmt.Fprintln(os.Stderr, "starctl:", err)
+		return 1
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tOWNER\tREVISION\tDEPLOYMENTS\tUPDATED")
+	for _, item := range list.Items {
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\n", item.Name, item.Owner, item.Revision, item.DeploymentCount, dash(item.UpdatedAt))
+	}
+	_ = w.Flush()
+	return 0
+}
+
+func (c *commands) clusterEnvShow(args []string) int {
+	if len(args) != 1 {
+		return c.missing("cluster env show <name>")
+	}
+	raw, err := c.client.Get("/api/v1/cluster/envs/" + url.PathEscape(args[0]))
+	return c.clusterEnvResult(raw, err, func() { fmt.Println(string(raw)) })
+}
+
+func (c *commands) clusterEnvClone(args []string) int {
+	fs := flag.NewFlagSet("cluster env clone", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	name := fs.String("name", "", "new Env name")
+	if len(args) == 0 || fs.Parse(args[1:]) != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
+		return c.missing("cluster env clone <source> --name <new-name>")
+	}
+	raw, err := c.client.Post("/api/v1/cluster/envs/"+url.PathEscape(args[0])+"/clone", map[string]string{"name": *name})
+	return c.clusterEnvResult(raw, err, func() { fmt.Printf("environment %s cloned\n", strings.TrimSpace(*name)) })
+}
+
+func (c *commands) clusterEnvDelete(args []string) int {
+	if len(args) != 1 {
+		return c.missing("cluster env delete <name>")
+	}
+	raw, err := c.client.Delete("/api/v1/cluster/envs/" + url.PathEscape(args[0]))
+	return c.clusterEnvResult(raw, err, func() { fmt.Printf("environment %s deleted\n", args[0]) })
+}
+
+func (c *commands) clusterEnvDeploy(args []string) int {
+	fs := flag.NewFlagSet("cluster env deploy", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	name := fs.String("name", "", "Deployment name")
+	overrides := fs.String("overrides", "", "JSON Merge Patch file")
+	if len(args) == 0 || fs.Parse(args[1:]) != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
+		return c.missing("cluster env deploy <env> --name <deployment> [--overrides file.json]")
+	}
+	rawOverrides, err := readJSONArgument(*overrides)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "starctl:", err)
+		return 1
+	}
+	body := schema.ClusterEnvironmentDeploymentCreate{Name: *name, Overrides: rawOverrides}
+	raw, err := c.client.Post("/api/v1/cluster/envs/"+url.PathEscape(args[0])+"/deployments", body)
+	return c.clusterEnvResult(raw, err, func() { fmt.Printf("deployment %s queued\n", strings.TrimSpace(*name)) })
+}
+
+func (c *commands) clusterEnvDeployments(args []string) int {
+	if len(args) != 1 {
+		return c.missing("cluster env deployments <env>")
+	}
+	raw, err := c.client.Get("/api/v1/cluster/envs/" + url.PathEscape(args[0]) + "/deployments")
+	return c.clusterEnvResult(raw, err, func() { fmt.Println(string(raw)) })
 }
 
 func (c *commands) clusterNode(args []string) int {

@@ -318,6 +318,22 @@ func (Cluster) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/cluster/datastores/{name}/stats", Cluster{}.DatastoreStats).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/datastores/{name}/volumes/{volume}", Cluster{}.DeleteDatastoreVolume).Methods("DELETE")
 	router.HandleFunc("/api/v1/cluster/datastores/{name}", Cluster{}.DeleteDatastore).Methods("DELETE")
+	// Env definitions are reusable configuration; Deployments below them own
+	// guest/network runtime state. The legacy /environments surface remains the
+	// compatibility API for already-integrated automation clients.
+	router.HandleFunc("/api/v1/cluster/envs", Cluster{}.EnvironmentDefinitions).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/envs", Cluster{}.CreateEnvironmentDefinition).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/envs/{name}", Cluster{}.EnvironmentDefinition).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/envs/{name}", Cluster{}.UpdateEnvironmentDefinition).Methods("PUT")
+	router.HandleFunc("/api/v1/cluster/envs/{name}", Cluster{}.DeleteEnvironmentDefinition).Methods("DELETE")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/clone", Cluster{}.CloneEnvironmentDefinition).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments", Cluster{}.EnvironmentDeployments).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments", Cluster{}.CreateEnvironmentDeployment).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments/{deployment}", Cluster{}.EnvironmentDeployment).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments/{deployment}", Cluster{}.DeleteEnvironmentDeployment).Methods("DELETE")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments/{deployment}/log", Cluster{}.EnvironmentDeploymentLog).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments/{deployment}/retry", Cluster{}.RetryEnvironmentDeployment).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/envs/{name}/deployments/{deployment}/renew", Cluster{}.RenewEnvironmentDeployment).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/environments", Cluster{}.Environments).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/environments", Cluster{}.CreateClusterEnvironment).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/environments/{name}", Cluster{}.ClusterEnvironment).Methods("GET")

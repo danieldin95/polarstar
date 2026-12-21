@@ -49,6 +49,12 @@ func (Cluster) CreateClusterEnvironment(w http.ResponseWriter, r *http.Request) 
 
 func (Cluster) createClusterEnvironment(w http.ResponseWriter, r *http.Request, user schema.User,
 	req schema.ClusterEnvironmentCreate) {
+	Cluster{}.createClusterDeployment(w, r, user, req, req.Name, 1, nil)
+}
+
+func (Cluster) createClusterDeployment(w http.ResponseWriter, r *http.Request, user schema.User,
+	req schema.ClusterEnvironmentCreate, environment string, revision int,
+	source *schema.EnvironmentDeploymentSource) {
 	if len(req.Networks) > 0 {
 		clusterVNIReservation.Lock()
 		defer clusterVNIReservation.Unlock()
@@ -58,6 +64,9 @@ func (Cluster) createClusterEnvironment(w http.ResponseWriter, r *http.Request, 
 		ErrorJson(w, status, code, err.Error())
 		return
 	}
+	record.Environment = environment
+	record.EnvRevision = revision
+	record.Source = source
 	created := task.CreatePrefix("ct-", "cluster.environment.create", user.Name)
 	task.Update(created.Id, func(item *task.Task) { item.Target = record.Name })
 	record.TaskID = created.Id

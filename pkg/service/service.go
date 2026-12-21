@@ -19,6 +19,7 @@ type Service struct {
 	CatalogAuths    *CatalogAuths
 	Environments    *Environments
 	Cluster         *Cluster
+	ClusterEnvDefs  *ClusterEnvironmentDefinitions
 	ClusterEnvs     *ClusterEnvironments
 	ClusterNetworks *ClusterNetworks
 	ClusterOwners   *ClusterOwners
@@ -63,6 +64,9 @@ var SERVICE = Service{
 	},
 	Cluster: &Cluster{
 		Nodes: make(map[string]*schema.ClusterNode, 8),
+	},
+	ClusterEnvDefs: &ClusterEnvironmentDefinitions{
+		Items: make(map[string]*schema.ClusterEnvironmentDefinition, 8),
 	},
 	ClusterEnvs: &ClusterEnvironments{
 		Items: make(map[string]*schema.ClusterEnvironmentRecord, 8),
@@ -149,6 +153,12 @@ func (s *Service) Load(path string) error {
 	if s.ClusterEnvs == nil {
 		s.ClusterEnvs = &ClusterEnvironments{}
 	}
+	if s.ClusterEnvDefs == nil {
+		s.ClusterEnvDefs = &ClusterEnvironmentDefinitions{}
+	}
+	if err := s.ClusterEnvDefs.Load(path + "/cluster/environment-definitions.json"); err != nil {
+		libstar.Error("Service.Load.ClusterEnvDefs %s", err)
+	}
 	if err := s.ClusterEnvs.Load(path + "/cluster/environments.json"); err != nil {
 		libstar.Error("Service.Load.ClusterEnvs %s", err)
 	}
@@ -210,6 +220,9 @@ func (s *Service) Flush() {
 	}
 	if s.ClusterEnvs != nil {
 		_ = s.ClusterEnvs.Save()
+	}
+	if s.ClusterEnvDefs != nil {
+		_ = s.ClusterEnvDefs.Save()
 	}
 	if s.ClusterNetworks != nil {
 		_ = s.ClusterNetworks.Save()

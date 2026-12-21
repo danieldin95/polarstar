@@ -1352,5 +1352,19 @@
   "auto allocate": "Auto",
   "registration": "Registration",
   "runtime": "Runtime",
-  "labels and capabilities": "Labels & capabilities"
+  "labels and capabilities": "Labels & capabilities",
+  "revision": "Revision",
+  "deployments": "Deployments",
+  "updated at": "Updated at",
+  "environment saved": "Environment configuration saved",
+  "deployment source url": "Deployment repository",
+  "deployment source path": "Manifest path",
+  "deployment source hint": "Optional: load a deployment manifest such as env.json from polar-env. Saved parameters override the manifest.",
+  "deployment source incomplete": "Deployment repository and manifest path must be provided together.",
+  "create deployment": "Create deployment",
+  "deployment name": "Deployment name",
+  "deployment name required": "Deployment name is required.",
+  "deploy": "Deploy",
+  "deployment queued": "Deployment queued · task {task}",
+  "no deployments": "No deployments"
 }

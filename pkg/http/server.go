@@ -334,7 +334,21 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 		return false
 	}
 	path := r.URL.Path
+	envParts := strings.Split(strings.Trim(path, "/"), "/")
+	newEnvPath := len(envParts) >= 4 && envParts[0] == "api" && envParts[1] == "v1" &&
+		envParts[2] == "cluster" && envParts[3] == "envs"
 	switch {
+	case r.Method == http.MethodPost && path == "/api/v1/cluster/envs":
+		return true
+	case newEnvPath && len(envParts) == 5 && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
+		return true
+	case newEnvPath && r.Method == http.MethodPost &&
+		((len(envParts) == 6 && (envParts[5] == "clone" || envParts[5] == "deployments")) ||
+			(len(envParts) == 8 && envParts[5] == "deployments" &&
+				(envParts[7] == "retry" || envParts[7] == "renew"))):
+		return true
+	case newEnvPath && r.Method == http.MethodDelete && len(envParts) == 7 && envParts[5] == "deployments":
+		return true
 	case r.Method == http.MethodPost && path == "/api/v1/cluster/environments":
 		return true
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/v1/cluster/environments/") &&

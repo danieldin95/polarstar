@@ -362,6 +362,24 @@ class ClientTests(unittest.TestCase):
             self.assertTrue(err.exception.not_found)
             self.assertEqual(len(srv.calls), 4)
 
+    def test_cluster_env_definition_and_deployment(self):
+        with FakeServer() as srv:
+            srv.route("POST", "/api/v1/cluster/envs",
+                      (201, {"name": "lab", "revision": 1, "deploymentCount": 0}))
+            srv.route("POST", "/api/v1/cluster/envs/lab/deployments",
+                      (202, {"name": "lab-1", "taskId": "ct-1", "state": "pending"}))
+            ls = LightStar(srv.url, token="lst_test")
+            env = ls.cluster_env_create("lab", {"template": "ubuntu"}, {
+                "url": "https://github.com/danieldin95/polar-env.git",
+                "ref": "main", "path": "env.json",
+            })
+            self.assertEqual(env["deploymentCount"], 0)
+            deployment = ls.cluster_deployment_create("lab", "lab-1",
+                                                       overrides={"ttl": "4h"})
+            self.assertEqual(deployment["taskId"], "ct-1")
+            self.assertEqual(json.loads(srv.calls[0]["body"])["parameters"]["template"], "ubuntu")
+            self.assertEqual(json.loads(srv.calls[1]["body"])["overrides"]["ttl"], "4h")
+
     def test_image_preflight(self):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/image/preflight",

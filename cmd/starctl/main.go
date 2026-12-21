@@ -228,6 +228,14 @@ Commands:
                                  one guest by its node-scoped name
   cluster environments [--node <name>] [--limit N] [--offset N]
                                  aggregated automation environments across nodes
+  cluster env create --name <n> [--parameters spec.json]
+        [--source-url <git-url> --source-ref <ref> --source-path <env.json>]
+                                 save reusable Env configuration without deploying
+  cluster env list|show|delete ...
+  cluster env clone <source> --name <new-name>
+                                 copy configuration without copying deployments
+  cluster env deploy <env> --name <deployment> [--overrides patch.json]
+  cluster env deployments <env> list deployments created from an Env
   cluster environment create --name <n> --template <t> --project-url <url>
         [--instance <name[@node]> ...] [--vxlan <IPv4-CIDR>]
         [--node <name>] [--image <img>] [--clone linked|full]

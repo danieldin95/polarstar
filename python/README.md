@@ -204,6 +204,11 @@ print(guest["uuid"], guest["state"])
 托管环境在 `spec` 或成员中填写 `dataDisks`，按顺序给每台对应实例独立建盘。
 
 用 `polar.cluster_environment_create(spec)` 提交[环境创建请求](../docs/automation-multi-node.md)。
+
+新的 Env/Deployment 模型使用 `cluster_env_create(name, parameters, source)` 先保存配置，
+不会立即创建客户机；再用 `cluster_deployment_create(env, deployment, source=None,
+overrides=None)` 创建一次部署。同一个 Env 可以创建多个 Deployment；`cluster_env_clone`
+只复制配置。`source` 可指向 polar-env 仓库中的 `env*.json`。
 建机任务完成后，环境在 `bootstrapping` 期间仍在初始化。所有成员引导成功后才会变为 `ready`。
 出现 `bootstrap_failed` 或 `bootstrap_unknown` 时，检查成员的 `bootstrap` 字段，
 用 `polar.cluster_environment_log(name, member=...)` 查看日志。用例结果仍需单独核对。

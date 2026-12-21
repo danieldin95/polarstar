@@ -65,6 +65,8 @@ function environmentStateLabel(state) {
         return I18N.i("creating");
     case "deleting":
         return I18N.i("deleting");
+    case "configured":
+        return I18N.i("configured");
     default:
         return stateLabel(value);
     }
@@ -159,6 +161,25 @@ function environmentMember(member, canReadGuest) {
 // links, and only http(s) project URLs become anchors.
 function normalizeEnvironment(item) {
     item = item || {};
+    if (item.parameters && typeof item.parameters === "object") {
+        item = Object.assign({}, item.parameters, {
+            name: item.name,
+            owner: item.owner,
+            revision: item.revision,
+            source: item.source || null,
+            deploymentCount: Number(item.deploymentCount) || 0,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt,
+            state: "configured",
+            managed: true,
+            definition: true,
+        });
+    } else if (item.spec && typeof item.spec === "object") {
+        item = Object.assign({}, item.spec, item, {
+            managed: true,
+            deployment: true,
+        });
+    }
     const managed = item.managed === true;
     const canReadGuest = Permission.canReadGuests();
     const members = (Array.isArray(item.members) ? item.members : [])
@@ -227,6 +248,11 @@ function normalizeEnvironment(item) {
         network: networks[0] || null,
         detailHref,
         managed,
+        definition: item.definition === true,
+        deployment: item.deployment === true,
+        revision: Number(item.revision || item.envRevision) || 0,
+        deploymentCount: Number(item.deploymentCount) || 0,
+        source: item.source || null,
         writable: Permission.canWriteEnvironments(owner),
         name,
         node: node || "—",
@@ -270,6 +296,8 @@ function normalizeEnvironment(item) {
             ? I18N.i(remaining <= 0 ? "environment expired" : "environment expires soon") : "",
         createdAt,
         createdText: createdAt ? formatShortTime(createdAt) : "—",
+        updatedAt: item.updatedAt ? String(item.updatedAt) : createdAt,
+        updatedText: item.updatedAt ? formatShortTime(String(item.updatedAt)) : (createdAt ? formatShortTime(createdAt) : "—"),
         // Filter the list by any member's guest name/UUID and networks, not
         // only the primary record-level instance.
         search: [node, name, owner, template, projectURL, projectRef, instanceName, instance, state, taskID,
@@ -361,7 +389,7 @@ class EnvironmentPage extends PolarStarPage {
     constructor(props) {
         super(props);
         this.writer = Permission.canWriteEnvironments();
-        this.canCreate = this.writer && Permission.canReadCatalog();
+        this.canCreate = this.writer;
     }
 
     destroy() {
@@ -768,14 +796,14 @@ export class Environments extends EnvironmentPage {
 
     headers() {
         return `${this.selectHeader()}
-                            <th>{{'node' | i}}</th>
+                            <th>{{'revision' | i}}</th>
                             <th>{{'name' | i}}</th>
                             <th>{{'state' | i}}</th>
                             <th>{{'owner' | i}}</th>
                             <th>{{'template' | i}}</th>
                             <th>{{'project' | i}}</th>
-                            <th>{{'instance' | i}}</th>
-                            <th>{{'created at' | i}}</th>`;
+                            <th>{{'deployments' | i}}</th>
+                            <th>{{'updated at' | i}}</th>`;
     }
 
     columnCount() {
@@ -789,12 +817,6 @@ export class Environments extends EnvironmentPage {
             return [];
         }
         return [{
-            action: "retry", label: "retry", icon: "bi-arrow-repeat",
-            filter: (item) => item.managed === true && item.state === "failed",
-            run: (item, done, fail) => {
-                this.api.retryEnvironment(item.name, () => done(), (err) => fail(err));
-            },
-        }, {
             action: "delete", label: "delete", icon: "bi-trash", danger: true,
             filter: (item) => item.managed === true &&
                 item.state !== "creating" && item.state !== "deleting",
@@ -842,10 +864,7 @@ export class Environments extends EnvironmentPage {
                 <td class="cell-select">{{if v.writable}}<input class="js-select" type="checkbox"
                     aria-label="{{'select row' | i}}">{{/if}}</td>
                 {{/if}}
-                <td class="cell-node-name text-nowrap">
-                    <span class="node-name">{{v.node}}</span>
-                    {{if v.local}}<span class="node-role-badge is-local">{{'local' | i}}</span>{{/if}}
-                </td>
+                <td class="text-nowrap">v{{v.revision}}</td>
                 <td>
                     {{if v.name}}
                     {{if v.managed}}
@@ -862,14 +881,6 @@ export class Environments extends EnvironmentPage {
                     {{if v.bootstrapText && v.state !== 'ready'}}
                     <div class="small text-muted" data-environment-bootstrap>{{v.bootstrapText}}</div>
                     {{/if}}
-                    {{if v.managed && v.writable && v.state === 'failed'}}
-                    <button type="button" class="btn btn-outline-warning btn-sm ml-2"
-                            data-environment-retry="{{v.name}}" title="{{'retry environment' | i}}"
-                            aria-label="{{'retry environment' | i}}">
-                        <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
-                    </button>
-                    {{/if}}
-                    {{if v.taskID}}<div class="small text-muted"><code>{{v.taskID}}</code></div>{{/if}}
                     {{else}}—{{/if}}
                 </td>
                 <td>{{v.owner}}</td>
@@ -883,21 +894,9 @@ export class Environments extends EnvironmentPage {
                     {{/if}}
                 </td>
                 <td>
-                    {{each v.instances inst idx}}
-                    {{if idx > 0}}, {{/if}}
-                    {{if inst.href}}
-                    <a href="{{inst.href}}" title="{{inst.title}}">{{inst.text}}</a>
-                    {{else}}{{inst.text}}{{/if}}
-                    {{/each}}
+                    {{v.deploymentCount}}
                 </td>
-                <td class="text-nowrap" title="{{v.createdAt}}">{{v.createdText}}
-                    {{if v.expiresAt}}
-                    <div class="small {{if v.expiryWarning}}text-warning{{else}}text-muted{{/if}}">
-                        {{if v.expiryWarning}}<i class="bi bi-exclamation-triangle"></i> {{v.expiryWarning}}
-                        {{else}}{{'expires' | i}}{{/if}} · {{v.expiresAt}}
-                    </div>
-                    {{/if}}
-                </td>
+                <td class="text-nowrap" title="{{v.updatedAt}}">{{v.updatedText}}</td>
             </tr>
             {{/each}}
             <tr id="filter-empty" class="d-none">
@@ -1287,11 +1286,27 @@ export class Environments extends EnvironmentPage {
                             <section class="card" aria-labelledby="create-env-repo-heading">
                                 <h2 class="card-header" id="create-env-repo-heading">{{'git repository' | i}}</h2>
                                 <div class="card-body">
+                                    <div class="form-row">
+                                        <div class="form-group col-md-6">
+                                            <label class="col-form-label-sm">{{'deployment source url' | i}}</label>
+                                            <input name="sourceUrl" type="url" class="form-control form-control-sm"
+                                                   placeholder="https://github.com/danieldin95/polar-env.git">
+                                        </div>
+                                        <div class="form-group col-md-3">
+                                            <label class="col-form-label-sm">{{'git ref' | i}}</label>
+                                            <input name="sourceRef" class="form-control form-control-sm" placeholder="main">
+                                        </div>
+                                        <div class="form-group col-md-3">
+                                            <label class="col-form-label-sm">{{'deployment source path' | i}}</label>
+                                            <input name="sourcePath" class="form-control form-control-sm" placeholder="env.json">
+                                        </div>
+                                    </div>
+                                    <small class="form-text text-muted mb-3">{{'deployment source hint' | i}}</small>
                                     <div class="form-group">
                                         <label for="create-env-project" class="col-form-label-sm">{{'project url' | i}}</label>
                                         <div class="input-group input-group-sm">
                                             <input id="create-env-project" name="projectUrl" type="text"
-                                                   class="form-control form-control-sm" autocomplete="off" required
+                                                   class="form-control form-control-sm" autocomplete="off"
                                                    placeholder="git@github.com:acme/app.git">
                                             <div class="input-group-append">
                                                 <button type="button" class="btn btn-outline-info" data-test-project>
@@ -1836,18 +1851,14 @@ export class Environments extends EnvironmentPage {
                 modal.find("[name=name]").focus();
                 return false;
             }
-            if (value("template") === "") {
-                this.showCreateError(I18N.i("template required"));
-                return false;
-            }
-            const error = this.createMemberError(this.readCreateMembers(value("name")));
+            const error = value("template") !== "" && value("sourceUrl") === ""
+                ? this.createMemberError(this.readCreateMembers(value("name"))) : "";
             if (error) {
                 this.showCreateError(error);
                 return false;
             }
-        } else if (pos === 1 && value("projectUrl") === "") {
-            this.showCreateError(I18N.i("project url required"));
-            modal.find("[name=projectUrl]").focus();
+        } else if (pos === 1 && ((value("sourceUrl") === "") !== (value("sourcePath") === ""))) {
+            this.showCreateError(I18N.i("deployment source incomplete"));
             return false;
         }
         this.showCreateError("");
@@ -1926,6 +1937,9 @@ export class Environments extends EnvironmentPage {
         modal.find("[name=firstMemberName]").val(first && first.name !== source.name ? first.name : "");
         modal.find("[name=firstMemberLabels]").val(formatInstanceLabels(first?.labels || source.labels, true));
         modal.find("[name=clone]").val(source.clone === "full" ? "full" : "linked");
+        modal.find("[name=sourceUrl]").val(source.source?.url || "");
+        modal.find("[name=sourceRef]").val(source.source?.ref || "");
+        modal.find("[name=sourcePath]").val(source.source?.path || "");
         modal.find("[name=projectUrl]").val(source.projectURL || "");
         modal.find("[name=projectPath]").val(source.projectPath || "");
         modal.find("[name=postCreate]").val(source.postCreate || "");
@@ -2303,27 +2317,29 @@ export class Environments extends EnvironmentPage {
         const node = String(modal.find("[name=node]").val() || "");
         const template = String(modal.find("[name=template]").val() || "");
         const projectURL = Utils.repositoryURL(modal.find("[name=projectUrl]").val());
-        if (name === "" || template === "") {
+        const sourceURL = Utils.repositoryURL(modal.find("[name=sourceUrl]").val());
+        const sourcePath = String(modal.find("[name=sourcePath]").val() || "").trim();
+        if (name === "") {
             this.showCreateStep(0);
-            this.showCreateError(I18N.i(name === "" ? "environment name required" : "template required"));
+            this.showCreateError(I18N.i("environment name required"));
             return;
         }
         const members = this.readCreateMembers(name);
-        const error = this.createMemberError(members);
+        const error = template !== "" && sourceURL === "" ? this.createMemberError(members) : "";
         if (error) {
             this.showCreateStep(0);
             this.showCreateError(error);
-            return;
-        }
-        if (projectURL === "") {
-            this.showCreateStep(1);
-            this.showCreateError(I18N.i("project url required"));
             return;
         }
         const form = modal.find("form");
         if (form.length > 0 && typeof form[0].checkValidity === "function" &&
             !form[0].checkValidity()) {
             form[0].reportValidity();
+            return;
+        }
+        if ((sourceURL === "") !== (sourcePath === "")) {
+            this.showCreateStep(1);
+            this.showCreateError(I18N.i("deployment source incomplete"));
             return;
         }
         const project = {url: projectURL};
@@ -2362,12 +2378,9 @@ export class Environments extends EnvironmentPage {
             .map((key) => key.trim())
             .filter(Boolean);
         const cloneMode = String(modal.find("[name=clone]").val() || "linked");
-        const body = {
-            name: name,
-            ...environmentSource(template),
-            clone: cloneMode,
-            project: project,
-        };
+        const body = {clone: cloneMode};
+        if (template !== "") Object.assign(body, environmentSource(template));
+        if (projectURL !== "") body.project = project;
         const days = Number(modal.find("#create-env-ttl").val());
         if (days !== 365) {
             body.ttl = days + "d";
@@ -2393,9 +2406,14 @@ export class Environments extends EnvironmentPage {
         }
         const errorBox = modal.find("[data-environment-error]");
         errorBox.addClass("d-none").text("");
-        const queuedKey = this.createFromClone ? "environment clone queued" : "environment create queued";
         this.setFormBusy("#create-modal", true);
-        this.api.createEnvironment(body, (resp) => {
+        const request = {name, parameters: body};
+        if (sourceURL !== "") {
+            request.source = {url: sourceURL, path: sourcePath};
+            const sourceRef = String(modal.find("[name=sourceRef]").val() || "").trim();
+            if (sourceRef !== "") request.source.ref = sourceRef;
+        }
+        this.api.createEnvironment(request, (resp) => {
             if (!this.alive) {
                 return;
             }
@@ -2403,9 +2421,7 @@ export class Environments extends EnvironmentPage {
             this.clearCloneDraft();
             this.closeForm("#create-modal");
             resp = resp || {};
-            const taskID = resp.taskId ? String(resp.taskId) : "";
-            Alert.success(this.api.tasks,
-                I18N.i(queuedKey).replace("{task}", taskID || "—"));
+            Alert.success(this.api.tasks, I18N.i("environment saved"));
             document.dispatchEvent(new Event("polarstar:stats"));
             this.refresh();
         }, (err) => {
@@ -2451,6 +2467,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         this.title(I18N.i("environment details"));
         $(this.id("#refresh")).off("click").on("click", () => this.refresh());
         this.bindCloneModal();
+        this.bindDeployModal();
         this.refresh();
     }
 
@@ -2506,6 +2523,21 @@ export class EnvironmentDetail extends EnvironmentPage {
         ${BUNDLES_MODAL}
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         ${this.writer ? this.cloneModalHTML() : ""}
+        ${this.writer ? `<div id="environment-deploy-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered" role="document"><div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title">{{'create deployment' | i}}</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="{{'close' | i}}"><span>&times;</span></button></div>
+                <div class="modal-body">
+                    <div class="alert alert-danger d-none" data-deploy-error></div>
+                    <label for="environment-deploy-name">{{'deployment name' | i}}</label>
+                    <input id="environment-deploy-name" class="form-control form-control-sm" autocomplete="off">
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-dark btn-sm" data-dismiss="modal">{{'cancel' | i}}</button>
+                    <button type="button" class="btn btn-outline-success btn-sm" data-deploy-submit>{{'deploy' | i}}</button>
+                </div>
+            </div></div>
+        </div>` : ""}
         </div>`, {name: this.name, node: ""});
     }
 
@@ -2547,9 +2579,16 @@ export class EnvironmentDetail extends EnvironmentPage {
             if (!this.alive || seq !== this.seq) {
                 return;
             }
-            this.view = normalizeEnvironment(resp);
-            this.apply(this.view);
-            this.trackBootstrap(seq);
+            const view = normalizeEnvironment(resp);
+            this.api.environmentDeployments(this.name, (deployments) => {
+                if (!this.alive || seq !== this.seq) return;
+                view.deployments = ((deployments && deployments.items) || []).map(normalizeEnvironment);
+                view.deploymentCount = view.deployments.length;
+                this.view = view;
+                this.apply(view);
+            }, (err) => {
+                if (this.alive && seq === this.seq) this.renderError(err);
+            });
         }, (err) => {
             if (!this.alive || seq !== this.seq) {
                 return;
@@ -2593,7 +2632,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         {{if writable || canReadBundles}}
         <div class="card-body-hdl" {{if writable}}id="env-actions"{{/if}}>
             <span class="text-nowrap">
-                {{if managed && writable}}
+                {{if deployment && writable}}
                 <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-controls="env-renew" aria-expanded="false">
                     <i class="bi bi-calendar-plus" aria-hidden="true"></i>{{'renew environment' | i}}
                 </button>
@@ -2606,6 +2645,11 @@ export class EnvironmentDetail extends EnvironmentPage {
             </span>
             {{if writable}}
                 {{if managed}}
+                {{if definition}}
+                <button data-action="deploy" type="button" class="btn btn-outline-success btn-sm">
+                    <i class="bi bi-play-fill" aria-hidden="true"></i>{{'deploy' | i}}
+                </button>
+                {{/if}}
                 {{if state === 'failed'}}
                 <button data-action="retry" type="button" class="btn btn-outline-warning btn-sm">
                     <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
@@ -2622,7 +2666,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         </div>
         {{/if}}
         {{if expiryWarning}}<div class="alert alert-warning" role="alert">{{expiryWarning}} · {{expiresAt}}. {{'environment ttl hint' | i}}</div>{{/if}}
-        {{if managed && writable}}
+        {{if deployment && writable}}
         <form id="env-renew" class="d-none mb-3">
             <label for="env-renew-days">{{'renew from today' | i}}</label>
             <div class="input-group input-group-sm">
@@ -2723,7 +2767,57 @@ export class EnvironmentDetail extends EnvironmentPage {
             </dl>
             {{/if}}
         </div>
-        ${ENVIRONMENT_MEMBERS_TEMPLATE}`;
+        {{if definition}}
+        <h3 class="h6 text-uppercase text-muted mt-4 mb-2">{{'deployments' | i}}</h3>
+        <div class="card-body-tbl"><table class="table table-striped">
+            <thead><tr><th>{{'name' | i}}</th><th>{{'state' | i}}</th><th>{{'task' | i}}</th>
+                <th>{{'node' | i}}</th><th>{{'instance' | i}}</th><th></th></tr></thead>
+            <tbody>
+            {{if !deployments || deployments.length === 0}}
+            <tr><td colspan="6" class="text-center text-muted">{{'no deployments' | i}}</td></tr>
+            {{/if}}
+            {{each deployments deployment}}
+            <tr data-deployment="{{deployment.name}}">
+                <td>{{deployment.name}}<div class="small text-muted">Env v{{deployment.revision}}</div></td>
+                <td><span class="{{deployment.stateClass}}" data-state="{{deployment.state}}">{{deployment.stateLabel}}</span>
+                    {{if deployment.error}}<div class="small text-danger">{{deployment.error}}</div>{{/if}}</td>
+                <td><code>{{deployment.taskID || '—'}}</code></td><td>{{deployment.node}}</td>
+                <td>{{each deployment.instances inst idx}}{{if idx}}, {{/if}}{{inst.text}}{{/each}}</td>
+                <td class="text-nowrap">
+                    {{if deployment.state === 'failed'}}<button class="btn btn-outline-warning btn-sm" data-deployment-action="retry">{{'retry' | i}}</button>{{/if}}
+                    <button class="btn btn-outline-danger btn-sm" data-deployment-action="delete">{{'delete' | i}}</button>
+                </td>
+            </tr>
+            {{/each}}
+            </tbody>
+        </table></div>
+        {{else}}
+        ${ENVIRONMENT_MEMBERS_TEMPLATE}
+        {{/if}}`;
+    }
+
+    bindDeployModal() {
+        const modal = this.formModal("#environment-deploy-modal");
+        if (!modal.length) return;
+        this.bindFormDismiss(modal);
+        modal.find("[data-deploy-submit]").off("click.polarstar").on("click.polarstar", () => {
+            const name = String(modal.find("#environment-deploy-name").val() || "").trim();
+            const error = modal.find("[data-deploy-error]").addClass("d-none").text("");
+            if (!name) {
+                error.removeClass("d-none").text(I18N.i("deployment name required"));
+                return;
+            }
+            const submit = modal.find("[data-deploy-submit]").prop("disabled", true);
+            this.api.createEnvironmentDeployment(this.name, {name}, (resp) => {
+                submit.prop("disabled", false);
+                this.closeForm("#environment-deploy-modal");
+                Alert.success(this.api.tasks, I18N.i("deployment queued").replace("{task}", resp?.taskId || "—"));
+                this.refresh();
+            }, (err) => {
+                submit.prop("disabled", false);
+                error.removeClass("d-none").text(this.reason(err));
+            });
+        });
     }
 
     bindActions() {
@@ -2747,6 +2841,21 @@ export class EnvironmentDetail extends EnvironmentPage {
                 e.preventDefault();
                 this.onAction($(e.currentTarget));
             });
+        $(this.id("#env-body")).off("click.polarstar", "[data-deployment-action]")
+            .on("click.polarstar", "[data-deployment-action]", (event) => {
+                const button = $(event.currentTarget);
+                const deployment = String(button.closest("[data-deployment]").attr("data-deployment") || "");
+                const action = String(button.attr("data-deployment-action") || "");
+                if (!deployment) return;
+                button.prop("disabled", true);
+                if (action === "retry") {
+                    this.api.retryEnvironmentDeployment(this.name, deployment, () => this.refresh(),
+                        (err) => { button.prop("disabled", false); $(this.id("#env-error")).removeClass("d-none").text(this.reason(err)); });
+                } else if (action === "delete") {
+                    this.api.deleteEnvironmentDeployment(this.name, deployment, () => this.refresh(),
+                        (err) => { button.prop("disabled", false); $(this.id("#env-error")).removeClass("d-none").text(this.reason(err)); });
+                }
+            });
     }
 
     onAction(button) {
@@ -2755,6 +2864,14 @@ export class EnvironmentDetail extends EnvironmentPage {
             const form = $(this.id("#env-renew")).toggleClass("d-none");
             button.attr("aria-expanded", String(!form.hasClass("d-none")));
             if (!form.hasClass("d-none")) form.find("input").trigger("focus");
+            return;
+        }
+        if (action === "deploy") {
+            const modal = this.formModal("#environment-deploy-modal");
+            modal.find("[data-deploy-error]").addClass("d-none").text("");
+            modal.find("#environment-deploy-name").val(`${this.name}-1`);
+            this.openModal(modal);
+            modal.find("#environment-deploy-name").trigger("focus").select();
             return;
         }
         if (action === "clone") {

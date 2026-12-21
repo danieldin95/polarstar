@@ -360,10 +360,7 @@ export class ClusterApi extends V1Api {
         return limit > 0 ? `?limit=${Math.trunc(limit)}` : "";
     }
 
-    // Automation environments aggregated across nodes. options is optional:
-    // {node?, limit?, offset?}; node is the manager's ?node= alias for the
-    // node filter. The envelope carries the same metadata/errors as the other
-    // cluster lists (partial/stale/node results).
+    // Reusable Env definitions. Saving one does not create guests.
     environments(options, done, fail) {
         if (typeof options === "function") {
             fail = done;
@@ -382,19 +379,12 @@ export class ClusterApi extends V1Api {
             params.set("offset", String(Math.trunc(Number(options.offset))));
         }
         const query = params.toString();
-        this.getJSON(`/cluster/environments${query ? "?" + query : ""}`, done, fail);
+        this.getJSON(`/cluster/envs${query ? "?" + query : ""}`, done, fail);
     }
 
-    // Creates a manager-owned cluster environment. The body follows
-    // schema.Environment plus an optional node:
-    // {name, node?, template?, image?, clone?, project:{url, ref?, path?,
-    //  postCreate?, auth?:{type:"ssh_deploy_key", secretRef?}}, sshKeys?,
-    //  resources?:{cpu, mem, disk}}. When node is omitted the manager places
-    // the environment on a ready node that has the template. The call returns
-    // 202 {taskId, name, state:"pending"}; the guest itself is created by the
-    // cluster task, so the page follows it by task id instead of the response.
+    // Saves {name, source?, parameters}; returns 201 and no task.
     createEnvironment(body, done, fail) {
-        this.postJSON("/cluster/environments", body, done, fail);
+        this.postJSON("/cluster/envs", body, done, fail);
     }
 
     // Repository reachability test on one node. The manager proxies the node's
@@ -403,11 +393,9 @@ export class ClusterApi extends V1Api {
         this.postJSON(`/nodes/${segment(node)}/proxy/api/v1/environment/preflight`, body, done, fail);
     }
 
-    // One managed environment: the list item shape plus managed, state,
-    // taskId and members. A node-local environment, if any, is not resolved
-    // here; the aggregated list keeps those rows.
+    // One reusable Env definition.
     environment(name, done, fail) {
-        this.getJSON(`/cluster/environments/${segment(name)}`, done, fail);
+        this.getJSON(`/cluster/envs/${segment(name)}`, done, fail);
     }
 
     environmentLog(name, member, done, fail) {
@@ -415,15 +403,44 @@ export class ClusterApi extends V1Api {
         this.getJSON(`/cluster/environments/${segment(name)}/log${query}`, done, fail);
     }
 
+    environmentDeployments(name, done, fail) {
+        this.getJSON(`/cluster/envs/${segment(name)}/deployments`, done, fail);
+    }
+
+    createEnvironmentDeployment(name, body, done, fail) {
+        this.postJSON(`/cluster/envs/${segment(name)}/deployments`, body, done, fail);
+    }
+
+    environmentDeployment(name, deployment, done, fail) {
+        this.getJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}`, done, fail);
+    }
+
+    environmentDeploymentLog(name, deployment, member, done, fail) {
+        const query = member ? `?member=${segment(member)}` : "";
+        this.getJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/log${query}`, done, fail);
+    }
+
+    deleteEnvironmentDeployment(name, deployment, done, fail) {
+        this.deleteJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}`, done, fail);
+    }
+
+    retryEnvironmentDeployment(name, deployment, done, fail) {
+        this.postJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/retry`, {}, done, fail);
+    }
+
+    renewEnvironmentDeployment(name, deployment, ttl, done, fail) {
+        this.postJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/renew`, {ttl}, done, fail);
+    }
+
     // Removes the environment and its members. The manager rejects a delete
     // with 409 while the environment is still being created.
     deleteEnvironment(name, done, fail) {
-        this.deleteJSON(`/cluster/environments/${segment(name)}`, done, fail);
+        this.deleteJSON(`/cluster/envs/${segment(name)}`, done, fail);
     }
 
     // Copies an environment definition to a new name; the copy is a 202 task.
     cloneEnvironment(name, newName, done, fail) {
-        this.postJSON(`/cluster/environments/${segment(name)}/clone`,
+        this.postJSON(`/cluster/envs/${segment(name)}/clone`,
             {name: newName}, done, fail);
     }
 

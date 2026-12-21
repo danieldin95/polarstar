@@ -1,5 +1,53 @@
 package schema
 
+import "encoding/json"
+
+// EnvironmentDeploymentSource points at a deployment definition stored in a
+// Git repository. Path is relative to the repository root and must contain a
+// JSON ClusterEnvironmentCreate document.
+type EnvironmentDeploymentSource struct {
+	URL  string `json:"url"`
+	Ref  string `json:"ref,omitempty"`
+	Path string `json:"path"`
+}
+
+// ClusterEnvironmentDefinition is reusable configuration. Saving or cloning a
+// definition never creates guests or reserves network resources. Deployments
+// take an immutable snapshot of one revision when they are started.
+type ClusterEnvironmentDefinition struct {
+	Name            string                       `json:"name"`
+	Owner           string                       `json:"owner"`
+	Revision        int                          `json:"revision"`
+	Source          *EnvironmentDeploymentSource `json:"source,omitempty"`
+	Parameters      json.RawMessage              `json:"parameters"`
+	CreatedAt       string                       `json:"createdAt,omitempty"`
+	UpdatedAt       string                       `json:"updatedAt,omitempty"`
+	DeploymentCount int                          `json:"deploymentCount"`
+}
+
+type ListClusterEnvironmentDefinition struct {
+	Items []ClusterEnvironmentDefinition `json:"items"`
+	Total int                            `json:"total"`
+}
+
+// ClusterEnvironmentDefinitionRequest creates or replaces a reusable Env.
+// Parameters intentionally allow a partial deployment spec: fields supplied by
+// a repository manifest are merged first when a Deployment is created.
+type ClusterEnvironmentDefinitionRequest struct {
+	Name       string                       `json:"name"`
+	Source     *EnvironmentDeploymentSource `json:"source,omitempty"`
+	Parameters json.RawMessage              `json:"parameters"`
+}
+
+// ClusterEnvironmentDeploymentCreate materialises one Deployment from an Env.
+// Source overrides the Env's default source. Overrides uses JSON Merge Patch
+// semantics; objects merge recursively and arrays replace the base value.
+type ClusterEnvironmentDeploymentCreate struct {
+	Name      string                       `json:"name"`
+	Source    *EnvironmentDeploymentSource `json:"source,omitempty"`
+	Overrides json.RawMessage              `json:"overrides,omitempty"`
+}
+
 // ClusterEnvironmentMember is one virtual machine of a cluster environment.
 // A member is materialised as its own single-VM environment on the node, named
 // <environment>-<member> (or just <environment> for the legacy single member).
@@ -27,17 +75,20 @@ type ClusterEnvironmentMember struct {
 // environment. The node remains the source of truth for the guest; this record
 // is the cluster metadata (owner, state, task and member placement).
 type ClusterEnvironmentRecord struct {
-	Name          string                     `json:"name"`
-	Owner         string                     `json:"owner"`
-	State         string                     `json:"state"`
-	TaskID        string                     `json:"taskId,omitempty"`
-	Error         string                     `json:"error,omitempty"`
-	Spec          Environment                `json:"spec"`
-	Members       []ClusterEnvironmentMember `json:"members,omitempty"`
-	Networks      []EnvironmentNetwork       `json:"networks,omitempty"`
-	SharedNetwork string                     `json:"sharedNetwork,omitempty"`
-	CreatedAt     string                     `json:"createdAt,omitempty"`
-	UpdatedAt     string                     `json:"updatedAt,omitempty"`
+	Name          string                       `json:"name"`
+	Environment   string                       `json:"environment,omitempty"`
+	EnvRevision   int                          `json:"envRevision,omitempty"`
+	Source        *EnvironmentDeploymentSource `json:"source,omitempty"`
+	Owner         string                       `json:"owner"`
+	State         string                       `json:"state"`
+	TaskID        string                       `json:"taskId,omitempty"`
+	Error         string                       `json:"error,omitempty"`
+	Spec          Environment                  `json:"spec"`
+	Members       []ClusterEnvironmentMember   `json:"members,omitempty"`
+	Networks      []EnvironmentNetwork         `json:"networks,omitempty"`
+	SharedNetwork string                       `json:"sharedNetwork,omitempty"`
+	CreatedAt     string                       `json:"createdAt,omitempty"`
+	UpdatedAt     string                       `json:"updatedAt,omitempty"`
 	// ExpiresAt is the manager-owned lifetime of the whole environment. The
 	// node's environment record does not carry it, so only one janitor
 	// reclaims a cluster environment.
