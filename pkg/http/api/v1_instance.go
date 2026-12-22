@@ -837,6 +837,14 @@ type instanceBootstrapView struct {
 	Bootstrap *schema.BootstrapStatus `json:"bootstrap,omitempty"`
 }
 
+type instanceAddressView struct {
+	UUID       string             `json:"uuid"`
+	Name       string             `json:"name"`
+	Labels     map[string]string  `json:"labels"`
+	IP         string             `json:"ip,omitempty"`
+	Interfaces []schema.Interface `json:"interfaces,omitempty"` // Older nodes return the full instance.
+}
+
 func guestBootstrapStatus(dom *compute.Domain) bootstrap.Status {
 	path, err := consoleLogFor(dom)
 	if err != nil {
@@ -872,7 +880,14 @@ func (InstanceV1) Get(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "access to instance denied")
 		return
 	}
-	if GetQueryOne(r, "view") == "bootstrap" {
+	switch GetQueryOne(r, "view") {
+	case "address":
+		inst := schema.Instance{UUID: dom.UUID, Name: dom.Name}
+		loadInstanceMeta(&inst)
+		ip, _, _ := guestAddress(dom)
+		ResponseJson(w, instanceAddressView{UUID: inst.UUID, Name: inst.Name, Labels: inst.Labels, IP: ip})
+		return
+	case "bootstrap":
 		// A status poll needs neither disk inspection nor DHCP lease discovery.
 		inst := schema.Instance{UUID: dom.UUID, Name: dom.Name}
 		loadInstanceMeta(&inst)

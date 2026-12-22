@@ -78,6 +78,9 @@ func main() {
 	if _, err := os.Stat(*crtDir); err == nil {
 		server.SetCert(*crtDir+"/key", *crtDir+"/crt")
 	}
+	if err := api.StartBootstrapSchedules(*conf); err != nil {
+		libstar.Warn("bootstrap schedules disabled: %v", err)
+	}
 	// Reclaim managed environments whose TTL passed; a zero interval keeps it
 	// off. The manager owns the environment lifetime, the node owns the guest.
 	api.StartClusterJanitor(*janitorInterval)

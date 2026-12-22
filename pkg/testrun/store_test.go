@@ -1,0 +1,148 @@
+package testrun
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCalendar(t *testing.T) {
+	for _, tc := range []struct{ p, after, want string }{
+		{"hourly", "2028-02-28T01:10:00+08:00", "2028-02-28T02:10:00+08:00"},
+		{"daily", "2028-02-28T03:00:00+08:00", "2028-02-29T02:10:00+08:00"},
+		{"weekly", "2028-02-28T03:00:00+08:00", "2028-03-06T02:10:00+08:00"},
+		{"monthly", "2028-02-01T00:00:00+08:00", "2028-02-29T02:10:00+08:00"},
+		{"monthly", "2028-02-29T02:10:00+08:00", "2028-03-31T02:10:00+08:00"},
+	} {
+		after, _ := time.Parse(time.RFC3339, tc.after)
+		want, _ := time.Parse(time.RFC3339, tc.want)
+		c := Calendar{Period: tc.p, Zone: "Asia/Shanghai", Minute: 10, Hour: 2, Weekday: 1, Day: 31}
+		got, err := c.Next(after)
+		if err != nil || !got.Equal(want) {
+			t.Fatalf("%s %v %v", tc.p, got, err)
+		}
+	}
+	for _, c := range []Calendar{{Period: "daily", Zone: "../bad"}, {Period: "monthly", Zone: "UTC", Day: 0}, {Period: "weekly", Zone: "UTC", Weekday: 7}, {Period: "hourly", Zone: "UTC", Minute: 60}} {
+		if _, err := c.Next(time.Now()); err == nil {
+			t.Errorf("accepted %+v", c)
+		}
+	}
+}
+
+func TestRestartOverlapArchive(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	target := Target{Node: "n", UUID: "u", Owner: "alice"}
+	p := Plan{Calendar: Calendar{Period: "hourly", Zone: "UTC"}, Enabled: true}
+	if err := s.Set(target, &p, now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	due, err := s.Due(now)
+	if err != nil || len(due) != 1 {
+		t.Fatal(due, err)
+	}
+	r := due[0]
+	if err := s.Append(r.ID, Bootstrap, []byte("one\nAuthorization: Bear")); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending := s.Pending(); len(pending) != 1 || pending[0].ID != r.ID {
+		t.Fatal(pending)
+	}
+	for _, when := range []time.Time{now, now.Add(time.Hour), now.Add(4 * time.Hour)} {
+		if d, err := s.Due(when); err != nil || len(d) != 0 {
+			t.Fatal(d, err)
+		}
+	}
+	if skip, err := s.Manual(target, Actor{}, now); err != nil || skip.State != "skipped" {
+		t.Fatal(skip, err)
+	}
+	if err := s.Append(r.ID, Bootstrap, []byte("er secret\ntwo\n-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(r.ID, Automation, []byte("case=1\n")); err != nil {
+		t.Fatal(err)
+	}
+	r.State, r.Ended = "failed", now
+	if err := s.Finish(r, false); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Get(r.ID)
+	if len(got.Files) != 2 || got.Archive != "complete" {
+		t.Fatal(got)
+	}
+	f, err := s.Log(got, Bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || !strings.Contains(string(data), "one\n[redacted]\ntwo") || strings.Contains(string(data), "secret") || strings.Contains(string(data), "key") || fmt.Sprintf("%x", sha256.Sum256(data)) != got.Files[0].SHA256 {
+		t.Fatalf("archive %s: %v", data, err)
+	}
+	if _, err := s.Log(got, "../index.json"); err == nil {
+		t.Fatal("traversal")
+	}
+	if err = s.Set(target, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if plan, items := s.View(target); plan != nil || len(items) != 4 {
+		t.Fatal(plan, len(items))
+	}
+	if err = s.Prune(now.Add(31 * 24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Get(r.ID)
+	if got.Archive != "expired" || len(got.Files) > 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestSchedulePauseAndDST(t *testing.T) {
+	c := Calendar{Period: "daily", Zone: "America/New_York", Hour: 2, Minute: 30}
+	after, _ := time.Parse(time.RFC3339, "2027-03-13T03:00:00-05:00")
+	want, _ := time.Parse(time.RFC3339, "2027-03-15T02:30:00-04:00")
+	if got, err := c.Next(after); err != nil || !got.Equal(want) {
+		t.Fatal(got, err)
+	}
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := Target{Node: "n", UUID: "u", Member: "test", Owner: "alice"}
+	p := Plan{Calendar: c, Enabled: true, Actor: Actor{Name: "alice"}}
+	if err = s.Set(target, &p, after); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Due(want)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	r := rows[0]
+	r.State, r.Reason, r.Ended = "error", "access_revoked", want
+	if err = s.Finish(r, true); err != nil {
+		t.Fatal(err)
+	}
+	plan, history := s.View(target)
+	if plan == nil || plan.Enabled || len(history) != 1 || len(history[0].Files) != 1 || history[0].Files[0].Name != Bootstrap {
+		t.Fatal(plan, history)
+	}
+	if more, err := s.Due(want.Add(24 * time.Hour)); err != nil || len(more) > 0 {
+		t.Fatal(more, err)
+	}
+	target.UUID = "replacement"
+	if plan, history = s.View(target); plan != nil || len(history) != 0 {
+		t.Fatal("replacement inherited schedule or logs")
+	}
+}

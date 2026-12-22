@@ -103,11 +103,10 @@ func localBindAddress(bind string) bool {
 // guestAddress resolves the guest IP, preferring qemu-guest-agent and falling
 // back to the NAT DHCP lease.
 var guestAddress = func(dom *compute.Domain) (ip string, viaAgent bool, err error) {
-	inst := compute.NewInstance(*dom)
 	if addr, err := dom.GetAgentIP(); err == nil && addr != "" {
 		return addr, true, nil
 	}
-	if addr := dhcpIP(inst); addr != "" {
+	if addr := dhcpIP(compute.NewInstance(*dom)); addr != "" {
 		return addr, false, nil
 	}
 	return "", false, fmt.Errorf("guest has no IP address yet")

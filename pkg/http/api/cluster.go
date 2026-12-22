@@ -339,6 +339,9 @@ func (Cluster) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/cluster/environments", Cluster{}.Environments).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/environments", Cluster{}.CreateClusterEnvironment).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/environments/{name}", Cluster{}.ClusterEnvironment).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/environments/{name}/bootstrap/schedule", Cluster{}.BootstrapSchedule).Methods("GET", "PUT", "DELETE")
+	router.HandleFunc("/api/v1/cluster/environments/{name}/bootstrap/runs", Cluster{}.BootstrapSchedule).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/bootstrap/runs/{run}/logs/{file}", Cluster{}.BootstrapLog).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/environments/{name}/log", Cluster{}.ClusterEnvironmentLog).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/environments/{name}", Cluster{}.DeleteClusterEnvironment).Methods("DELETE")
 	router.HandleFunc("/api/v1/cluster/environments/{name}/clone", Cluster{}.CloneClusterEnvironment).Methods("POST")
@@ -481,7 +484,7 @@ const (
 	clusterResourceSecret    = "secret"
 )
 
-// A share is a single, manager-local read grant. Never treat an empty
+// A share names a single manager-local account. Never treat an empty
 // recipient as a match, or use a share in place of an ownership check.
 func sharedWith(user schema.User, sharedTo string) bool {
 	return sharedTo != "" && sharedTo == user.Name
@@ -2957,7 +2960,7 @@ func writeClusterEnvironments(w http.ResponseWriter, r *http.Request, q clusterQ
 		func(item schema.ClusterEnvironment) string { return item.CreatedAt })
 	total := len(items)
 	page := pageSlice(items, q.offset, q.limit)
-	enrichEnvironmentBootstrap(r.Context(), page, q.timeout)
+	enrichEnvironmentBootstrap(r.Context(), page, q.timeout, false)
 	ResponseJson(w, schema.ListClusterEnvironment{
 		SuggestedSubnets: suggestedVXLANSubnets(nil),
 		Items:            page,

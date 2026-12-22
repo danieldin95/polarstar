@@ -20,7 +20,6 @@ export class LoginWid extends Widget {
             this._alias = props.alias;
         }
         this.brand = props.brand || "LightStar";
-        this.brandLogo = props.brandLogo || "/static/images/lightstar.svg";
         this.brandURL = props.brandURL || "https://github.com/danieldin95/lightstars";
         this.brandDesc = props.brandDesc || "";
         this.user = $.cookie(props.userCookie || 'user');
@@ -33,7 +32,7 @@ export class LoginWid extends Widget {
 
     refresh() {
         this.title(I18N.i('login'));
-        $(this.parent).html(this.render({}));
+        $(this.parent).html(this.render());
     }
 
     loading() {
@@ -41,24 +40,27 @@ export class LoginWid extends Widget {
         parent.find('[data-login-mode]').off('click.login').on('click.login', (e) => {
             this.setMode($(e.currentTarget).attr('data-login-mode'));
         });
-        parent.find('#password-app').off('click.login').on('click.login', function (e) {
-            let current = parent.find('#password').attr('type');
-            if ( current === 'password') {
-                parent.find('#password-app i').addClass('bi-eye-slash');
-                parent.find('#password-app i').removeClass('bi-eye');
-                parent.find('#password').attr('type', 'text');
-            } else {
-                parent.find('#password-app i').addClass('bi-eye');
-                parent.find('#password-app i').removeClass('bi-eye-slash');
-                parent.find('#password').attr('type', 'password');
-            }
-            parent.find('#password').focus();
-        });
-        parent.find('#name-app').off('click.login').on('click.login', function (e) {
-            parent.find('#name').focus();
+        parent.find('#password-app').on('click', function () {
+            const password = parent.find('#password');
+            const show = password.attr('type') === 'password';
+            password.attr('type', show ? 'text' : 'password').focus();
+            $(this).attr('aria-pressed', String(show));
+            $(this).find('i').toggleClass('bi-eye', !show).toggleClass('bi-eye-slash', show);
         });
         parent.find('#token').off('input.login').on('input.login', () => this.clearError());
         parent.find('form').off('submit.login').on('submit.login', (e) => this.submit(e));
+        // The decorative SVG ignores pointer events, so background clicks land on the body.
+        $(document.body).off('click.loginScene').on('click.loginScene', (event) => {
+            if (event.target !== document.body || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                return;
+            }
+            const svg = document.querySelector('.login-scene')?.contentDocument?.documentElement;
+            if (!svg) return;
+            // Apply the reset before restoring every animation, including finished flashes.
+            svg.classList.add('restart');
+            svg.getBoundingClientRect();
+            svg.classList.remove('restart');
+        });
         this.setMode(this.mode);
     }
 
@@ -117,72 +119,55 @@ export class LoginWid extends Widget {
         return page + "?" + query;
     }
 
-    render(v) {
-        const brand = this.brand;
-        const brandLogo = this.brandLogo;
-        const brandURL = this.brandURL;
-        const brandDesc = this.brandDesc;
+    render() {
         return this.compile(`
-        <form action="" method="post">
-        <input type="text" class="d-none" name="next" value="${this.next()}"/>
-        <div class="card login">
-            <div class="card-header d-flex align-items-center px-3">
-                <img class="mr-2" src="${brandLogo}" alt="${brand}">
-                <span>
-                    <strong><a href="${brandURL}">${brand}</a></strong>
-                    <small class="ml-1">${brandDesc}</small>
-                    <span class="d-block mt-1" style="color: #ced4da">{{'brand tagline' | i}}</span>
-                </span>
-            </div>
-            <div class="card-body">
-                <div class="btn-group btn-group-toggle d-flex mb-3" role="group" aria-label="{{'login' | i}}">
-                    <button type="button" class="btn btn-outline-info btn-sm active"
-                            data-login-mode="password" aria-pressed="true">
-                        <i class="bi bi-shield-lock" aria-hidden="true"></i>{{'login with password' | i}}
-                    </button>
-                    <button type="button" class="btn btn-outline-info btn-sm"
-                            data-login-mode="token" aria-pressed="false">
-                        <i class="bi bi-key" aria-hidden="true"></i>{{'login with token' | i}}
-                    </button>
-                </div>
-                <div id="login-error" class="alert alert-danger d-none py-2" role="alert"></div>
-                <div data-login-pane="password">
-                    <div class="form-group row">
-                        <label for="name" class="col-12 col-form-label-sm">{{'username' | i}}</label>
-                        <div class="col-12">
-                            <div class="input-group">
-                                <input type="text" class="form-control form-control-sm" id="name" name="name" value="${this.user}"/>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="form-group row">
-                        <label for="password" class="col-12 col-form-label-sm">{{'password' | i}}</label>
-                        <div class="col-12">
-                            <div class="input-group">
-                                <input type="password" class="form-control form-control-sm" id="password" name="password" value=""/>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div data-login-pane="token" class="d-none">
-                    <div class="form-group row">
-                        <label for="token" class="col-12 col-form-label-sm">{{'access token' | i}}</label>
-                        <div class="col-12">
-                            <div class="input-group">
-                                <input type="password" class="form-control form-control-sm" id="token" name="token"
-                                       value="" autocomplete="off" placeholder="lst_..."/>
-                            </div>
-                            <small class="form-text text-muted">{{'token login hint' | i}}</small>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div class="card-footer d-flex justify-content-end">
-                <button id="submit" class="btn btn-outline-success btn-sm mr-0">
-                    <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i>{{ 'login' | i}}
+        <form action="" method="post" class="login">
+            <input type="hidden" name="next" value="{{next}}"/>
+            <header>
+                <h1><a href="{{brandURL}}">{{brand}}</a></h1>
+                <button type="button" id="polarstar-theme" aria-label="{{'toggle theme' | i}}">
+                    <i class="bi bi-sun" aria-hidden="true"></i>
+                    <i class="bi bi-moon" aria-hidden="true"></i>
+                </button>
+                <p>{{description}}</p>
+            </header>
+            <div class="login-modes" role="group" aria-label="{{'login' | i}}">
+                <button type="button" data-login-mode="password" aria-label="{{'login with password' | i}}">
+                    {{'password' | i}}
+                </button>
+                <button type="button" data-login-mode="token" aria-label="{{'login with token' | i}}">
+                    {{'access token' | i}}
                 </button>
             </div>
-        </div>
-        </form>`, v)
+            <div id="login-error" class="alert alert-danger d-none py-2" role="alert"></div>
+            <div data-login-pane="password">
+                <label for="name">{{'username' | i}}</label>
+                <div class="login-field">
+                    <i class="bi bi-person" aria-hidden="true"></i>
+                    <input type="text" id="name" name="name" value="{{user}}" autocomplete="username"/>
+                </div>
+                <label for="password">{{'password' | i}}</label>
+                <div class="login-field">
+                    <i class="bi bi-lock" aria-hidden="true"></i>
+                    <input type="password" id="password" name="password" autocomplete="current-password"/>
+                    <button type="button" id="password-app" aria-pressed="false" aria-label="{{'show password' | i}}">
+                        <i class="bi bi-eye" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </div>
+            <div data-login-pane="token" class="d-none">
+                <label for="token">{{'access token' | i}}</label>
+                <div class="login-field">
+                    <i class="bi bi-key" aria-hidden="true"></i>
+                    <input type="password" id="token" name="token" autocomplete="off" placeholder="lst_..."
+                           aria-describedby="token-hint"/>
+                </div>
+                <p id="token-hint">{{'token login hint' | i}}</p>
+            </div>
+            <button id="submit" type="submit">{{'login' | i}}</button>
+        </form>`, {
+            next: this.next(), user: this.user, brand: this.brand,
+            brandURL: this.brandURL, description: this.brandDesc || I18N.i('brand tagline'),
+        });
     }
 }

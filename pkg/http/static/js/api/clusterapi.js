@@ -293,7 +293,7 @@ export class ClusterApi extends V1Api {
     }
 
     // One volume of one datastore, routed to the node that owns the pool.
-    deleteVolume(name, volume, node, directory, done, fail) {
+    deleteVolume(name, volume, node, directory, done, fail, force = false) {
         if (typeof directory === "function") {
             fail = done;
             done = directory;
@@ -304,9 +304,40 @@ export class ClusterApi extends V1Api {
         if (directory) {
             params.set("directory", String(directory));
         }
+        if (force) params.set("force", "true");
         this.deleteJSON(
             `/cluster/datastores/${segment(name)}/volumes/${segment(volume)}?${params.toString()}`,
             done, fail);
+    }
+
+    // Catalog search and resource availability both need every page.
+    // Aggregated endpoints return at most 1,000 items per request.
+    catalogRows(resource, done, fail, options = {}, active = () => true) {
+        const items = [];
+        const errors = new Map();
+        let total;
+        let partial = false;
+        let stale = false;
+        const next = () => this[resource]({...options, limit: 1000, offset: items.length}, resp => {
+            if (!active()) return;
+            const page = Array.isArray(resp?.items) ? resp.items : [];
+            const meta = resp?.metadata || {};
+            total ??= Number(meta.total) || page.length;
+            partial ||= !!meta.partial || !!resp?.errors?.length;
+            stale ||= !!meta.stale;
+            for (const err of resp?.errors || []) errors.set(JSON.stringify(err), err);
+            items.push(...page);
+            if (page.length && items.length < total) {
+                next();
+                return;
+            }
+            done({items, errors: [...errors.values()], metadata: {...meta, stale, partial: partial || items.length < total}});
+        }, err => {
+            if (!items.length) return fail(err);
+            const message = ClusterApi.reason(err || {});
+            done({items, errors: [...errors.values(), {node: "", message}], metadata: {partial: true}});
+        });
+        next();
     }
 
     // Template catalog aggregated across nodes.
@@ -505,7 +536,7 @@ export class ClusterApi extends V1Api {
     }
 
     // Creates a guest on the selected node. The body follows schema.Instance:
-    // maxMem is KiB (the dialog collects MiB) and start is the string
+    // maxMem is KiB (the dialog collects GiB) and start is the string
     // "true"/"false", the same wire format as /api/v1/instance. The template is
     // applied by the node, so omitted maxCpu/maxMem fall back to its defaults.
     createInstance(body, done, fail) {

@@ -487,14 +487,20 @@ can inspect existing bundles without starting a capture.
 
 The **Deploy Keys** tab distinguishes generated repository credentials from
 imported login public keys. Click anywhere in a key row or choose
-**Actions → View details** to copy or download `<name>.pub`; generated private
-keys stay on the server. Importing a login public key saves it and confirms with
+**Actions → View details** to copy or download `<name>.pub`. Importing a login public key saves it and confirms with
 a toast without reopening the key; a newly generated deploy key opens once so its
 public half can be copied.
 Saved login keys can be added to the SSH public-key field in template
 instantiation and project-environment dialogs. The project credential
 selector lists generated deploy keys; imported login public keys are selected
-separately for guest access. Public keys must be single OpenSSH keys (up to 16 KiB)
+separately for guest access. Select **View source nodes** in the PolarStar
+environment wizard to see where a login key is stored. A deploy key shared with a specific account
+can be used for project and automation repositories on each node granting
+access. Sharing does not allow private key downloads through the manager.
+Bootstrap installs the private key in the VM, where the login user can read
+and copy it. Revoking access cannot recall existing copies.
+
+Public keys must be single OpenSSH keys (up to 16 KiB)
 and are validated using `ssh-keygen`. Public-key downloads use
 `GET /api/v1/secret/{name}/public-key` and require administrator access.
 
@@ -947,7 +953,12 @@ If the test confirms that `polar` is missing, create it there and then select
 The TCP listener accepts `IPv4:port` or `:1194` for all
 IPv4 interfaces. Ports range from 1024 to 65535.
 
-When OpenVPN is running, select **Download profile → Sync and download**.
+When OpenVPN is running, select **Download profile**. Keep **Inline** selected
+and click **Sync and download** to get a single `polar.ovpn` with credentials.
+For clients without inline authentication, select **Compatible** and extract
+`polar.zip`. Import `polar.ovpn` and enter the username and password from
+`auth.txt` when prompted. To sign in automatically, run
+`openvpn --config polar-auto.ovpn` from the extracted folder containing `auth.txt`.
 For your first download, you can also use **Download profile** in **Access Network**.
 The account uses your sign-in name, for example `daniel@polar`. The initial
 lease lasts about 24 hours. The page shows the expiration in your local time.
@@ -955,7 +966,7 @@ Select **Renew** next to **OpenLAN account** in **Access Network** or on the
 **OpenLAN** page. Enter the number of days or choose
 a date and select **Confirm renewal**. The default is seven more days, capped
 at 365 days from today. The existing VPN profile stays valid. Downloading again
-rotates the password and preserves any longer lease. Keep `polar.ovpn` private.
+rotates the password and preserves any longer lease. Keep all downloaded and extracted files private.
 
 ### Networks page
 
@@ -1069,6 +1080,12 @@ Use **Next** and **Previous** or select a step. An orange asterisk marks a
 required field or step, and a circle marks an optional one. **Deploy** appears
 on the last step. Choose **Reset** to restore the opening values. Submitting uses this copy
 without fetching the manifest again. Changes apply only to this deployment.
+
+Template, image and key selectors list up to two node names. For larger sets they
+show a count or **All nodes**. Select **View nodes** for the full list. When you
+choose a deployment node, the wizard checks its catalog for the selected template,
+image and deploy keys. Login public keys are copied into the VM, so their source
+nodes do not restrict placement.
 
 In **Environment Parameters**, choose **Import from Git**. Enter an HTTPS
 repository URL and an optional branch or tag, then select **Scan Repository**.
@@ -1285,9 +1302,14 @@ list and capture bundles for your guests. File access is checked separately.
 The Catalog page is the manager-wide view of each node's automation catalog,
 with five tabs: **Guest Templates**, **Image Library**, **Deploy Keys**,
 **Codex Auth** and **Task Center**
-(`#/catalog?tab=templates|images|secrets|auth|tasks`). Every aggregated row
-starts with the **Node** that owns it, so the tables need no node filter; a
-search box filters the current resource tab and a refresh button reloads it.
+(`#/catalog?tab=templates|images|secrets|auth|tasks`).
+
+The same template, image or key on every node appears in one row. Expand
+**All nodes** to inspect or manage individual copies. Fields such as storage
+locations may show **Varies by node**. Partial coverage, differing specifications
+or permissions, and incomplete or stale catalogs keep separate rows.
+Select all applies to eligible rows visible on the current page. Collapsing a
+group clears selections within it.
 
 Templates, images, deploy keys and tasks show 10 rows per page by default.
 Choose 5, 10, 20 or 50 rows. Search covers all pages of the active tab.
@@ -1366,6 +1388,53 @@ equivalent CLI is `starctl catalog auth
 show|set-codex|set-deepseek|use|clear` (see [CLI](cli.md)); it
 operates on the caller's own record, so an administrator uses the Dashboard
 account selector or `?user=<account>` to manage a guest's auth.
+
+**Avoiding auth.json refresh conflicts**
+
+Uploading the complete `auth.json` from a ChatGPT sign-in copies its session.
+When the access token expires, one machine may have already used the refresh
+token. Other copies can then fail with HTTP 401 and `refresh token was already used`.
+Refreshing credentials on a VM does not update the platform's saved copy.
+
+- **Separate local and platform sessions.** Sign in separately for the platform
+  and upload the complete file from that login. Use another sign-in for local
+  work. Copying or renaming a file keeps the same session.
+- **Multiple VMs or scheduled runs.** The platform still distributes the same
+  credentials for one owner. Select a dedicated **API Key** in **Codex Auth**
+  for that owner. API usage is billed separately.
+- **Recover from a 401.** Check `~/star-ai.log` on the VM. If the refresh token
+  was already used, upload and save a fresh sign-in for the environment owner.
+  **Test Access** only checks the current request. Update running VMs separately
+  or let the next bootstrap apply the new credentials. Rerunning bootstrap also
+  runs the project scripts again.
+
+**Delete the local auth.json after uploading**
+
+Once you save the upload, PolarStar keeps its own copy. Deleting the local
+`~/.codex/auth.json` leaves that copy unchanged and cannot restore an expired
+token. If you use a system keyring, you may still be signed in locally.
+Protect the file like a password. See [Codex authentication](https://developers.openai.com/codex/auth/).
+
+**Sign in locally and keep the original auth.json**
+
+If the platform uses the old session, stop using that session locally.
+Leave the original file in place and avoid `codex logout`. Run these commands
+in a fresh macOS or Linux terminal and complete sign-in in the browser.
+If `~/.codex-local` already exists, the first command stops the sequence.
+Choose a fresh directory name in that case.
+
+```bash
+mkdir -m 700 "$HOME/.codex-local" &&
+export CODEX_HOME="$HOME/.codex-local" &&
+printf '%s\n' 'cli_auth_credentials_store = "file"' > "$CODEX_HOME/config.toml" &&
+codex login && codex login status
+```
+
+The new credentials are in `~/.codex-local/auth.json`. Start future CLI sessions
+with `CODEX_HOME="$HOME/.codex-local" codex`. This directory has its own settings,
+history and cache. Other terminals, IDEs and desktop apps do not switch automatically.
+These steps leave the old session and platform settings alone. Old tokens can
+still expire or be revoked by the service.
 
 A cluster writer (`cluster:rw` or an administrator) also gets a selection
 column, a per-page select-all and a batch bar:

@@ -723,3 +723,124 @@
     max-height: none;
     min-height: 0;
 }
+
+#envLogModal .modal-footer { position: relative; }
+#envLogModal [aria-describedby="envReportError"] {
+    cursor: help;
+    text-decoration: underline dotted;
+    text-underline-offset: .2em;
+}
+
+#envReportError {
+    display: none;
+    position: absolute;
+    z-index: 1;
+    left: 1rem;
+    bottom: calc(50% + .375rem);
+    max-width: min(42rem, 100% - 2rem);
+    max-height: 40vh;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--ps-text);
+    background: var(--ps-panel);
+    border: 1px solid var(--ps-panel-border);
+}
+
+#envLogModal [data-diag-status]:is(:hover, :focus) + #envReportError:not(:empty),
+#envReportError:not(:empty):hover {
+    display: block;
+}
+
+#bootstrapSchedule .modal-dialog {
+    /* The row menu is positioned relative to the viewport. */
+    transform: none;
+    width: min(94vw, 980px);
+    max-width: 94vw;
+    margin: 5vh auto;
+}
+#bootstrapSchedule .modal-body {
+    max-height: 78vh;
+    overflow-y: auto;
+}
+#bootstrapSchedule .modal-body > .card {
+    margin: 0;
+    border: 1px solid var(--card-border) !important;
+    border-radius: var(--card-radius) !important;
+    background: var(--card-bg-top);
+}
+#bootstrapSchedule [data-error]:not(:empty),
+#bootstrapSchedule .card:last-child {
+    margin-top: .75rem;
+}
+#bootstrapSchedule .card-header,
+#bootstrapSchedule .schedule-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+#bootstrapSchedule .card-header {
+    border-radius: var(--card-radius) var(--card-radius) 0 0 !important;
+    justify-content: space-between;
+    background: var(--card-head-bg);
+}
+#bootstrapSchedule .card-header .bi {
+    color: var(--ps-link);
+}
+#bootstrapSchedule .card-header h6 {
+    font-size: inherit;
+    font-weight: 600;
+}
+#bootstrapSchedule .card-body-hdl {
+    row-gap: .5rem;
+}
+#bootstrapSchedule .list-filter {
+    width: 16rem;
+}
+#bootstrapSchedule .card-body-tbl {
+    min-height: 0;
+}
+#bootstrapSchedule .table code {
+    color: inherit;
+}
+#bootstrapSchedule .table td:nth-child(4) {
+    min-width: 8rem;
+    max-width: 16rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+#bootstrapSchedule .table :is(td, th):last-child {
+    width: 1%;
+}
+#bootstrapSchedule .table-row-menu .dropdown-item {
+    color: inherit;
+    flex: 1;
+}
+#bootstrapSchedule .table-row-menu [data-action="download"] {
+    width: auto;
+    flex: none;
+    color: var(--ps-link);
+}
+#bootstrapSchedule .modal-title,
+#bootstrapSchedule [data-next] {
+    overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+    #bootstrapSchedule .list-toolbar-right {
+        flex: 1 1 100%;
+        flex-wrap: nowrap;
+        min-width: 0;
+    }
+    #bootstrapSchedule .list-filter {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    #bootstrapSchedule [data-next] {
+        width: 100%;
+    }
+    #bootstrapSchedule .polarstar-pager > div {
+        flex-wrap: wrap;
+        row-gap: .5rem;
+    }
+}

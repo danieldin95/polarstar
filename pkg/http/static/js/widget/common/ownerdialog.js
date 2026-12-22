@@ -155,15 +155,16 @@ export class OwnerDialog {
             .toggleClass("text-muted", !canAssign)
             .attr("aria-readonly", String(!canAssign));
         modal.find("[data-owner-hint]").text(options.visibilityOnly ? "" : I18N.i(canAssign ? "owner hint" : "owner locked hint"));
-        modal.find("[data-private-hint]").text(I18N.i(options.privateHint || "visibility private hint"));
+        modal.find("[data-private-hint]").text(I18N.i(options.privateHint || (target.deployKey ? "private deploy key hint" : "visibility private hint")));
         modal.find("[data-public-hint]").text(I18N.i(options.publicHint || "visibility public hint"));
         const isPublic = target.public === true;
         modal.find(`[name=owner-visibility][value="${isPublic ? "public" : "private"}"]`)
             .prop("checked", true);
         const field = modal.find("#owner-share");
-        mountShareField(field, "owner-shared-to", input.val(), target.sharedTo || "");
+        const hint = target.deployKey ? "share deploy key hint" : "share read only hint";
+        mountShareField(field, "owner-shared-to", input.val(), target.sharedTo || "", hint);
         input.off("change.share").on("change.share", () => {
-            mountShareField(field, "owner-shared-to", input.val());
+            mountShareField(field, "owner-shared-to", input.val(), "", hint);
         });
         syncVisibility();
         const list = modal.find("#owner-users").empty();

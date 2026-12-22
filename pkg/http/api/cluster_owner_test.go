@@ -342,8 +342,11 @@ func TestSharedToReadOnly(t *testing.T) {
 		}
 		if kind == "template" || kind == "image" || kind == "secret" {
 			call("bob", "PUT", "/"+kind+"/demo/owner", `{"owner":"bob","public":true}`, 404)
-			if clusterCatalogAllowed(schema.User{Name: "bob", Type: "guest"}, kind, "node-a", "demo") {
-				t.Fatal("read-only share allowed deployment")
+			for _, user := range []string{"bob", "alice"} {
+				allowed := clusterCatalogAllowed(schema.User{Name: user, Type: "guest"}, kind, "node-a", "demo")
+				if allowed != (kind == "secret" && user == "bob") {
+					t.Fatalf("shared %s for %s: deployment allowed = %t", kind, user, allowed)
+				}
 			}
 		}
 		call("admin", "PUT", "/"+kind+"/demo/owner", `{"owner":"admin","public":true}`, 200)

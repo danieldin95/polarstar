@@ -1,10 +1,10 @@
+import {openBootstrapSchedule} from "../widget/automation/bootstrapschedule.js";
 import {visibilityText as formatVisibility, bindVisibility, readVisibility} from "../widget/common/visibility.js";
 import {openSSH} from "../widget/instance/polarstarssh.js";
-import {EnvironmentDeployWid} from "../widget/automation/environmentdeploy.js";
-import {isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
+import {DEFAULT_DEPLOYMENT_DAYS, DEFAULT_DEPLOYMENT_TTL, EnvironmentDeployWid} from "../widget/automation/environmentdeploy.js";
+import {bindResourceNodes, environmentSources, isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
     readInstanceLabels, sourceLabel, visibilitySelect} from "../widget/automation/environmentfields.js";
 import {readDataDisks, renderDataDisks} from "../widget/automation/environmentdisks.js";
-import {architectureLabel} from "../lib/architecture.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {ClusterApi, ClusterGuestFactsApi} from "../api/clusterapi.js";
 import {Alert} from "../lib/alert.js";
@@ -189,9 +189,17 @@ function parameterDetails(item) {
         rows, networks,
         names: entries.map(member => member.name).filter(Boolean).join(", "),
         sources: uniqueValues(rows.map(row => row.source)).join(", ") || fromGit,
-        lifetime: item.ttl || item.expiresAt || (item.source ? fromGit : "365d"),
+        lifetime: item.ttl || item.expiresAt || (item.source ? fromGit : DEFAULT_DEPLOYMENT_TTL),
         sshCount: item.sshKeys?.length || 0,
     };
+}
+
+function deploymentExpiry(remaining) {
+    const day = 86400000;
+    if (remaining <= 0) return {expiryState: "expired", expiryLabel: I18N.i("environment expired")};
+    if (remaining <= 2 * day) return {expiryState: "critical", expiryLabel: I18N.i("environment expiry critical")};
+    if (remaining <= 7 * day) return {expiryState: "soon", expiryLabel: I18N.i("environment expires soon")};
+    return {expiryState: "", expiryLabel: I18N.i("expires")};
 }
 
 // normalizeEnvironment folds the manager's managed record (with its members)
@@ -279,7 +287,6 @@ function normalizeEnvironment(item) {
         });
     }
     const expiry = Date.parse(item.expiresAt);
-    const remaining = expiry - Date.now();
     const createdAt = item.createdAt ? String(item.createdAt) : "";
     const state = (item.state ? String(item.state) : (first.state || "")).toLowerCase();
     // Aggregated node environments have a single guest on the record.
@@ -293,6 +300,7 @@ function normalizeEnvironment(item) {
     const error = item.error ? String(item.error) : (first.error || "");
     return {
         members, bundleMembers, canCapture, canReadBundles,
+        canSchedule: managed && writable && (Permission.has("admin") || owner === $("hyper").attr("user")),
         nodeCount: nodes.length,
         allocatedCount: members.filter(member => member.instance && member.state !== "deleted").length,
         labels: item.labels || {},
@@ -348,7 +356,7 @@ function normalizeEnvironment(item) {
         taskID,
         error,
         expiresAt: Number.isFinite(expiry) ? formatTime(expiry) : "",
-        expiryState: managed && remaining <= 7 * 86400000 ? (remaining <= 0 ? "expired" : "soon") : "",
+        ...deploymentExpiry(managed ? expiry - Date.now() : NaN),
         createdAt,
         createdText: createdAt ? (item.deployment ? formatTime(createdAt) : formatShortTime(createdAt)) : "—",
         updatedAt: item.updatedAt ? String(item.updatedAt) : createdAt,
@@ -382,14 +390,15 @@ const BUNDLES_LABEL = `{{if canCapture}}
     <i class="bi bi-camera" aria-hidden="true"></i>{{'capture evidence' | i}}
     {{else}}<i class="bi bi-archive" aria-hidden="true"></i>{{'evidence bundles' | i}}{{/if}}`;
 
+function expiryNotice(row) {
+    return `{{if ${row}.expiryState}}<div class="small deployment-expiry" data-expiry="{{${row}.expiryState}}"
+        title="{{${row}.expiresAt}}">{{${row}.expiryLabel}}</div>{{/if}}`;
+}
+
 const EXPIRY_METRIC_TEMPLATE = `
     <div class="res-metric" data-expiry="{{expiryState}}"
-         {{if expiryState === 'soon'}}title="{{'environment ttl hint' | i}}"{{/if}}>
-        <span class="res-metric-label">
-            {{if expiryState === 'expired'}}{{'environment expired' | i}}
-            {{else if expiryState === 'soon'}}{{'environment expires soon' | i}}
-            {{else}}{{'expires' | i}}{{/if}}
-        </span>
+         {{if expiryState === 'soon' || expiryState === 'critical'}}title="{{'environment ttl hint' | i}}"{{/if}}>
+        <span class="res-metric-label">{{expiryLabel}}</span>
         <span class="res-metric-value">{{expiresAt}}</span>
     </div>`;
 
@@ -552,6 +561,11 @@ const DEPLOYMENT_MEMBERS_TEMPLATE = `
                                 data-member-log="{{member.name}}" data-member-index="{{index}}" aria-haspopup="dialog">
                             <i class="bi bi-file-text" aria-hidden="true"></i>{{'bootstrap logs' | i}}
                         </button>
+                        {{if canSchedule}}
+                        <button type="button" class="btn btn-outline-dark btn-sm" data-schedule-member="{{member.name}}" aria-haspopup="dialog">
+                            <i class="bi bi-clock" aria-hidden="true"></i>{{'schedule title' | i}}
+                        </button>
+                        {{/if}}
                         {{if deployment && member.canSSH}}
                         <button type="button" class="btn btn-outline-dark btn-sm"
                                 data-member-ssh="{{index}}" aria-haspopup="dialog">
@@ -608,6 +622,7 @@ class EnvironmentPage extends PolarStarPage {
         hideModal(this.formModal("#select-parameters-modal"));
         hideModal(this.formModal("#environment-deploy-modal"));
         hideModal(this.formModal("#envLogModal"));
+        hideModal(this.formModal("#bootstrapSchedule"));
         hideModal(this.formModal("#env-bundles-modal"));
     }
 
@@ -646,6 +661,9 @@ class EnvironmentPage extends PolarStarPage {
     }
 
     bindMemberLogs(root, name) {
+        root.find("[data-schedule-member]").on("click", e => {
+            openBootstrapSchedule(this, name, e.currentTarget.dataset.scheduleMember, e.currentTarget);
+        });
         root.find("[data-member-log]").on("click", (e) => {
             this.openMemberLog(name, e.currentTarget);
         });
@@ -677,6 +695,17 @@ class EnvironmentPage extends PolarStarPage {
         modal.find("[data-diag-title]").attr("id", "envLogTitle")
             .text(`${I18N.i(this.environment ? "bootstrap logs" : "bootstrap log")} · ${member || name}`);
         const status = modal.find("[data-diag-status]").text(I18N.i("loading"));
+        const reportError = $('<div id="envReportError" role="tooltip" class="small rounded shadow p-2"></div>')
+            .insertAfter(status);
+        const setStatus = (message, detail = "") => {
+            // Polling can repeat the same error while the user is reading it.
+            if (status.text() === message && reportError.text() === detail) return;
+            status.text(message).attr({
+                tabindex: detail ? "0" : null,
+                "aria-describedby": detail ? "envReportError" : null,
+            });
+            reportError.text(detail);
+        };
         const output = modal.find("[data-log-output]");
         const raw = modal.find("[data-report-text]");
         const sourceToggle = modal.find("[data-report-source]");
@@ -703,7 +732,7 @@ class EnvironmentPage extends PolarStarPage {
             const show = (text, progress, truncated) => {
                 if (!current()) return;
                 refresh.prop("disabled", false);
-                status.text([progress, truncated && I18N.i(source + " log truncated")].filter(Boolean).join(" · "));
+                setStatus([progress, truncated && I18N.i(source + " log truncated")].filter(Boolean).join(" · "));
                 if (text === previous) return;
                 previous = text;
                 if (report) {
@@ -739,7 +768,15 @@ class EnvironmentPage extends PolarStarPage {
                     return;
                 }
                 refresh.prop("disabled", false);
-                status.text(`${I18N.i(source + " log unavailable")}: ${error?.message || this.reason(err)}`);
+                const summary = I18N.i(source + " log unavailable");
+                const reason = error?.message || this.reason(err);
+                const full = reason ? `${summary}: ${reason}` : summary;
+                if (report && reason) {
+                    const disconnected = /QEMU guest agent is not connected/i.test(reason);
+                    setStatus(disconnected ? I18N.i("qemu guest agent disconnected") : summary, full);
+                } else {
+                    setStatus(full);
+                }
             };
             if (source !== "bootstrap") {
                 guestApi.log(guest.instance, source, 0, (text, _, xhr) =>
@@ -762,7 +799,7 @@ class EnvironmentPage extends PolarStarPage {
             showSource(false);
             raw.val("");
             output.empty().toggleClass("diag-markdown", source === "ai-report").scrollTop(0);
-            status.text(I18N.i("loading"));
+            setStatus(I18N.i("loading"));
             refresh.prop("disabled", false);
             poll();
         });
@@ -1089,7 +1126,6 @@ export class Environments extends EnvironmentPage {
             count: "cluster environments count",
         }, props || {}));
         this.secretSeq = 0;
-        this.createSecrets = [];
         this.sshKeyPicker = null;
         this.createStep = 0;
         this.createTemplates = [];
@@ -1640,7 +1676,7 @@ export class Environments extends EnvironmentPage {
                                         </div>
                                         <div class="form-group col-md-4">
                                             <label for="create-env-ttl" class="col-form-label-sm">{{'environment ttl days' | i}}</label>
-                                            <input type="number" min="1" max="365" required value="365" id="create-env-ttl"
+                                            <input type="number" min="1" max="365" required value="${DEFAULT_DEPLOYMENT_DAYS}" id="create-env-ttl"
                                                    class="form-control form-control-sm" aria-describedby="env-ttl-hint">
                                         </div>
                                     </div>
@@ -1962,15 +1998,15 @@ export class Environments extends EnvironmentPage {
     }
 
     fillMemberTemplates() {
-        const names = uniqueValues(this.createTemplates.map((item) => item.name));
+        const names = this.createTemplates.map(item => item.name);
         const modal = this.formModal("#create-modal");
         modal.find("[data-env-member-row]").each((i, el) => {
             const row = $(el);
             const select = row.find("[name=memberTemplate]");
             const current = select.val();
             select.empty();
-            for (const name of names) {
-                select.append(new Option(sourceLabel(name), name));
+            for (const {name, label} of this.createTemplates) {
+                select.append(new Option(label, name));
             }
             if (names.includes(current)) {
                 select.val(current);
@@ -1978,6 +2014,7 @@ export class Environments extends EnvironmentPage {
                 select.append(new Option(I18N.i("no available templates"), ""));
             }
             select.prop("disabled", !names.length);
+            bindResourceNodes(select, this.createTemplates, null, row.find(".env-member-row"));
         });
     }
 
@@ -1991,7 +2028,7 @@ export class Environments extends EnvironmentPage {
         if (!present) {
             select.append(new Option(String(value), String(value)));
         }
-        select.val(String(value));
+        select.val(String(value)).trigger("change.resourceNodes");
     }
 
     // Reuse the first free default after a row is removed. Clones always
@@ -2276,6 +2313,8 @@ export class Environments extends EnvironmentPage {
         modal.find("#create-env-shared-to").val("");
         modal.find("#create-env-visibility").val("private").trigger("change");
         modal.find("[data-environment-error]").addClass("d-none").text("");
+        this.createTemplates = [];
+        modal.find(".env-resource-nodes").remove();
         modal.find("#create-env-members").empty();
         modal.find("#create-env-networks").empty();
         this.updateCreateNetworkActions();
@@ -2296,7 +2335,6 @@ export class Environments extends EnvironmentPage {
             .append(new Option(I18N.i("inherit project deploy key"), ""));
         this.clearRepositoryTest("project", "");
         this.clearRepositoryTest("auto", "");
-        this.createSecrets = [];
         if (this.sshKeyPicker) {
             this.sshKeyPicker.setItems([]);
         }
@@ -2398,25 +2436,23 @@ export class Environments extends EnvironmentPage {
         const modal = this.formModal("#create-modal");
         const seq = ++this.secretSeq;
         modal.find("select[name=secretRef], select[name=autoSecretRef]").prop("disabled", true);
-        this.api.secrets({limit: 1000}, (resp) => {
+        this.api.catalogRows("secrets", (resp) => {
             if (!this.alive || seq !== this.secretSeq) {
                 return;
             }
-            this.createSecrets = (resp && Array.isArray(resp.items)) ? resp.items : [];
-            this.populateCreateSecrets();
+            this.populateCreateSecrets(resp);
         }, (err) => {
             if (!this.alive || seq !== this.secretSeq) {
                 return;
             }
-            this.createSecrets = [];
-            this.populateCreateSecrets();
+            this.populateCreateSecrets(null);
             this.alertFailure(err);
         });
     }
 
-    populateCreateSecrets() {
+    populateCreateSecrets(response) {
         const modal = this.formModal("#create-modal");
-        const {projectKeys, savedKeys} = environmentKeys(this.createSecrets);
+        const {projectKeys, savedKeys} = environmentKeys(response);
         fillKeySelect(modal.find("select[name=secretRef]"),
             I18N.i("public repository no key"), projectKeys);
         fillKeySelect(modal.find("select[name=autoSecretRef]"),
@@ -2439,37 +2475,24 @@ export class Environments extends EnvironmentPage {
             if (!this.alive || seq !== this.templateSeq) {
                 return;
             }
-            const templates = ((resp && Array.isArray(resp.items)) ? resp.items : [])
-                .filter((item) => item && String(item.name || "") !== "")
-                .sort((a, b) => String(a.name).localeCompare(String(b.name)));
-            for (const image of images?.items || []) {
-                if (image?.name) templates.push({...image, name: IMAGE_PREFIX + image.name});
-            }
-            this.createTemplates = templates;
-            const seen = new Set();
+            const templates = environmentSources(resp).sort((a, b) => a.name.localeCompare(b.name));
+            this.createTemplates = templates.concat(environmentSources(images, IMAGE_PREFIX));
             select.empty();
-            for (const item of templates) {
-                const name = String(item.name);
-                if (seen.has(name)) {
-                    continue;
-                }
-                seen.add(name);
-                select.append(new Option(architectureLabel(sourceLabel(name), item.arch), name));
+            for (const {name, label} of this.createTemplates) {
+                select.append(new Option(label, name));
             }
-            if (seen.size === 0) {
+            if (!this.createTemplates.length) {
                 select.append(new Option(I18N.i("no available templates"), ""));
             }
-            select.prop("disabled", seen.size === 0);
-            if (seen.size > 0) {
-                select.val(Array.from(seen)[0]);
-            }
+            select.prop("disabled", !this.createTemplates.length);
+            bindResourceNodes(select, this.createTemplates);
             this.fillMemberTemplates();
             this.applyCloneSelection(modal);
             this.applyCloneSecrets();
         };
-        this.api.templates((resp) => {
+        this.api.catalogRows("templates", (resp) => {
             if (!this.alive || seq !== this.templateSeq) return;
-            this.api.images((images) => renderSources(resp, images), () => renderSources(resp, null));
+            this.api.catalogRows("images", (images) => renderSources(resp, images), () => renderSources(resp, null));
         }, (err) => {
             if (!this.alive || seq !== this.templateSeq) {
                 return;
@@ -2679,7 +2702,7 @@ export class Environments extends EnvironmentPage {
         if (template !== "") Object.assign(body, environmentSource(template));
         if (projectURL !== "") body.project = project;
         const days = Number(modal.find("#create-env-ttl").val());
-        if (days !== 365) {
+        if (days !== DEFAULT_DEPLOYMENT_DAYS) {
             body.ttl = days + "d";
         }
         if (members.length > 1 || members[0].name !== name) {
@@ -2833,7 +2856,8 @@ export class Deployments extends EnvironmentPage {
                 ${this.selectable ? `<td class="cell-select"><input class="js-select" type="checkbox"
                     aria-label="{{'select row' | i}}"></td>` : ""}
                 <td><a href="{{v.detailHref}}">{{v.name}}</a></td>
-                <td><span class="{{v.stateClass}}" data-state="{{v.state}}">{{v.stateLabel}}</span></td>
+                <td><span class="{{v.stateClass}}" data-state="{{v.state}}">{{v.stateLabel}}</span>
+                    ${expiryNotice("v")}</td>
                 <td>{{v.owner}}</td>${VISIBILITY_CELL}<td>{{v.node}}</td>
                 <td>{{each v.instances inst idx}}{{if idx}}, {{/if}}
                     {{if inst.href}}<a href="{{inst.href}}">{{inst.text}}</a>{{else}}{{inst.text}}{{/if}}
@@ -3179,6 +3203,7 @@ export class EnvironmentDetail extends EnvironmentPage {
                 <tr data-deployment="{{deployment.name}}">
                     <td><a href="{{deployment.detailHref}}">{{deployment.name}}</a><div class="small text-muted">Env v{{deployment.revision}}</div></td>
                     <td><span class="{{deployment.stateClass}}" data-state="{{deployment.state}}">{{deployment.stateLabel}}</span>
+                        ${expiryNotice("deployment")}
                         {{if deployment.error}}<div class="small text-danger">{{deployment.error}}</div>{{/if}}</td>
                     <td><span class="{{deployment.visibilityClass}}">{{deployment.visibilityText}}</span></td>
                     <td><code>{{deployment.taskID || '—'}}</code></td><td>{{deployment.node}}</td>

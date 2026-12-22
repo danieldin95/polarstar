@@ -1,3 +1,4 @@
+import {osFamilyOptions} from "../../lib/osfamily.js";
 import {FormModalWid} from "../form/formmodal.js";
 import {I18N} from "../../lib/i18n.js";
 import {DataStoreApi} from "../../api/datastoresapi.js";
@@ -174,14 +175,7 @@ export class ImageExportWid extends FormModalWid {
                         </div>
                         <div class="form-group col-12 col-md-6">
                             <label for="exportImageFamily" class="col-form-label-sm">{{'operating system' | i}}</label>
-                            <select class="select-lg" id="exportImageFamily" name="osFamily">
-                                <option value="linux" selected>Linux</option>
-                                <option value="ubuntu">Ubuntu</option>
-                                <option value="debian">Debian</option>
-                                <option value="centos">CentOS</option>
-                                <option value="windows">Windows</option>
-                                <option value="other">Other</option>
-                            </select>
+                            <select class="select-lg" id="exportImageFamily" name="osFamily">${osFamilyOptions}</select>
                         </div>
                         <div class="form-group col-12 col-md-6">
                             <label for="exportImageUser" class="col-form-label-sm">{{'initial user' | i}}</label>

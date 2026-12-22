@@ -1,3 +1,4 @@
+import {osFamilyOptions} from "../../lib/osfamily.js";
 import {architectureOptions} from "../../lib/architecture.js";
 import {AutomationPage} from "./page.js";
 import {I18N} from "../../lib/i18n.js";
@@ -92,14 +93,7 @@ class ImageRegisterWid extends FormModalWid {
                 <div class="form-row">
                     <div class="form-group col-12 col-md-4">
                         <label for="imageFamily" class="col-form-label-sm">{{'operating system' | i}}</label>
-                        <select class="select-lg" id="imageFamily" name="osFamily">
-                            <option value="linux" selected>Linux</option>
-                            <option value="ubuntu">Ubuntu</option>
-                            <option value="debian">Debian</option>
-                            <option value="centos">CentOS</option>
-                            <option value="windows">Windows</option>
-                            <option value="other">Other</option>
-                        </select>
+                        <select class="select-lg" id="imageFamily" name="osFamily">${osFamilyOptions}</select>
                     </div>
                     <div class="form-group col-12 col-md-6">
                         <label for="imageUser" class="col-form-label-sm">{{'initial user' | i}}</label>
@@ -260,14 +254,7 @@ class ImageUploadWid extends FormModalWid {
                     </div>
                     <div class="form-group col-12 col-md-4">
                         <label for="uploadFamily" class="col-form-label-sm">{{'operating system' | i}}</label>
-                        <select class="select-lg" id="uploadFamily" name="osFamily">
-                            <option value="linux" selected>Linux</option>
-                            <option value="ubuntu">Ubuntu</option>
-                            <option value="debian">Debian</option>
-                            <option value="centos">CentOS</option>
-                            <option value="windows">Windows</option>
-                            <option value="other">Other</option>
-                        </select>
+                        <select class="select-lg" id="uploadFamily" name="osFamily">${osFamilyOptions}</select>
                     </div>
                     <div class="form-group col-12 col-md-4">
                         <label for="uploadUser" class="col-form-label-sm">{{'initial user' | i}}</label>

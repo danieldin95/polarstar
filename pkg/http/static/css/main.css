@@ -503,6 +503,19 @@ select {
     gap: .75rem;
 }
 
+/* Both desktop navigation rails reuse the still frame of the login scene. */
+.polarstar-menu::after,
+.polarstar-side #polarstar-theme::after,
+#navigation .navbar-collapse::after {
+    align-self: center;
+    aspect-ratio: 1.5;
+    max-width: 100%;
+    background: url("../images/login-ink.svg#still") 20% top / 115% 150% no-repeat;
+    mask-image: linear-gradient(to right, transparent, black 12%, black 92%, transparent);
+    filter: contrast(1.2);
+    pointer-events: none;
+}
+
 /* Operation history in the navigation rail ------------------------------- */
 #navigation #navs .nav-history {
     display: flex;
@@ -914,9 +927,19 @@ select {
         min-height: 0;
     }
 
-    #navigation #navs .nav-user {
-        flex: 0 0 auto;
+    #navigation .navbar-collapse::after {
+        content: "";
+        flex: 0 0 clamp(0px, 100dvh - 450px, 122px);
         margin-top: auto;
+    }
+
+    html.nav-collapsed #navigation .navbar-collapse::after {
+        flex: 0 1 36px;
+    }
+
+    #navigation #navs .nav-user {
+        order: 1;
+        flex: 0 0 auto;
         padding-top: .5rem;
         border-top: 1px solid #222222;
     }
@@ -3923,18 +3946,18 @@ select {
 .diag-tabs {
     display: flex;
     flex-wrap: wrap;
-    gap: .25rem;
+    gap: .2rem;
     margin-bottom: .75rem;
     border-bottom: 1px solid var(--border-dark);
 }
 
 .diag-tab {
-    padding: .35rem .8rem;
-    color: #9c9c9c;
+    padding: .55rem .7rem;
+    color: var(--ps-muted, #a0a0a0);
     background: transparent;
     border: 0;
     border-bottom: 2px solid transparent;
-    font-size: .875rem;
+    font-size: .74rem;
 }
 
 .diag-tab:hover,
@@ -3944,8 +3967,8 @@ select {
 }
 
 .diag-tab.active {
-    color: #38bdf8;
-    border-bottom-color: #38bdf8;
+    color: var(--ps-text, #e0f2fe);
+    border-bottom-color: var(--ps-primary, #275fae);
 }
 
 .diag-verdict-head,
@@ -6234,15 +6257,17 @@ select {
     padding: .4rem 1rem .8rem;
 }
 
-/* The three Codex credential cards are compact grid tiles rather than
-   full-width rows; a slightly brighter border keeps them distinct. */
+.codex-auth-panel {
+    --auth-active-border: #2565cc;
+}
+
 .codex-auth-panel [data-auth-card] {
     border-color: #4a4a4a !important;
 }
 
 .codex-auth-panel [data-auth-card].is-active {
-    border-color: var(--accent, #38bdf8) !important;
-    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, .35);
+    border-color: var(--auth-active-border) !important;
+    box-shadow: inset 0 0 0 1px var(--auth-active-border);
 }
 
 .codex-auth-panel [data-auth-active]:checked + label,
@@ -6251,7 +6276,7 @@ select {
 }
 
 .codex-auth-panel [data-auth-in-use] {
-    border: 1px solid currentColor;
+    border: 1px solid var(--auth-active-border);
     background: transparent;
 }
 
@@ -6356,4 +6381,20 @@ select {
     text-overflow: ellipsis;
     white-space: pre-line;
     overflow-wrap: anywhere;
+}
+
+.size-presets {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .25rem;
+}
+.size-presets[data-presets="disk"] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.size-presets .btn {
+    min-height: 1.75rem;
+    font-variant-numeric: tabular-nums;
+}
+.size-presets [aria-pressed="true"] {
+    font-weight: 600;
 }

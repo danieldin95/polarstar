@@ -1,11 +1,14 @@
 package openlan
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -27,6 +30,16 @@ type accessIdentity struct {
 // identity. The password travels to the switch and the attachment, never
 // into the manager registry, a URL, the audit log or a JSON response.
 func (c *Client) IssueProfile(ctx context.Context, owner, public string) ([]byte, error) {
+	return c.issueProfile(ctx, owner, public, false)
+}
+
+// IssueCompatibleProfile packages prompt and file-based authentication with
+// one credential rotation for clients that cannot read inline credentials.
+func (c *Client) IssueCompatibleProfile(ctx context.Context, owner, public string) ([]byte, error) {
+	return c.issueProfile(ctx, owner, public, true)
+}
+
+func (c *Client) issueProfile(ctx context.Context, owner, public string, compatible bool) ([]byte, error) {
 	if !vpnName.MatchString(owner) {
 		return nil, errors.New("unsupported VPN account name")
 	}
@@ -113,7 +126,7 @@ func (c *Client) IssueProfile(ctx context.Context, owner, public string) ([]byte
 	if result.Code == nil || *result.Code != 0 {
 		return nil, errors.New("OpenLAN authentication failed")
 	}
-	return []byte(fmt.Sprintf(`# Private OpenVPN profile. Lease at download: %s:00 (switch time).
+	base := fmt.Sprintf(`# Private OpenVPN profile. Lease at download: %s:00 (switch time).
 client
 dev tun
 proto tcp-client
@@ -134,11 +147,36 @@ verb 3
 <tls-auth>
 %s
 </tls-auth>
-<auth-user-pass>
-%s
-%s
-</auth-user-pass>
-`, identity.Lease, endpoint.Addr(), endpoint.Port(), ca, key, id, password)), nil
+`, identity.Lease, endpoint.Addr(), endpoint.Port(), ca, key)
+	credentials := id + "\n" + password + "\n"
+	if compatible {
+		return compatibleArchive(base, credentials)
+	}
+	return []byte(base + "<auth-user-pass>\n" + credentials + "</auth-user-pass>\n"), nil
+}
+
+func compatibleArchive(base, credentials string) ([]byte, error) {
+	var buf bytes.Buffer
+	archive := zip.NewWriter(&buf)
+	for _, file := range []struct{ name, content string }{
+		{"polar.ovpn", base + "auth-user-pass\n"},
+		{"polar-auto.ovpn", base + "auth-user-pass auth.txt\n"},
+		{"auth.txt", credentials},
+	} {
+		header := &zip.FileHeader{Name: file.name, Method: zip.Deflate}
+		header.SetMode(0600)
+		entry, err := archive.CreateHeader(header)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := io.WriteString(entry, file.content); err != nil {
+			return nil, err
+		}
+	}
+	if err := archive.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func inlineBlock(profile, tag string) (string, error) {

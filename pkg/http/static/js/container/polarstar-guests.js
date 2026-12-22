@@ -1,3 +1,4 @@
+import {bindSizePresets} from "../widget/common/sizepresets.js";
 import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
 import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {architectureLabel} from "../lib/architecture.js";
@@ -964,8 +965,8 @@ export class Guests extends PolarStarPage {
                                        class="form-control form-control-sm">
                             </div>
                             <div class="form-group col">
-                                <label for="create-guest-memory">{{'memory mib' | i}}</label>
-                                <input id="create-guest-memory" name="maxMem" type="number" min="64" step="64"
+                                <label for="create-guest-memory">{{'memory gib' | i}}</label>
+                                <input id="create-guest-memory" name="maxMem" type="number" min="0.0625" step="0.0625"
                                        class="form-control form-control-sm">
                             </div>
                         </div>
@@ -988,6 +989,7 @@ export class Guests extends PolarStarPage {
             </div>
         </div>`));
         this.bindFormDismiss(modal);
+        bindSizePresets(modal.find("[name=maxMem]"), "memory");
         modal.find("[name=node]").off("change").on("change", () => this.loadCreateTemplates());
         modal.find("[name=template]").off("change").on("change", () => this.applyTemplateDefaults());
         modal.find("[name=finish-btn]").off("click").on("click", () => this.submitCreate());
@@ -1000,6 +1002,7 @@ export class Guests extends PolarStarPage {
         if (form.length > 0 && typeof form[0].reset === "function") {
             form[0].reset();
         }
+        modal.find("[name=maxMem]").trigger("input");
         this.createTemplates = {};
         modal.find("[name=template]").prop("disabled", true).empty()
             .append(new Option(I18N.i("select template"), ""));
@@ -1069,7 +1072,7 @@ export class Guests extends PolarStarPage {
             return;
         }
         modal.find("[name=maxCpu]").val(defaults.defaultCpu > 0 ? defaults.defaultCpu : "");
-        modal.find("[name=maxMem]").val(defaults.defaultMem > 0 ? defaults.defaultMem : "");
+        modal.find("[name=maxMem]").val(defaults.defaultMem > 0 ? defaults.defaultMem / 1024 : "").trigger("input");
     }
 
     submitCreate() {
@@ -1101,14 +1104,13 @@ export class Guests extends PolarStarPage {
             body.owner = owner;
         }
         const cpu = Number(modal.find("[name=maxCpu]").val()) || 0;
-        const memory = Number(modal.find("[name=maxMem]").val()) || 0;
+        const memoryGiB = Number(modal.find("[name=maxMem]").val()) || 0;
         if (cpu > 0) {
             body.maxCpu = cpu;
         }
-        // The API measures memory in KiB while the dialog asks for MiB;
-        // omitting it lets the node apply the template default.
-        if (memory > 0) {
-            body.maxMem = memory * 1024;
+        // Omit an empty field to keep the template default. The API takes KiB.
+        if (memoryGiB > 0) {
+            body.maxMem = memoryGiB * 1024 * 1024;
         }
         this.setFormBusy("#create-modal", true);
         this.api.createInstance(body, () => {

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 40" preserveAspectRatio="none">
+  <!-- Fine ridges flank the label, with just a trace of snow on the peaks. -->
+  <g fill="none" stroke="#84909b" stroke-linejoin="round" stroke-linecap="round">
+    <path opacity=".44" d="M0 22 10 24 22 17 29 19 37 12 44 8 52 15 55 15 64 24 71 21 80 26 88 27 101 33 122 38M182 38 211 31 219 25 225 25 234 18 241 22 254 12 260 11 268 17 273 17 283 25 300 16"/>
+    <path opacity=".24" d="M0 19 7 18 15 23 21 22 30 28 42 27 59 34 88 40M201 40 226 34 237 34 248 28 255 29 270 21 274 24 285 19 291 20 300 13"/>
+  </g>
+  <path fill="#84909b" opacity=".36" d="M29 21 37 12 44 8 52 15 55 15 64 24 53 17 46 12 49 19 43 12 38 19 39 14ZM245 20 254 12 260 11 270 19 260 13 258 17 257 13Z"/>
+</svg>

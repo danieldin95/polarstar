@@ -157,6 +157,9 @@ func main() {
 	// Start
 	go h.Start()
 	if cfg.ClusterListen != "" {
+		if err := api.StartBootstrapSchedules(service.Manager.Path); err != nil {
+			libstar.Warn("bootstrap schedules disabled: %v", err)
+		}
 		clusterServer := http.NewClusterServer(cfg.ClusterListen, cfg.StaticDir, service.Manager.Path+"/auth.json")
 		if _, err := os.Stat(cfg.CrtDir); !os.IsNotExist(err) {
 			clusterServer.SetCert(cfg.CrtDir+"/key", cfg.CrtDir+"/crt")

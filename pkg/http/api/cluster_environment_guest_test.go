@@ -42,6 +42,9 @@ func TestClusterEnvironmentLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	const path = "/api/v1/cluster/environments/lab/log"
+	withGuestAddress(t, func(*compute.Domain) (string, bool, error) {
+		return "192.168.236.141", true, nil
+	})
 	for _, tc := range []struct {
 		state, text string
 	}{
@@ -67,12 +70,18 @@ func TestClusterEnvironmentLog(t *testing.T) {
 					if err := json.Unmarshal(resp.Body.Bytes(), &env); err != nil {
 						t.Fatal(err)
 					}
+					if len(env.Members) != 1 || env.Members[0].IP != "192.168.236.141" {
+						t.Fatalf("missing live address: %s", resp.Body)
+					}
 				} else {
 					var list schema.ListClusterEnvironment
 					if err := json.Unmarshal(resp.Body.Bytes(), &list); err != nil || len(list.Items) != 1 {
 						t.Fatalf("list = %s", resp.Body)
 					}
 					env = list.Items[0]
+					if env.Members[0].IP != "" {
+						t.Fatal("list included detail-only IP")
+					}
 				}
 				if resp.Code != 200 || env.State != expected[tc.state] || env.Bootstrap == nil ||
 					env.Bootstrap.State != tc.state || len(env.Members) != 1 || env.Members[0].State != env.State ||
@@ -84,7 +93,7 @@ func TestClusterEnvironmentLog(t *testing.T) {
 					t.Fatalf("failure missing: %+v", env.Bootstrap)
 				}
 			}
-			if record, _ := store.Get("lab"); record.Members[0].Bootstrap != nil || record.Members[0].State != "ready" {
+			if record, _ := store.Get("lab"); record.Members[0].Bootstrap != nil || record.Members[0].State != "ready" || record.Members[0].IP != "" {
 				t.Fatal("live status overwrote the provisioning ledger")
 			}
 			got := decodeLog(t, w.Body.Bytes())
@@ -95,6 +104,56 @@ func TestClusterEnvironmentLog(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeploymentLiveIP(t *testing.T) {
+	password := v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	clusterEnvironmentDefinitionFixture(t)
+	store, _, _, _ := clusterEnvironmentFixture(t)
+	record := environmentTestRecord()
+	record.Environment, record.EnvRevision, record.Public = "app", 1, true
+	if err := store.Add(record); err != nil {
+		t.Fatal(err)
+	}
+	router := tokenRoleRouter(true)
+	Cluster{}.Router(router)
+	owner := createTokenAsAdmin(t, router, password, `{"name":"owner","user":"bob","scopes":["env:rw"]}`).Token
+	reader := createTokenAsAdmin(t, router, password, `{"name":"reader","scopes":["env-automation"]}`).Token
+	guest := instanceBootstrapView{UUID: "uuid-1", Name: "lab-worker",
+		Labels: map[string]string{EnvironmentLabel: "lab-worker"}, Bootstrap: &schema.BootstrapStatus{Stage: "clone", State: "done"}}
+	addr := instanceAddressView{UUID: guest.UUID, Name: guest.Name, Labels: guest.Labels, IP: "192.0.2.15"}
+	node, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET /api/v1/instance/uuid-1": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("view") == "address" {
+				jsonReply(addr)(w, r)
+				return
+			}
+			jsonReply(guest)(w, r)
+		},
+	})
+	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: node.URL, Token: "node-secret"})
+	check := func(token, want string) {
+		t.Helper()
+		resp := serveAPI(router, bearerTokenRequest("GET", "/api/v1/cluster/envs/app/deployments/lab", token, ""))
+		var env schema.ClusterEnvironment
+		if err := json.Unmarshal(resp.Body.Bytes(), &env); err != nil || resp.Code != 200 ||
+			env.State != "ready" || len(env.Members) != 1 || env.Members[0].IP != want {
+			t.Fatalf("want ready with IP %q, got %d %s", want, resp.Code, resp.Body)
+		}
+	}
+	check(reader, "")
+	if nextCapturedRequest(t, calls).RawQuery != "view=bootstrap" {
+		t.Fatal("unexpected public guest request")
+	}
+	expectNoCapturedRequest(t, calls)
+	check(owner, addr.IP)
+	addr.IP = "192.0.2.16"
+	check(owner, addr.IP)
+	addr.UUID = "replacement"
+	check(owner, "")
+	addr.UUID, addr.IP = guest.UUID, ""
+	check(owner, "")
 }
 
 func TestClusterEnvironmentGuestScopes(t *testing.T) {
@@ -343,6 +402,8 @@ func TestClusterEnvironmentBootstrapAcrossMembers(t *testing.T) {
 	cluster := clusterApiFixture(t)
 	store, _, _, _ := clusterEnvironmentFixture(t)
 	record := environmentTestRecord()
+	record.Members[0].IPs = []string{"10.77.0.2", "10.78.0.2"}
+	record.Members[0].IP = "10.77.0.2"
 	record.Members = append(record.Members, schema.ClusterEnvironmentMember{
 		Node: "a", Name: "db", Instance: "uuid-db", InstanceName: "lab-db", Owner: "bob", State: "ready"})
 	if err := store.Add(record); err != nil {
@@ -353,7 +414,8 @@ func TestClusterEnvironmentBootstrapAcrossMembers(t *testing.T) {
 	token := createTokenAsAdmin(t, router, password, `{"name":"owner","user":"bob","scopes":["env:rw"]}`).Token
 	// Simulate a node that ignores ?view=bootstrap during a rolling upgrade.
 	guest := func(name, uuid string) schema.Instance {
-		return schema.Instance{UUID: uuid, Name: name, Owner: "bob", Labels: map[string]string{EnvironmentLabel: name}}
+		return schema.Instance{UUID: uuid, Name: name, Owner: "bob", Labels: map[string]string{EnvironmentLabel: name},
+			Interfaces: []schema.Interface{{}, {IpAddr: "192.168.236.171"}}}
 	}
 	db := guest("lab-db", "uuid-db")
 	dbLog := consoleTranscript("post-create", "failed", 42, "private output")
@@ -375,6 +437,14 @@ func TestClusterEnvironmentBootstrapAcrossMembers(t *testing.T) {
 			env.State != want || len(env.Members) != 2 || env.Members[0].State != "ready" ||
 			env.Members[1].State != want || strings.Contains(resp.Body.String(), "private output") {
 			t.Fatalf("want %s, got %d %s", want, resp.Code, resp.Body)
+		}
+		wantIP := "192.168.236.171"
+		if want == "bootstrap_unknown" {
+			wantIP = ""
+		}
+		if env.Members[0].IP != "10.77.0.2" || strings.Join(env.Members[0].IPs, ",") != "10.77.0.2,10.78.0.2" ||
+			env.Members[1].IP != wantIP {
+			t.Fatalf("unexpected member addresses: %+v", env.Members)
 		}
 	}
 	check("bootstrap_failed")

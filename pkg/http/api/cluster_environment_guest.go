@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,6 +54,27 @@ func verifyEnvironmentGuest(ctx context.Context, owner, environment string, memb
 		return nil, missing
 	}
 	return &environmentGuest{node: node, guest: guest}, nil
+}
+
+// Keep address discovery independent of bootstrap success. A node that ignores
+// the address view still supplies DHCP leases on its full instance response.
+func (target *environmentGuest) liveIP(ctx context.Context) string {
+	var addr instanceAddressView
+	path := "/api/v1/instance/" + url.PathEscape(target.guest.UUID) + "?view=address"
+	if err := nodeRequestJSONContext(ctx, target.node, http.MethodGet, path, nil, &addr, clusterReadTimeout); err != nil ||
+		addr.UUID != target.guest.UUID || addr.Name != target.guest.Name ||
+		addr.Labels[EnvironmentLabel] != target.guest.Labels[EnvironmentLabel] {
+		return ""
+	}
+	if net.ParseIP(addr.IP) != nil {
+		return addr.IP
+	}
+	for _, nic := range addr.Interfaces {
+		if net.ParseIP(nic.IpAddr) != nil {
+			return nic.IpAddr
+		}
+	}
+	return ""
 }
 
 // Do not relay node error bodies, which can include local paths or credentials.

@@ -2,11 +2,13 @@ import {bindVisibility, readVisibility} from "../common/visibility.js";
 import {Widget} from "../widget.js";
 import {I18N} from "../../lib/i18n.js";
 import {Utils} from "../../lib/utils.js";
-import {architectureLabel} from "../../lib/architecture.js";
 import {SavedSSHKeysWid} from "./savedsshkeys.js";
 import {readDataDisks, renderDataDisks} from "./environmentdisks.js";
-import {isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
+import {bindResourceNodes, environmentSources, isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
     readInstanceLabels, sourceLabel, visibilitySelect} from "./environmentfields.js";
+
+export const DEFAULT_DEPLOYMENT_DAYS = 3;
+export const DEFAULT_DEPLOYMENT_TTL = `${DEFAULT_DEPLOYMENT_DAYS}d`;
 
 const steps = [
     {id: "basics", label: "environment basics", required: true},
@@ -89,7 +91,7 @@ export class EnvironmentDeployWid extends Widget {
                 </div>
                 <div class="form-group col-sm-4">
                     <label for="deploy-ttl">{{'deployment lifetime' | i}}</label>
-                    <input id="deploy-ttl" class="form-control form-control-sm" placeholder="365d">
+                    <input id="deploy-ttl" class="form-control form-control-sm" placeholder="${DEFAULT_DEPLOYMENT_TTL}">
                 </div>
                 <div class="form-group col-sm-3">
                     <label for="deploy-visibility">{{'visibility' | i}}</label>
@@ -175,9 +177,16 @@ export class EnvironmentDeployWid extends Widget {
         find("[data-deploy-tab]").on("click", e => this.tab(e.currentTarget.dataset.deployTab));
         this.tab("basics");
         find("#environment-deploy-name").val(name);
-        find("#deploy-ttl").val(base.ttl || base.expiresAt || "365d");
+        find("#deploy-ttl").val(base.ttl || base.expiresAt || DEFAULT_DEPLOYMENT_TTL);
         bindVisibility(this.host, "deploy");
-        find("[data-deploy-auto]").on("click", () => find("[data-deploy-member]").val(""));
+        const placement = find("[data-deploy-member]");
+        const refreshNodes = () => find("[data-deploy-source], #deploy-project-key, #deploy-auto-key")
+            .trigger("change.resourceNodes");
+        placement.on("change", refreshNodes);
+        find("[data-deploy-auto]").on("click", () => {
+            placement.val("");
+            refreshNodes();
+        });
         this.instances = find("[data-deploy-instance]").get().map((element, i) => {
             const row = $(element);
             const member = base.members?.[i] || base;
@@ -192,19 +201,23 @@ export class EnvironmentDeployWid extends Widget {
             return {row, member, value, clone, labels, disks};
         });
         const sources = find("[data-deploy-source]");
-        const addSources = (items, prefix) => {
-            for (const item of items || []) {
-                if (!item?.name) continue;
-                const value = prefix + item.name;
-                sources.each((_, select) => {
-                    if (!Array.from(select.options).some(o => o.value === value)) {
-                        select.add(new Option(architectureLabel(sourceLabel(value), item.arch), value));
-                    }
-                });
-            }
+        const resources = [];
+        const addSources = (response, prefix) => {
+            const entries = environmentSources(response, prefix, choices.nodes);
+            resources.push(...entries);
+            sources.each((_, select) => {
+                // A cloned default may be present before the catalog arrives.
+                const options = new Map(Array.from(select.options, o => [o.value, o]));
+                for (const {name, label} of entries) {
+                    if (options.has(name)) options.get(name).text = label;
+                    else select.add(new Option(label, name));
+                }
+                const row = $(select).closest("[data-deploy-instance]");
+                bindResourceNodes($(select), resources, row.find("[data-deploy-member]"));
+            });
         };
-        api.templates(resp => addSources(resp.items, ""), () => {});
-        api.images(resp => addSources(resp.items, IMAGE_PREFIX), () => {});
+        api.catalogRows("templates", resp => addSources(resp, ""), () => {});
+        api.catalogRows("images", resp => addSources(resp, IMAGE_PREFIX), () => {});
         const input = find("#deploy-ssh-keys").val((base.sshKeys || []).join("\n"));
         const picker = new SavedSSHKeysWid({parent: input.parent(), input, items: []});
         find("#deploy-post").val(project.postCreate || "");
@@ -223,11 +236,11 @@ export class EnvironmentDeployWid extends Widget {
         }
         const keys = find("#deploy-project-key");
         const autoKeys = find("#deploy-auto-key");
-        const populate = items => {
-            const {projectKeys, savedKeys} = environmentKeys(items);
+        const populate = response => {
+            const {projectKeys, savedKeys} = environmentKeys(response, choices.nodes);
             picker.setItems(savedKeys);
-            fillKeySelect(keys, I18N.i("public repository no key"), projectKeys);
-            fillKeySelect(autoKeys, I18N.i("inherit project deploy key"), projectKeys);
+            fillKeySelect(keys, I18N.i("public repository no key"), projectKeys, placement);
+            fillKeySelect(autoKeys, I18N.i("inherit project deploy key"), projectKeys, placement);
         };
         // The automation repository can inherit the project's deploy key.
         const mark = field => {
@@ -247,9 +260,9 @@ export class EnvironmentDeployWid extends Widget {
             }
         };
         find("#deploy-project-url, #deploy-auto-url, #deploy-project-key").on("input change", updateKeyRequirements);
-        populate([]);
+        populate(null);
         updateKeyRequirements();
-        api.secrets({limit: 1000}, resp => populate(resp.items), () => {
+        api.catalogRows("secrets", populate, () => {
             if (input[0].isConnected) find("[data-deploy-keys-error]").text(I18N.i("load public keys failed"));
         });
     }
@@ -318,7 +331,7 @@ export class EnvironmentDeployWid extends Widget {
             delete parameters.ttl;
         } else {
             delete parameters.expiresAt;
-            parameters.ttl = lifetime || "365d";
+            parameters.ttl = lifetime || DEFAULT_DEPLOYMENT_TTL;
         }
         const memberNodes = Object.create(null);
         this.instances.forEach(({row, member, labels, disks, value, clone}, i) => {

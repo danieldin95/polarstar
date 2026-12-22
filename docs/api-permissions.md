@@ -237,7 +237,7 @@ Dashboard 将编辑后的完整 `defaults` 作为 `parameters` 提交，携带�
 复制参数、从 Git 导入和新建部署均不继承来源的可见性。替换参数时同时省略两个字段会保留原来的可见性。
 单独修改可见性时，提交 `{"public":false,"sharedTo":"bob"}` 可授予一个账号只读权限。
 提交 `{"public":false}` 撤销共享，`{"public":true}` 公开并清除接收者。以下操作不增加参数版本。
-参见[资源可见性与只读共享](visibility.md)。
+参见[资源可见性与定向共享](visibility.md)。
 
 - `PUT /api/v1/cluster/envs/{name}/visibility` 修改环境参数的可见性。
 - `PUT /api/v1/cluster/envs/{name}/deployments/{deployment}/visibility` 修改指定部署的可见性。来源参数删除后仍使用原路径。
@@ -495,7 +495,7 @@ API 客户端可选用 `POST /api/v1/cluster/openlan/plan` 预览。若随 PUT �
 | `POST /connection/create` | 确认缺失后创建专用网络，默认网桥 `169.254.169.254/32`，开启 `snat=openvpn`。可选的 `createToken` 仅本次使用 |
 | `GET /lease` | 只查询当前登录名对应的 `用户名@polar`，返回 `account`、`exists`、`expired` 和可选的 RFC 3339 时间 `leaseTime`。账户存在时返回 `client.state`（`online`、`offline` 或 `unknown`），在线时可含 VPN 地址 `client.address` 和 RFC 3339 登录时间 `client.connectedAt`。可续期时 `renewal` 提供 `baseDate`、`defaultDate`、`maxDate` |
 | `POST /lease/renew` | 提交查询到的 `leaseTime` 和 `renewDate`（`YYYY-MM-DD`）。日期必须晚于基准日，最远为今天后 365 天，越界返回 `422`。默认日期顺延 7 天并受上限约束。账户缺失或租期已变化返回 `409 openlan_lease_changed` |
-| `POST /profile` | 需请求头 `X-PolarStar-Profile: rotate`。轮换当前管理员的 VPN 口令，返回禁止缓存的 `polar.ovpn` 附件 |
+| `POST /profile` | 需请求头 `X-PolarStar-Profile: rotate`。默认 `format=inline` 返回 `polar.ovpn`。`?format=compatible` 返回 `polar.zip`，含 `polar.ovpn`、`polar-auto.ovpn` 和 `auth.txt`。每次签发只轮换一次当前管理员的 VPN 口令，附件禁止缓存 |
 
 删除虚拟网络时，节点和管理端会检查模板引用。优先按网络名匹配，只有网桥的旧网卡
 按网桥匹配。若存在引用，返回 `409 network_in_use` 和 `error.forceAllowed=true`。
@@ -807,8 +807,9 @@ LightStar 虚机的 `metadataVersion` 可作为 `If-Match` 用于更新归属、
 
 ### 10.6 资源可见性与操作权限
 
-列表、详情和聚合应使用同一套管理面可见性策略。公开或定向共享仅影响允许查看的
-资源范围，使用公开参数发起部署仍需部署权限。普通用户能管理自己的实例，不应借助
+列表、详情和聚合应使用同一套管理面可见性策略。使用公开参数发起部署仍需部署权限。
+部署密钥的定向共享允许接收账号在授权节点上为项目和自动化仓库使用该密钥。
+引导会把私钥写入虚拟机，撤销共享不影响已有副本。共享不会授予管理面私钥下载、修改或删除权限。普通用户能管理自己的实例，不应借助
 通用代理获取其他用户的日志、凭据或控制台。接口细则见 §3.3.3 和 §5.5。
 
 ### 10.7 其他

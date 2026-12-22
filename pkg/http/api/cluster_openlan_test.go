@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"encoding/pem"
@@ -426,6 +427,7 @@ func TestOpenLANConnectionSettings(t *testing.T) {
 func TestOpenLANProfile(t *testing.T) {
 	var identity map[string]string
 	var checked bool
+	var rotations int
 	password, _ := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/network/polar":
@@ -445,6 +447,7 @@ func TestOpenLANProfile(t *testing.T) {
 			io.WriteString(w, `[{"name":"bob@polar","network":"polar","state":"success","address":"10.93.0.3"},
 				{"name":"admin@polar","network":"polar","state":"success","address":"10.93.0.8","uptime":1700000000,"remote":"private-endpoint"}]`)
 		case "POST /api/user":
+			rotations++
 			if json.NewDecoder(r.Body).Decode(&identity) != nil || identity["network"] != "polar" || identity["role"] != "access-user" || identity["leaseTime"] == "" {
 				t.Error("unexpected account")
 			}
@@ -469,15 +472,21 @@ func TestOpenLANProfile(t *testing.T) {
 	})
 	t.Setenv("POLARSTAR_OPENLAN_PUBLIC", "100.100.5.254:1194")
 	router := federationRouter()
-	call := func(name, pass string, confirm bool) *httptest.ResponseRecorder {
-		req := basicRequest("POST", openLANURL+"/profile", name, pass, "")
+	call := func(name, pass string, confirm bool, query string) *httptest.ResponseRecorder {
+		req := basicRequest("POST", openLANURL+"/profile"+query, name, pass, "")
 		if confirm {
 			req.Header.Set("X-PolarStar-Profile", "rotate")
 		}
 		return serveAPI(router, req)
 	}
-	if call("bob", "bob-secret", true).Code != 403 || call("admin", password, false).Code != 400 || identity != nil {
+	if call("bob", "bob-secret", true, "?format=compatible").Code != 403 ||
+		call("admin", password, false, "?format=compatible").Code != 400 || identity != nil {
 		t.Fatal("unconfirmed credential write")
+	}
+	for _, query := range []string{"?format=unknown", "?format=inline&format=compatible", "?format=%xx"} {
+		if call("admin", password, true, query).Code != 400 || rotations != 0 {
+			t.Fatal("invalid profile format must not rotate credentials")
+		}
 	}
 	lease := func(name, pass, body string, code int) string {
 		t.Helper()
@@ -522,9 +531,10 @@ func TestOpenLANProfile(t *testing.T) {
 	if identity != nil {
 		t.Fatal("unexpected account creation")
 	}
-	w := call("admin", password, true)
+	w := call("admin", password, true, "")
 	data := w.Body.String()
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Disposition"), "polar.ovpn") ||
+	if w.Code != 200 || rotations != 1 || w.Header().Get("Content-Type") != "application/x-openvpn-profile" ||
+		w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Disposition"), "polar.ovpn") ||
 		!strings.Contains(data, "remote 100.100.5.254 1194") || !strings.Contains(data, "<auth-user-pass>\nadmin@polar\n"+identity["password"]+"\n") ||
 		!checked || strings.Contains(data, "test.credential") || strings.Contains(data, "/unsafe") {
 		t.Fatal("incorrect or unsafe profile", w.Code)
@@ -553,8 +563,42 @@ func TestOpenLANProfile(t *testing.T) {
 		t.Fatal("wrong date or changed credentials")
 	}
 	lease("admin", password, body, 409)
-	if call("admin", password, true).Code != 200 || identity["password"] == oldPassword || lease("admin", password, "", 200) != renewed {
+	checked = false
+	download := call("admin", password, true, "?format=compatible")
+	if download.Code != 200 || rotations != 2 || !checked || identity["password"] == oldPassword || lease("admin", password, "", 200) != renewed {
 		t.Fatal("rotation must keep the renewed expiry")
+	}
+	if download.Header().Get("Content-Type") != "application/zip" || download.Header().Get("Cache-Control") != "no-store" ||
+		download.Header().Get("Content-Disposition") != `attachment; filename="polar.zip"` {
+		t.Fatal("incorrect compatible download headers")
+	}
+	archive, err := zip.NewReader(bytes.NewReader(download.Body.Bytes()), int64(download.Body.Len()))
+	if err != nil || len(archive.File) != 3 {
+		t.Fatal("invalid compatible archive")
+	}
+	files := map[string]string{}
+	for _, file := range archive.File {
+		if file.Mode().Perm() != 0600 {
+			t.Fatal("VPN files must be private")
+		}
+		f, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[file.Name] = string(content)
+	}
+	_, base, _ := strings.Cut(data, "\n")
+	base, _, _ = strings.Cut(base, "<auth-user-pass>")
+	_, prompt, _ := strings.Cut(files["polar.ovpn"], "\n")
+	_, auto, _ := strings.Cut(files["polar-auto.ovpn"], "\n")
+	if prompt != base+"auth-user-pass\n" || auto != base+"auth-user-pass auth.txt\n" ||
+		files["auth.txt"] != "admin@polar\n"+identity["password"]+"\n" {
+		t.Fatal("incorrect compatible profiles or credentials")
 	}
 	rotatedPassword := identity["password"]
 	identity["leaseTime"] = "2020-01-02T03"

@@ -212,13 +212,26 @@ func (Cluster) OpenLANProfile(w http.ResponseWriter, r *http.Request) {
 			ErrorJson(w, 400, "confirmation_required", "confirm VPN credential rotation")
 			return
 		}
-		profile, err := client.IssueProfile(ctx, owner, os.Getenv("POLARSTAR_OPENLAN_PUBLIC"))
+		// Reject ambiguous formats before issuing a new password.
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		format := query.Get("format")
+		if err != nil || len(query["format"]) > 1 || (format != "" && format != "inline" && format != "compatible") {
+			ErrorJson(w, 400, "invalid_profile_format", "profile format must be inline or compatible")
+			return
+		}
+		issue := client.IssueProfile
+		contentType, filename := "application/x-openvpn-profile", "polar.ovpn"
+		if format == "compatible" {
+			issue = client.IssueCompatibleProfile
+			contentType, filename = "application/zip", "polar.zip"
+		}
+		profile, err := issue(ctx, owner, os.Getenv("POLARSTAR_OPENLAN_PUBLIC"))
 		if err != nil {
 			ErrorJson(w, 502, "openlan_profile_error", err.Error())
 			return
 		}
-		w.Header().Set("Content-Type", "application/x-openvpn-profile")
-		w.Header().Set("Content-Disposition", `attachment; filename="polar.ovpn"`)
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_, _ = w.Write(profile)
 	})

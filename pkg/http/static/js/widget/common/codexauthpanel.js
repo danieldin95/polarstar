@@ -60,6 +60,7 @@ export class CodexAuthPanel {
         this.activeBusy = false;
         this.initialized = false;
         this.seq = 0;
+        this.fileSeq = 0;
         this.testSeq = {};
         this.alive = true;
         this.render();
@@ -214,9 +215,9 @@ export class CodexAuthPanel {
 
     cardHTML(item) {
         return `
-            <div class="col-12 col-md-6">
+            <div class="col-12 col-lg-6">
                 <div class="card border mb-3 h-100" data-auth-card="${item.id}">
-                    <div class="card-body p-3">
+                    <div class="card-body p-3 d-flex flex-column">
                         <div class="d-flex justify-content-between align-items-start mb-1">
                             <h6 class="mb-0">
                                 ${I18N.i(item.label)}
@@ -247,7 +248,10 @@ export class CodexAuthPanel {
                 ${I18N.i("codex auth read only")}
             </p>
             <p class="small text-muted mb-0 mt-1" data-auth-summary="${item.id}"></p>
-            ${this.testButtonHTML(item)}`;
+            <div class="d-flex flex-wrap align-items-center mt-1" style="column-gap: .5rem">
+                ${this.testButtonHTML(item)}
+                ${this.testSourceHTML(item)}
+            </div>`;
     }
 
     codexFieldsHTML(item) {
@@ -283,13 +287,45 @@ export class CodexAuthPanel {
                 <div class="form-group mb-2">
                     <textarea class="form-control form-control-sm" rows="4" spellcheck="false"
                               autocomplete="off" data-auth-json="${item.id}"
+                              aria-describedby="codex-session-note"
                               placeholder='{"OPENAI_API_KEY":"..."}'></textarea>
                 </div>
-                <div class="form-group mb-2">
-                    <label class="small mb-1" for="codex-auth-file-${item.id}">${I18N.i("codex auth file")}</label>
-                    <input id="codex-auth-file-${item.id}" type="file"
-                           accept=".json,application/json"
-                           class="form-control-file form-control-sm" data-auth-file="${item.id}">
+                <div class="form-group mb-2 d-flex flex-wrap align-items-center">
+                    <button type="button" class="btn btn-sm btn-outline-info mr-2" data-auth-browse
+                            aria-describedby="codex-auth-path codex-session-note">
+                        <i class="bi bi-folder2-open" aria-hidden="true"></i> ${I18N.i("select file")}
+                    </button>
+                    <small class="text-muted text-monospace" id="codex-auth-path">~/.codex/auth.json</small>
+                    <input id="codex-auth-file-${item.id}" type="file" hidden
+                           accept=".json,application/json" data-auth-file="${item.id}">
+                </div>
+                <div class="small mb-3">
+                    <p id="codex-session-note" class="mb-1">
+                        <i class="bi bi-info-circle mr-1" aria-hidden="true"></i>${I18N.i("codex session reuse")}
+                    </p>
+                    <details>
+                        <summary>${I18N.i("codex session help")}</summary>
+                        <ul class="mt-1 mb-0 pl-3">
+                            <li>${I18N.i("codex session separate")}</li>
+                            <li>${I18N.i("codex session automation")}</li>
+                            <li>${I18N.i("codex session recover")}</li>
+                        </ul>
+                    </details>
+                    <details class="mt-1" data-local-login>
+                        <summary>${I18N.i("codex local login")}</summary>
+                        <p class="mt-1 mb-1">${I18N.i("codex local login steps")}</p>
+                        <pre class="border rounded p-2 mb-2 text-reset" style="white-space:pre-wrap;overflow-wrap:anywhere"><code>mkdir -m 700 "$HOME/.codex-local" &amp;&amp;
+export CODEX_HOME="$HOME/.codex-local" &amp;&amp;
+printf '%s\\n' 'cli_auth_credentials_store = "file"' &gt; "$CODEX_HOME/config.toml" &amp;&amp;
+codex login &amp;&amp; codex login status</code></pre>
+                        <p class="mb-1">${I18N.i("codex local login next")}</p>
+                        <code class="text-reset">CODEX_HOME="$HOME/.codex-local" codex</code>
+                        <p class="mt-1 mb-0">${I18N.i("codex local login scope")}</p>
+                    </details>
+                    <details class="mt-1">
+                        <summary>${I18N.i("codex delete file")}</summary>
+                        <p class="mt-1 mb-0">${I18N.i("codex delete file effect")}</p>
+                    </details>
                 </div>
             </div>`;
     }
@@ -320,36 +356,42 @@ export class CodexAuthPanel {
         const think = item.reasoningOptions.map((value) =>
             `<option value="${value}">${value}</option>`).join("");
         return `
-            <div class="form-row">
-                <div class="form-group col-12 mb-2">
+            <div class="form-row mb-2">
+                <div class="col-7 col-sm-8">
                     <label class="small mb-1" for="codex-auth-model-${item.id}">${I18N.i("codex auth model")}</label>
                     <input id="codex-auth-model-${item.id}" type="text"
                            class="form-control form-control-sm" autocomplete="off"
+                           aria-describedby="codex-auth-model-hint-${item.id}"
                            list="codex-auth-models-${item.id}" data-auth-model="${item.id}">
                     <datalist id="codex-auth-models-${item.id}">${models}</datalist>
-                    <small class="form-text text-muted">${I18N.i("codex auth model hint")}</small>
                 </div>
-                <div class="form-group col-12 mb-2">
+                <div class="col-5 col-sm-4">
                     <label class="small mb-1" for="codex-auth-reasoning-${item.id}">${I18N.i("codex auth think mode")}</label>
-                    <select class="form-control form-control-sm"
+                    <select id="codex-auth-reasoning-${item.id}" class="form-control form-control-sm"
                             data-auth-reasoning="${item.id}">${think}</select>
                 </div>
+                <small id="codex-auth-model-hint-${item.id}" class="col-12 form-text text-muted">${I18N.i("codex auth model hint")}</small>
             </div>`;
     }
 
     testButtonHTML(item) {
         return `
-            <button type="button" class="btn btn-outline-info btn-sm d-flex flex-wrap align-items-center justify-content-between w-100 mt-2"
-                    data-auth-test="${item.id}"
+            <button type="button" class="btn btn-outline-secondary btn-sm text-nowrap mt-1"
+                    data-auth-test="${item.id}" aria-describedby="auth-test-source-${item.id}"
                     ${this.writer ? "" : `disabled title="${escapeAttr(I18N.i("codex auth read only"))}"`}>
-                <span class="mr-2"><i class="bi bi-speedometer2 mr-1" aria-hidden="true"></i>${I18N.i("codex test access")}</span>
-                <span class="small text-wrap text-break" data-test-source>${escapeHtml(testSource)}</span>
+                <i class="bi bi-plug" aria-hidden="true"></i>${I18N.i("codex test access")}
             </button>`;
+    }
+
+    testSourceHTML(item) {
+        return `
+            <small id="auth-test-source-${item.id}" class="text-muted text-break mt-1"
+                   data-test-source>${escapeHtml(testSource)}</small>`;
     }
 
     actionsHTML(item) {
         return `
-            <div class="d-flex flex-wrap align-items-center mt-1">
+            <div class="d-flex flex-wrap align-items-center mt-auto pt-1">
                 <button type="button" class="btn btn-outline-success btn-sm mr-2 mt-1" data-auth-save="${item.id}">
                     <i class="bi bi-check-lg" aria-hidden="true"></i>${I18N.i("save")}
                 </button>
@@ -357,16 +399,19 @@ export class CodexAuthPanel {
                         data-auth-clear="${item.id}" disabled>
                     <i class="bi bi-trash" aria-hidden="true"></i>${I18N.i("clear")}
                 </button>
-                <a class="btn btn-outline-secondary btn-sm mt-1 disabled"
-                   data-auth-download="${item.id}" data-auth-download-owner="${escapeAttr(this.owner)}"
-                   download="lightstar-codex-auth-${item.id}.zip"
-                   href="${escapeAttr(this.api.downloadURL(this.owner, item.id))}"
-                   title="${I18N.i("codex auth download hint")}"
-                   aria-disabled="true" tabindex="-1">
-                    <i class="bi bi-download" aria-hidden="true"></i>${I18N.i("codex auth download")}
-                </a>
+                <div class="d-inline-flex align-items-center">
+                    <a class="btn btn-outline-secondary btn-sm text-nowrap mt-1 mr-2 disabled"
+                       data-auth-download="${item.id}" data-auth-download-owner="${escapeAttr(this.owner)}"
+                       download="lightstar-codex-auth-${item.id}.zip"
+                       href="${escapeAttr(this.api.downloadURL(this.owner, item.id))}"
+                       title="${I18N.i("codex auth download hint")}"
+                       aria-disabled="true" tabindex="-1">
+                        <i class="bi bi-download" aria-hidden="true"></i>${I18N.i("codex auth download")}
+                    </a>
+                    ${this.testButtonHTML(item)}
+                </div>
             </div>
-            ${this.testButtonHTML(item)}
+            ${this.testSourceHTML(item)}
             <div data-auth-test-result="${item.id}" class="alert text-break d-none mt-2 mb-0 py-2"
                  role="status"></div>`;
     }
@@ -381,6 +426,7 @@ export class CodexAuthPanel {
             this.setActive(String($(event.currentTarget).val() || ""));
         });
         root.on("change.codexauth", "[data-auth-codex-mode]", () => {
+            this.fileSeq++;
             this.testSeq.codex = (this.testSeq.codex || 0) + 1;
             this.clearTestResult("codex");
             this.applyCodexMode();
@@ -406,7 +452,13 @@ export class CodexAuthPanel {
                 event.preventDefault();
             }
         });
-        root.on("change.codexauth", "[data-auth-file]", (event) => this.readFile(event.currentTarget));
+        root.on("click.codexauth", "[data-auth-browse]", () => this.loadAuthFile());
+        root.on("change.codexauth", "[data-auth-file]", (event) => {
+            const input = event.currentTarget;
+            const file = input.files[0];
+            input.value = "";
+            if (file) this.loadAuthFile(file);
+        });
     }
 
     load() {
@@ -805,6 +857,7 @@ export class CodexAuthPanel {
             return;
         }
         if (item.kind === "codex") {
+            this.fileSeq++;
             this.q('[data-auth-key="codex"]').val("");
             this.q('[data-auth-json="codex"]').val("");
             this.q('[data-auth-file="codex"]').val("");
@@ -834,28 +887,39 @@ export class CodexAuthPanel {
         Toast.show("danger", `${I18N.i(message)}: ${V1Api.reason(err || {})}`);
     }
 
-    readFile(input) {
-        const file = input.files && input.files[0];
-        if (!file) {
+    async loadAuthFile(file) {
+        const seq = ++this.fileSeq;
+        const current = () => this.alive && seq === this.fileSeq;
+        let handle;
+        if (!file && typeof window.showOpenFilePicker === "function") {
+            // Browsers cannot start at an arbitrary path. A dedicated ID lets
+            // them remember ~/.codex separately from other file pickers.
+            try {
+                [handle] = await window.showOpenFilePicker({
+                    id: "polarstar-codex-auth",
+                    types: [{description: I18N.i("codex auth file"), accept: {"application/json": [".json"]}}],
+                });
+            } catch (error) {
+                if (error.name === "AbortError") return;
+                // Fall back to a file input if the picker is blocked.
+            }
+            if (!current()) return;
+        }
+        if (!file && !handle) {
+            this.q('[data-auth-file="codex"]')[0].click();
             return;
         }
-        const owner = this.owner;
-        const reader = new FileReader();
-        reader.onload = () => {
-            // A slow file read must not populate a form that was reset for a
-            // different account in the meantime.
-            if (!this.alive || owner !== this.owner) {
-                return;
-            }
-            this.q('[data-auth-json="codex"]').val(String(reader.result || ""));
-        };
-        reader.onerror = () => {
-            if (this.alive && owner === this.owner) {
-                Toast.show("danger", I18N.i("codex auth file read failed"));
-            }
-        };
-        reader.readAsText(file);
-        input.value = "";
+        try {
+            if (handle) file = await handle.getFile();
+            const content = await file.text();
+            // A reset, account change or newer selection invalidates this read.
+            if (!current()) return;
+            this.q('[data-auth-json="codex"]').val(content);
+            this.testSeq.codex = (this.testSeq.codex || 0) + 1;
+            this.clearTestResult("codex");
+        } catch {
+            if (current()) Toast.show("danger", I18N.i("codex auth file read failed"));
+        }
     }
 
     destroy() {

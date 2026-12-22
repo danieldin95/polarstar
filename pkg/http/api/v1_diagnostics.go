@@ -23,6 +23,7 @@ import (
 type DiagnosticsV1 struct{}
 
 func (DiagnosticsV1) Router(router *mux.Router) {
+	router.HandleFunc("/api/v1/instance/{id}/bootstrap/runs/{run}", DiagnosticsV1{}.TestRun).Methods("GET", "POST")
 	router.HandleFunc("/api/v1/instance/{id}/diagnostics", DiagnosticsV1{}.Get).Methods("GET")
 	router.HandleFunc("/api/v1/environment/{name}/diagnostics", DiagnosticsV1{}.Environment).Methods("GET")
 	router.HandleFunc("/api/v1/instance/{id}/bootstrap/rerun", DiagnosticsV1{}.Rerun).Methods("POST")
@@ -194,13 +195,7 @@ func rerunBootstrap(w http.ResponseWriter, dom *compute.Domain, environment sche
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_project", err.Error())
 		return
 	}
-	if _, err := dom.GuestExec(command); err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "guest-exec") {
-			ErrorJson(w, http.StatusConflict, "guest_exec_disabled",
-				"guest-exec is disabled by the guest agent; enable it in the guest to rerun the bootstrap")
-			return
-		}
-		ErrorJson(w, http.StatusConflict, "rerun_bootstrap", err.Error())
+	if !launchBootstrap(w, dom, bootstrap.LockedRerun(command)) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

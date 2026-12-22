@@ -1,3 +1,4 @@
+import {selectPrivateNetwork} from "../common/networkchoice.js";
 import {FormModalWid} from "../form/formmodal.js";
 import {BridgeApi} from "../../api/bridgeapi.js";
 import {SRIOVApi} from "../../api/sriovapi.js";
@@ -52,6 +53,7 @@ export class InterfaceCreateWid extends FormModalWid {
             new BridgeApi().list(({resp}) => done(resp)));
         const selector = this.view.find("[data-bridge-source]").empty();
         selector.append(new Option(I18N.i("loading bridges"), ""));
+        selector.on("change", () => this.syncMode());
         listBridges((items) => {
             selector.empty();
             for (const item of items || []) {
@@ -60,7 +62,11 @@ export class InterfaceCreateWid extends FormModalWid {
                 option.dataset.network = item.network || "";
                 selector.append(option);
             }
-            if (!selector.val()) selector.append(new Option(I18N.i("no available networks"), ""));
+            if (selector.children().length) {
+                selectPrivateNetwork(selector);
+            } else {
+                selector.append(new Option(I18N.i("no available networks"), ""));
+            }
             this.syncMode();
         });
         if (this.props.allowHostdev === false) {

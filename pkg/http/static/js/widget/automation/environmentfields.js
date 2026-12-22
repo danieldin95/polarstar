@@ -7,48 +7,96 @@ export function visibilitySelect(id) {
     </select>`;
 }
 
-// Both dialogs use the manager's catalog. Login keys contain public text,
-// while repository deploy keys must be referenced by name.
-export function environmentKeys(secrets) {
-    const items = (Array.isArray(secrets) ? secrets : [])
-        .filter((item) => item && item.name);
-    const deployKeys = new Map();
-    for (const item of items) {
-        if (String(item.type || "") !== "ssh_deploy_key") {
-            continue;
-        }
-        const name = String(item.name);
-        const nodes = deployKeys.get(name) || [];
-        if (item.node) {
-            nodes.push(String(item.node));
-        }
-        deployKeys.set(name, nodes);
+const nodeOrder = new Intl.Collator(undefined, {numeric: true});
+
+// Count distinct catalog nodes, never rows. Do not infer cluster size from
+// the resources returned: some nodes may have no entries for this account.
+function groupResources(response, identity, placementNodes) {
+    const {items, metadata} = response || {};
+    const groups = new Map();
+    for (const item of items || []) {
+        if (!item?.name) continue;
+        const id = identity(item);
+        if (!id) continue;
+        if (!groups.has(id)) groups.set(id, {nodes: new Set(), items: []});
+        const group = groups.get(id);
+        if (item.node) group.nodes.add(String(item.node));
+        group.items.push(item);
     }
-    const projectKeys = [];
-    for (const [name, nodes] of deployKeys) {
-        const suffix = nodes.length ? ` · ${nodes.join(", ")}` : "";
-        projectKeys.push({name, label: `${name}${suffix}`});
-    }
-    projectKeys.sort((a, b) => a.label.localeCompare(b.label));
-    const savedKeys = [];
-    const seen = new Set();
-    for (const item of items) {
-        if (String(item.type || "") !== "ssh_public_key" || !item.publicKey) {
-            continue;
-        }
-        const publicKey = String(item.publicKey);
-        if (seen.has(publicKey)) {
-            continue;
-        }
-        seen.add(publicKey);
-        let label = String(item.name);
-        if (item.node) {
-            label = `${label} · ${String(item.node)}`;
-        }
-        savedKeys.push({name: label, publicKey, type: "ssh_public_key"});
+    const total = new Set(metadata?.nodes?.map(n => n.node) || placementNodes || []);
+    const partial = !!(metadata?.partial || metadata?.stale);
+    return Array.from(groups, ([name, group]) => {
+        const nodes = [...group.nodes].sort(nodeOrder.compare);
+        const all = !partial && total.size === nodes.length && nodes.every(n => total.has(n));
+        const summary = nodes.length <= 2 ? nodes.join(", ") : all ? I18N.i("resource all nodes")
+            : I18N.i("resource node count").replace("{count}", nodes.length);
+        return {name, nodes, items: group.items, partial, summary};
+    });
+}
+
+export function environmentSources(response, prefix = "", placementNodes) {
+    return groupResources(response, item => prefix + item.name, placementNodes).map(group => {
+        const {name, nodes, items, summary, partial} = group;
+        const arch = [...new Set(items.map(item => item.arch).filter(Boolean))].sort().join(" / ");
+        const label = [sourceLabel(name), arch, summary].filter(Boolean).join(" · ");
+        return {name, label, nodes, partial};
+    });
+}
+
+// A deploy key is referenced by name. Login keys are copied as public text,
+// so their node list describes their origin, not a placement constraint.
+export function environmentKeys(response, placementNodes) {
+    const groups = identity => groupResources(response, identity, placementNodes);
+    const projectKeys = groups(item => item.type === "ssh_deploy_key" && item.name)
+        .map(({name, summary, nodes, partial}) => ({
+            name, label: [name, summary].filter(Boolean).join(" · "), nodes, partial,
+        }));
+    projectKeys.sort((a, b) => a.name.localeCompare(b.name));
+    const savedKeys = groups(item => item.type === "ssh_public_key" && item.publicKey)
+        .map(({name: publicKey, items, nodes, partial, summary}) => {
+            const aliases = [...new Set(items.map(item => item.name))].sort();
+            const name = [aliases.join(" / "), summary].filter(Boolean).join(" · ");
+            return {name, publicKey, fingerprint: items[0].fingerprint, type: "ssh_public_key", nodes, partial};
+        });
+    // Different public keys can share both a name and a node count.
+    const counts = new Map();
+    for (const key of savedKeys) counts.set(key.name, (counts.get(key.name) || 0) + 1);
+    for (const key of savedKeys) {
+        if (counts.get(key.name) > 1) key.name += " · " + (key.fingerprint || key.nodes[0]);
     }
     savedKeys.sort((a, b) => a.name.localeCompare(b.name));
     return {projectKeys, savedKeys};
+}
+
+// The select retains the original API value. Keep the potentially long list
+// outside the native popup and insert catalog text only via textContent.
+export function bindResourceNodes(select, entries, placement, anchor = select) {
+    const lookup = new Map(entries.map(entry => [entry.name, entry]));
+    const info = $('<div class="env-resource-nodes small mt-1" hidden>');
+    anchor.next(".env-resource-nodes").remove();
+    anchor.after(info);
+    const update = () => {
+        const entry = select.is("[data-saved-ssh-key]") ? entries[select.prop("selectedIndex")] : lookup.get(select.val());
+        info.empty().prop("hidden", !entry?.nodes?.length);
+        if (!entry?.nodes?.length) return;
+        const details = $("<details>").appendTo(info);
+        $("<summary>").text(I18N.i(entry.publicKey ? "resource key origins" : "resource view nodes")).appendTo(details);
+        $("<div>").text(entry.nodes.join(", ")).appendTo(details);
+        const targets = [...new Set(placement?.map((_, el) => el.value).get().filter(Boolean))];
+        if (entry.partial) {
+            $("<span class='text-warning'>").text(I18N.i("resource partial catalog")).prependTo(info);
+        } else if (targets.length) {
+            const missing = targets.filter(node => !entry.nodes.includes(node));
+            const status = $("<span>").prependTo(info);
+            if (missing.length) {
+                status.addClass("text-warning").text(I18N.i("resource not listed").replace("{nodes}", missing.join(", ")));
+            } else {
+                status.addClass("text-success").text(I18N.i("resource on selected nodes"));
+            }
+        }
+    };
+    select.off("change.resourceNodes").on("change.resourceNodes", update);
+    update();
 }
 
 export function formatInstanceLabels(labels, editable = false) {
@@ -86,7 +134,7 @@ export function sourceLabel(value) {
     return value.startsWith(IMAGE_PREFIX) ? I18N.i("image") + " · " + value.slice(IMAGE_PREFIX.length) : value;
 }
 
-export function fillKeySelect(select, placeholder, keys) {
+export function fillKeySelect(select, placeholder, keys, placement) {
     const current = String(select.val() || "");
     select.empty().append(new Option(placeholder, ""));
     for (const key of keys) {
@@ -104,6 +152,7 @@ export function fillKeySelect(select, placeholder, keys) {
         select.val("");
     }
     select.prop("disabled", false);
+    bindResourceNodes(select, keys, placement);
 }
 
 export function isSSHRepository(value) {

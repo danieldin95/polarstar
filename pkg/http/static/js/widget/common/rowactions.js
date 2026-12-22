@@ -4,7 +4,7 @@
 // existing delegated [data-action] handlers and their row context.
 let opened = null;
 
-function close() {
+export function closeRowActionMenu() {
     if (!opened) {
         return;
     }
@@ -33,10 +33,10 @@ function toggle(button) {
         return;
     }
     if (opened && opened.button[0] === button[0]) {
-        close();
+        closeRowActionMenu();
         return;
     }
-    close();
+    closeRowActionMenu();
     menu.removeAttr("hidden").addClass("show");
     button.attr("aria-expanded", "true");
     place(button, menu);
@@ -52,20 +52,20 @@ export function bindRowActionMenus() {
             toggle($(this));
         })
         .off("click.polarstar-rowmenu", ".table-row-menu [data-action]")
-        .on("click.polarstar-rowmenu", ".table-row-menu [data-action]", () => close())
+        .on("click.polarstar-rowmenu", ".table-row-menu [data-action]", () => closeRowActionMenu())
         .off("click.polarstar-rowmenu-outside")
         .on("click.polarstar-rowmenu-outside", (e) => {
             if (!$(e.target).closest(".table-row-actions").length) {
-                close();
+                closeRowActionMenu();
             }
         })
         .off("keydown.polarstar-rowmenu")
         .on("keydown.polarstar-rowmenu", (e) => {
             if (e.key === "Escape") {
-                close();
+                closeRowActionMenu();
             }
         });
     $(window)
         .off("resize.polarstar-rowmenu scroll.polarstar-rowmenu")
-        .on("resize.polarstar-rowmenu scroll.polarstar-rowmenu", () => close());
+        .on("resize.polarstar-rowmenu scroll.polarstar-rowmenu", () => closeRowActionMenu());
 }

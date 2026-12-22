@@ -126,6 +126,10 @@ func nodeNameFromProxy(r *http.Request) string {
 
 func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target string) (proxyResourceRef, schema.User, bool) {
 	ref := proxyResourceRefFor(target, r)
+	if strings.Contains(target, "/bootstrap/runs/") {
+		ErrorJson(w, http.StatusForbidden, "forbidden", "use the environment bootstrap API")
+		return ref, schema.User{}, false
+	}
 	user, ok := GetUser(r)
 	if !ok {
 		ErrorJson(w, http.StatusUnauthorized, "unauthorized", "authentication required")
@@ -638,6 +642,9 @@ func proxyRerunCatalogAuth(nodeName, target string) (auth *schema.CatalogAuthExp
 			}
 			if !matched {
 				continue
+			}
+			if err := checkStoredDeploymentKeys(record, nodeName); err != nil {
+				return nil, true, err
 			}
 			if service.Manager.CatalogAuths == nil {
 				return nil, true, fmt.Errorf("catalog auth store is not available for environment %q", record.Name)

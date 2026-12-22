@@ -3,7 +3,7 @@ import {CollapseWid} from "../widget/collapse.js";
 import {DataStoreApi} from "../api/datastoresapi.js";
 import {PoolCtl as PoolController} from "../controller/poolctl.js";
 import {Api} from "../api/api.js";
-import {VolumeRemoveWid} from "../widget/volume/volumeremove.js";
+import {confirmVolumeRemoval} from "../widget/volume/volumeremove.js";
 import {VolumeApi} from "../api/volumeapi.js";
 import {I18N} from "../lib/i18n.js";
 import {formatClock} from "../lib/time.js";
@@ -55,12 +55,7 @@ export class Pool extends Container {
                 id: this.id("#volumes"),
                 upload: "#uploadPoolModal",
                 onRemove: (objs) => {
-                    new VolumeRemoveWid({
-                        id: this.id('#removeVolModal'),
-                        name: objs.uuids,
-                    }).onsubmit((e) => {
-                        new VolumeApi(objs).delete();
-                    });
+                    confirmVolumeRemoval(this.id('#removeVolModal'), new VolumeApi(objs));
                 }
             },
             upload: '#uploadStoreModal',

@@ -1,9 +1,11 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Log in - LightStar</title>
     <link rel="icon" type="image/svg+xml" href="/static/images/favicon.svg">
+    <script src="/static/js/polarstar-theme.js" data-theme-key="lightstar.login.theme"></script>
     <!-- Bootstrap CSS -->
     <link rel="stylesheet" href="/static/asset/bootstrap/4.0.0/css/bootstrap.css">
     <link rel="stylesheet" href="/static/asset/bootstrap-icons-1.5.0/bootstrap-icons.css">
@@ -13,6 +15,8 @@
 </head>
 
 <body>
+<object class="login-scene" data="/static/images/login-ink.svg" type="image/svg+xml" aria-hidden="true" tabindex="-1"></object>
+<p class="login-verse" lang="zh-CN"><span>孤舟蓑笠翁</span><span>独钓寒江雪</span></p>
 <div class="container">
     <div class="card-no-border notice">
         {{ if ne .Error "" }}

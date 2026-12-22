@@ -1,3 +1,4 @@
+import {removeVolume} from "../widget/volume/volumeremove.js";
 import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
 import {sharedReadOnly} from "../widget/common/visibility.js";
 import {I18N} from "../lib/i18n.js";
@@ -558,16 +559,17 @@ export class DataStoreDetail extends PolarStarPage {
         if (items.length === 0 || this.volumeBusy) {
             return;
         }
+        const directory = this.volumeDirectory;
         this.confirm({
             title: "confirm delete volume",
             prompt: "are you sure you want to delete",
             name: this.batchName(items),
             hint: "delete volume warning",
-        }, () => this.runDeleteVolumes(items));
+        }, () => this.runDeleteVolumes(items, directory));
     }
 
     // Sequential like the list pages: one request per volume, then a summary.
-    runDeleteVolumes(items) {
+    runDeleteVolumes(items, directory) {
         this.volumeBusy = true;
         this.volumeUpdateBar();
         let ok = 0;
@@ -592,7 +594,11 @@ export class DataStoreDetail extends PolarStarPage {
                 return;
             }
             const item = items[index];
-            this.api.deleteVolume(this.name, item.name, this.node, this.volumeDirectory, () => {
+            const path = [this.node, this.name, directory, item.name].filter(Boolean).join("/");
+            const send = (force, done, fail) => {
+                if (this.alive) this.api.deleteVolume(this.name, item.name, this.node, directory, done, fail, force);
+            };
+            removeVolume(this.id("#confirm-modal"), path, send, () => {
                 ok += 1;
                 next(index + 1);
             }, (err) => {

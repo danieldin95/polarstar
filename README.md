@@ -4,55 +4,88 @@
 
 **让开发测试更简单，让每次交付更可靠**
 
-PolarStar 是基于 KVM 和 libvirt 的多节点开发测试环境平台。选好镜像和 Git 仓库，就能按需创建开发机，也能用项目样例部署 Kubernetes、OVN 和 PostgreSQL 测试环境。开发者可以通过 VPN 接入私网，用 SSH 登录实例。CI 和 AI Agent 可以通过 API 检查启动结果、收集日志并回收环境。
+PolarStar 基于 KVM 和 libvirt，为每个项目创建独立的开发测试环境。把 Git 仓库、虚拟机规格和私网配置保存为一套环境参数，就能为不同分支分别部署，也能在同一台测试机上定时拉取代码、运行测试并归档日志。
 
-> **单机环境**可直接使用 **LightStar**。PolarStar 统一管理多个节点，支持跨主机调度、镜像分发和私有网络。
+[快速上手](#快速上手) · [创建项目环境](#创建第一个项目环境) · [定时重跑测试](#定时重跑测试) · [部署集群](#部署集群) · [接入网络](#接入网络) · [文档索引](docs/README.md)
 
-[快速上手](#快速上手) · [部署集群](#部署集群) · [接入网络](#接入网络) · [Dashboard 指南](docs/dashboard.zh-CN.md) · [文档索引](docs/README.md)
-
-![PolarStar 仪表盘示例，展示两个节点的健康状态、跨节点运行的 Kubernetes 实例和存储用量](misc/images/polarstar-dashboard.zh-CN.png)
-
-## 从代码到可用环境
-
-| 场景 | PolarStar 可以做什么 |
-| --- | --- |
-| 个人开发 | 从模板或镜像创建虚拟机，注入 SSH 公钥，首次启动时克隆仓库并执行初始化命令。 |
-| 多机联调 | 把服务端、客户端和数据库放进同一个环境，分别选择节点、镜像和私有网络，跨宿主机通信。 |
-| 远程开发 | 通过 OpenVPN 访问已授权的实例，用私网地址登录，无需为每台虚拟机开放公网 SSH 端口。 |
-| CI 与 AI Agent 测试 | 用限权令牌创建环境，跟踪任务，读取引导日志和诊断结果，按需下载证据包。 |
-| 资源管理 | 在 Dashboard 管理虚拟机、快照、网络和存储，按环境设置有效期，自动回收过期资源。 |
+![PolarStar 仪表盘示例，展示两台宿主机上的六台虚拟机、项目部署状态和存储用量](misc/images/polarstar-dashboard.zh-CN.png)
 
 ## 快速上手
 
-在已安装 KVM、libvirt 和 Docker Compose 的 Linux 主机上运行以下命令。节点容器默认同时启动内嵌的 PolarStar 管理面。
+**LightStar** 在每台宿主机上管理虚拟机、快照、网络和存储。**PolarStar** 负责跨节点调度、镜像分发和项目部署。以下命令在已有 KVM、libvirt 和 Docker Compose 的 Linux 主机上启动一个 LightStar 节点及其内嵌的 PolarStar 管理面。
 
 ```bash
 git clone https://github.com/danieldin95/lightstar.git
 cd lightstar
-docker build -f docker/Dockerfile -t lightstar:2.1.0 .
 LIGHTSTAR_SOCKET=/var/run/libvirt \
-  docker compose -f docker/docker-compose.yml up -d --no-build lightstar
+  docker compose -f docker/docker-compose.yml up -d --build lightstar
 ```
 
-内嵌 PolarStar 首次启动会创建独立的管理员账号。若未预置管理面账号文件，执行以下命令设置密码，并保存命令输出。
+节点和管理面各有独立的 `admin` 账号。全新安装时，等容器启动后分别设置密码。每条命令只显示一次新密码，请分开保存。如果已配置账号，请跳过对应命令。重置密码会使该账号的现有会话失效。
 
 ```bash
+# LightStar 节点
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar --generate
+# 内嵌 PolarStar 管理面
 docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 ```
 
-- **PolarStar 多节点管理** · 打开 `http://<宿主机>:10011/ui`，使用各节点签发的 `admin` 令牌[注册节点](docker/README.zh-CN.md#polarstar集群管理面容器)，包括本机。
-- **LightStar 单机环境** · 打开 `http://<宿主机>:10010/ui`，直接管理本机资源。
+| 入口 | 登录地址 | 登录后 |
+| --- | --- | --- |
+| LightStar | `http://<宿主机>:10010/ui` | 直接管理本机资源。只做单机管理可从这里开始。 |
+| PolarStar | `http://<宿主机>:10011/ui` | 在 **集群** 中注册节点，再到 **环境** 部署项目。 |
 
-已配置证书时使用 HTTPS。首次登录后请立即修改管理员密码。初始登录、数据目录和独立部署步骤见[容器部署指南](docker/README.zh-CN.md)。
+已配置证书时使用 HTTPS。数据目录、证书和独立管理面的配置见[容器部署指南](docker/README.zh-CN.md)。
+
+<details>
+<summary>查看 PolarStar 登录页</summary>
+
+![PolarStar 深色主题登录页，可使用密码或访问令牌登录](misc/images/polarstar-login.zh-CN.png)
+
+</details>
+
+### 注册部署节点
+
+内嵌管理面会显示 `localhost`，但项目部署只调度已注册的节点。**要在本机部署项目，也需要用本机的网络地址注册一次。**
+
+在每台目标宿主机上运行以下命令，输入该 **LightStar 节点** 的管理员密码。示例签发的令牌有效期为 30 天，到期前请在管理面更新。
+
+```bash
+docker exec -it lightstar bash -c '
+  read -rsp "LightStar admin password: " LIGHTSTAR_PASSWORD && echo &&
+  export LIGHTSTAR_PASSWORD &&
+  starctl --url http://127.0.0.1:10010 token create polarstar-node --scope admin --expires 720h
+'
+```
+
+在 PolarStar 的 **集群** 页添加节点，填写名称（如 `node-a`）、管理面可达的节点地址（如 `http://10.0.0.11:10010`）和上一步输出的 `token`。等节点状态变为 **就绪** 后再部署。
 
 ## 创建第一个项目环境
 
-1. 在 PolarStar 的 **资源目录** 注册支持 cloud-init 的镜像，或使用已有模板。
-2. 打开 **环境 → 环境参数 → 创建环境**，填写环境名和 Git 仓库地址。首个实例名留空时沿用环境名。私有仓库可选择部署密钥。
-3. 按需添加实例和最多 3 个私有 VXLAN 网络。网络默认连接全部实例，可分别勾选。保存环境参数。
-4. 在 **项目部署 → 添加部署** 选择刚保存的参数，点击 **下一步**，检查设置后点击 **部署**。打开部署详情，点击实例旁的 **引导日志** 查看控制台输出。
+在 **环境参数** 中保存配置后，每次 **项目部署** 都会使用一份独立的参数副本。例如，可以用同一套配置分别部署主分支和待合并分支，同时运行两套环境。
 
-新环境默认保留 **365 天**。到期前 7 天，列表和详情页会提醒续约。每次续约可从当天起保留最多 365 天。**过期后会自动删除环境及其实例**，需长期保留的数据请提前导出。
+1. **准备镜像。** 在 **资源目录** 注册支持 cloud-init 的镜像，或选用已有模板。确认目标节点上有所需的镜像、模板和密钥。
+2. **保存参数。** 打开 **环境 → 环境参数 → 创建环境**，填写环境名和 Git 仓库地址。通过 SSH 拉取代码时需选择部署密钥。登录虚拟机的 SSH 公钥在客户机配置中单独添加。按需添加实例和最多 3 个私有 VXLAN 网络。也可以点击 **从 Git 导入**，读取仓库根目录下的 `env.<项目名>.json`。
+3. **部署实例。** 在 **项目部署 → 添加部署** 中选择参数，点击 **下一步**。填写部署名，确认分支、实例和节点。默认自动放置实例，也可为每台实例指定节点。点击 **部署** 后才会创建虚拟机。
+4. **检查结果。** 打开部署详情，在 **已部署实例** 中核对节点、IP 和运行状态。点击 **引导日志** 查看控制台输出、代码检出和初始化过程。
+
+![跨节点部署示例，api-test 和 build-runner 通过 test-net 通信，可分别查看日志、设置定时重跑或通过 SSH 接入](misc/images/polarstar-deployment.zh-CN.png)
+
+**团队复用。** 将环境参数设为 **公开**，有部署权限的同事即可创建自己的私有部署。只想让一位同事查看时，选择 **私有 → 共享给**。参数与部署分别设置[可见性](docs/visibility.md)。
+
+**到期回收。** 未指定有效期时，部署向导默认填入 **3 天**。请在部署详情中核对到期时间，每次续期最远可选当天起 365 天。**到期后平台会自动删除部署及其实例**，请提前导出需要保留的数据。
+
+## 定时重跑测试
+
+例如，要让上图的 `build-runner` 每天凌晨 2 点测试 `main` 分支，可以直接复用这台虚拟机。
+
+1. 将[测试脚本](docs/automation/templates/star-auto/README.md)放在项目的 `.star/auto/` 目录或独立的自动化仓库中。部署时留空 **创建后命令**，使用默认执行流程。
+2. 确保实例正在运行，且 QEMU Guest Agent 支持 `guest-exec`。点击实例旁的 **定时重跑**，可先用 **立即运行** 试跑。
+3. 选择 **每天**、`02:00` 和 `Asia/Shanghai`，核对接下来三次执行时间，点击 **保存并启用**。
+
+![定时重跑示例，展示每日计划、三次运行的提交号、测试结果、日志和 AI 复核报告](misc/images/polarstar-schedule.zh-CN.png)
+
+每轮都会重新检出代码。若测试失败，可在 **运行历史** 中按提交号筛选，打开 `star-auto.log` 查看用例输出。遇到检出或初始化问题时，先看 `bootstrap.log`。如生成了 AI 复核报告，可下载 `ai-report.md`。计划不会自动开机或续期。详见[调度规则、归档期限和 API](docs/bootstrap-schedule.md)。
 
 ## 部署集群
 
@@ -64,7 +97,7 @@ docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager
 | Kubernetes + OVN | 每台虚拟机安装 Open vSwitch，在 Kubernetes 中部署 OVN。Pod 网络仍使用 Flannel | OVN 控制面是否就绪、各节点是否注册为 Chassis | `ovn/auto` |
 | PostgreSQL 16 | 3 台虚拟机直接运行 PostgreSQL、Patroni 和 etcd，组成一主两备集群 | 流复制、主库故障切换和客户端重连 | `postgresql/auto` |
 
-在 **环境 → 环境参数 → 创建环境** 中将项目仓库设为 `git@github.com:danieldin95/polar-env.git`，按[项目环境指南](docs/project-enviroment.md)填写实例标签和私有 VXLAN 网段。每套集群只需填写一次 **创建后命令**。实例启动后，查看各自的引导日志并检查集群状态。
+在 **环境 → 环境参数 → 创建环境** 中将项目仓库设为 `git@github.com:danieldin95/polar-env.git`，按[项目环境指南](docs/project-enviroment.md)填写实例标签和私有 VXLAN 网段。选择部署密钥，并在 **创建后命令** 中填入表中对应的命令。自定义命令会替代定时重跑所需的默认执行流程。实例启动后，查看各自的引导日志并检查集群状态。
 
 Kubernetes 已在两台宿主机上完成部署验证，OVN 已在单台宿主机的两台虚拟机上验证。**PostgreSQL 部署脚本目前仅通过离线测试**，请在隔离的测试环境中使用。
 
@@ -77,6 +110,8 @@ Kubernetes 已在两台宿主机上完成部署验证，OVN 已在单台宿主�
 3. 将配置导入 OpenVPN 客户端，连接后使用实例在 `private` 网络上的 IP 地址和 SSH 密钥登录。配置文件含个人凭据，请勿共享。
 
 ## 文档与工具
+
+CI 和 AI Agent 可以使用管理面签发的 `env-automation` 令牌创建环境、跟踪任务、收集日志并回收资源。
 
 - **使用与部署** · [Dashboard](docs/dashboard.zh-CN.md) · [二进制安装](dist/README.zh-CN.md) · [跨节点网络](docs/vxlan-mesh.md)
 - **接入自动化** · [starctl CLI](docs/cli.md) · [Python SDK](python/README.md) · [API 与权限](docs/api-permissions.md) · [CI 示例](docs/automation.md) · [Agent 技能](docs/automation/README.md)

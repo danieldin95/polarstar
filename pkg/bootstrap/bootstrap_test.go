@@ -1621,30 +1621,51 @@ printf '[查看完整 Markdown 验证报告](%s)\n' "$report" > "$2"
 	}
 }
 
-func TestDefaultPostCreateAnalysisFailureOnlyWarns(t *testing.T) {
-	work := t.TempDir()
-	bootLog := filepath.Join(work, "bootstrap.log")
-	run := runDefaultPostCreateProject(t, map[string]string{
-		"LIGHTSTAR_ANALYZE":         "1",
-		"LIGHTSTAR_HARNESS_INSTALL": "0",
-		"LIGHTSTAR_BOOTSTRAP_LOG":   bootLog,
-		"LIGHTSTAR_AI_LOG":          filepath.Join(work, "ai.log"),
-	}, map[string]string{
-		"codex": "#!/bin/sh\ncat >/dev/null\nexit 1\n",
-	}, nil)
-	if run.Err != nil {
-		t.Fatalf("analysis failure changed the runner exit: %v\n%s", run.Err, run.Output)
-	}
-	for _, want := range []string{
-		"case-ran", "test-auto_RESULT rc=0",
-		"warn: ai: codex analysis failed rc=1",
+func TestDefaultPostCreateAnalysisFailureReport(t *testing.T) {
+	for _, tc := range []struct {
+		name, shim, rc, reason string
+	}{
+		{"reused token", "echo '401 Unauthorized: refresh token was already used'; exit 1", "1", "刷新令牌已被使用"},
+		{"auth", "echo '401 Unauthorized'; exit 1", "1", "认证失败"},
+		{"forbidden", "echo '403 Forbidden'; exit 1", "1", "拒绝访问"},
+		{"rate limit", "echo '429 Too Many Requests'; exit 1", "1", "请求频率受限"},
+		{"network", "echo 'Connection refused'; exit 1", "1", "连接模型服务失败"},
+		{"timeout", "echo 'request timed out'; exit 124", "124", "复核超时"},
+		{"unknown", "exit 9", "9", "未完成复核"},
+		{"empty", "exit 0", "0", "没有生成报告正文"},
+		{"partial", "echo partial-evidence > .star/ai-report.md; exit 1", "1", "可能不完整"},
 	} {
-		if !strings.Contains(run.Output, want) {
-			t.Fatalf("output missing %q:\n%s", want, run.Output)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(run.Repo, ".star", "ai-report.md")); !os.IsNotExist(err) {
-		t.Fatalf("report exists after failed analysis: %v", err)
+		t.Run(tc.name, func(t *testing.T) {
+			aiLog := filepath.Join(t.TempDir(), "star-ai.log")
+			shim := "#!/bin/sh\ncat >/dev/null\necho 'Authorization: Bearer do-not-publish' >&2\n" + tc.shim + "\n"
+			run := runDefaultPostCreateProject(t, map[string]string{
+				"LIGHTSTAR_ANALYZE":         "1",
+				"LIGHTSTAR_HARNESS_INSTALL": "0",
+				"LIGHTSTAR_AI_LOG":          aiLog,
+			}, map[string]string{"codex": shim}, map[string]string{"30-case.sh": "#!/bin/sh\nexit 2\n"})
+			if run.Err != nil || !strings.Contains(run.Output, "test-auto_RESULT rc=2") || !strings.Contains(run.Output, "warn: ai:") {
+				t.Fatalf("runner: %v\n%s", run.Err, run.Output)
+			}
+			content, err := os.ReadFile(filepath.Join(run.Repo, ".star", "ai-report.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := string(content)
+			for _, want := range []string{"UNCONFIRMED", tc.reason, "测试退出码：`rc=2`", "AI 复核退出码：`rc=" + tc.rc + "`", aiLog} {
+				if !strings.Contains(report, want) {
+					t.Errorf("missing %q in %q", want, report)
+				}
+			}
+			if tc.name == "partial" && !strings.Contains(report, "partial-evidence") {
+				t.Errorf("lost partial report: %q", report)
+			}
+			if strings.Contains(report+run.Output, "do-not-publish") {
+				t.Error("leaked raw AI log")
+			}
+			if files, _ := filepath.Glob(filepath.Join(run.Repo, ".star", "ai-reply.*")); len(files) != 0 {
+				t.Errorf("left temporary replies: %v", files)
+			}
+		})
 	}
 }
 
@@ -1660,6 +1681,9 @@ func TestDefaultPostCreateAnalysisCanBeDisabled(t *testing.T) {
 	}
 	if !strings.Contains(run.Output, "ai: analysis skipped") {
 		t.Fatalf("skip message missing:\n%s", run.Output)
+	}
+	if _, err := os.Stat(filepath.Join(run.Repo, ".star", "ai-report.md")); !os.IsNotExist(err) {
+		t.Fatalf("disabled review produced a report: %v", err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("codex was called while analysis was disabled: %v", err)

@@ -12,7 +12,7 @@ import (
 // The ledger tracks provisioning and owns the resources needed for logs,
 // reruns and deletion. Derive readiness on the response copies only, so a
 // guest-side failure never triggers provisioning rollback or create retry.
-func enrichEnvironmentBootstrap(ctx context.Context, items []schema.ClusterEnvironment, timeout time.Duration) {
+func enrichEnvironmentBootstrap(ctx context.Context, items []schema.ClusterEnvironment, timeout time.Duration, includeIP bool) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// Bound fan-out across the whole visible page, including multi-node ENVs.
@@ -55,6 +55,9 @@ func enrichEnvironmentBootstrap(ctx context.Context, items []schema.ClusterEnvir
 					status = &parsed
 				}
 				member.Bootstrap = status
+				if includeIP && member.IP == "" && len(member.IPs) == 0 {
+					member.IP = target.liveIP(ctx)
+				}
 			})
 		}
 	}

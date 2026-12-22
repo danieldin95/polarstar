@@ -329,6 +329,23 @@ function downloadOpenVPN(page, onDownloaded) {
         <div class="modal-content">
           <div class="modal-header"><strong id="ol-download-title">{{'ol download' | i}}</strong></div>
           <div class="modal-body">
+            <fieldset class="mb-3">
+              <legend class="h6">{{'ol profile format' | i}}</legend>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="radio" name="ol-format" id="ol-inline" value="inline" checked>
+                <label class="form-check-label" for="ol-inline">
+                  <strong>{{'ol inline' | i}}</strong> · polar.ovpn
+                  <span class="d-block small text-muted">{{'ol inline hint' | i}}</span>
+                </label>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="ol-format" id="ol-compatible" value="compatible">
+                <label class="form-check-label" for="ol-compatible">
+                  <strong>{{'ol compatible' | i}}</strong> · polar.zip
+                  <span class="d-block small text-muted">{{'ol compatible hint' | i}}</span>
+                </label>
+              </div>
+            </fieldset>
             <p>{{'ol rotate' | i}}</p>
             <p class="mb-0 text-warning">{{'ol protect' | i}}</p>
             <div id="ol-download-error" class="text-danger mt-2" role="alert"></div>
@@ -342,17 +359,21 @@ function downloadOpenVPN(page, onDownloaded) {
     dialog.one("hidden.bs.modal", () => dialog.modal("dispose").remove())
         .modal({backdrop: "static", keyboard: false});
     dialog.find("#ol-issue").on("click", async () => {
-        dialog.find("button").prop("disabled", true);
+        const compatible = dialog.find("#ol-compatible").is(":checked");
+        const path = "/cluster/openlan/profile" + (compatible ? "?format=compatible" : "");
+        const type = compatible ? "application/zip" : "application/x-openvpn-profile";
+        const download = compatible ? "polar.zip" : "polar.ovpn";
+        dialog.find("button, input").prop("disabled", true);
         try {
-            const response = await fetch(page.api.url("/cluster/openlan/profile"), {
+            const response = await fetch(page.api.url(path), {
                 method: "POST", headers: {"X-PolarStar-Profile": "rotate"}, cache: "no-store", redirect: "error",
             });
-            if (!response.ok || !response.headers.get("Content-Type")?.startsWith("application/x-openvpn-profile")) {
+            if (!response.ok || response.headers.get("Content-Type")?.split(";")[0].trim() !== type) {
                 const data = await response.json().catch(() => ({}));
                 throw new Error(data.error?.message || I18N.i("ol unavailable"));
             }
             const href = URL.createObjectURL(await response.blob());
-            const link = $("<a>").attr({href, download: "polar.ovpn"}).appendTo(document.body);
+            const link = $("<a>").attr({href, download}).appendTo(document.body);
             link[0].click();
             link.remove();
             setTimeout(() => URL.revokeObjectURL(href), 30000);
@@ -360,7 +381,7 @@ function downloadOpenVPN(page, onDownloaded) {
             onDownloaded();
         } catch (err) {
             dialog.find("#ol-download-error").text(err.message);
-            dialog.find("button").prop("disabled", false);
+            dialog.find("button, input").prop("disabled", false);
         }
     });
 }

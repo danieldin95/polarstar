@@ -1,3 +1,6 @@
+import {osFamilyOptions, selectOSFamily} from "../lib/osfamily.js";
+import {bindSizePresets} from "../widget/common/sizepresets.js";
+import {selectPrivateNetwork} from "../widget/common/networkchoice.js";
 import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
 import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {clearTemplatePassword, readTemplatePassword, templatePasswordFields} from "../widget/automation/templatepassword.js";
@@ -13,6 +16,10 @@ import {hideModal} from "../lib/modal.js";
 import {formatTime} from "../lib/time.js";
 import {CodexAuthPanel} from "../widget/common/codexauthpanel.js";
 import {OwnerDialog} from "../widget/common/ownerdialog.js";
+
+function memoryLabel(mib) {
+    return mib == null ? "—" : `${mib / 1024} GiB`;
+}
 
 const TABS = [
     {id: "templates", icon: "bi-file-earmark-code", label: "guest templates"},
@@ -123,8 +130,22 @@ function distributeItemStatus(item) {
     return match ? match[1].toLowerCase() : "";
 }
 
-// Catalog is the manager-wide aggregate view: every row carries the node that
-// owns the template/image/deploy key/task, and there is no node filter.
+// Only group equivalent resources returned by every node. Node-local fields
+// such as storage paths and creation dates can differ after distribution.
+function catalogIdentity(tab, item) {
+    const fields = [item.name, item.owner, !!item.public, item.sharedTo];
+    if (tab === "secrets") {
+        fields.push(item.type, item.fingerprint || item.publicKey);
+    } else {
+        fields.push(item.arch, item.osFamily, item.defaultUser);
+        if (tab === "images") fields.push(item.sha256, item.size, item.format);
+        else fields.push(item.image, item.version, item.defaultCpu, item.defaultMem, item.minDisk,
+            item.consolePasswordSet, item.interfaces);
+    }
+    return JSON.stringify(fields);
+}
+
+// Keep the original node rows for detail, permission checks and all writes.
 export class Catalog extends Container {
     constructor(props) {
         super(props);
@@ -235,6 +256,7 @@ export class Catalog extends Container {
         // dialog is rebuilt into #catalog-detail-host on each open, so its
         // handlers are delegated from that stable host.
         $(this.id("#catalog-body"))
+            .on("click.polarstar", "[data-catalog-expand]", e => this.toggleGroup($(e.currentTarget)))
             .off("click.polarstar", ".js-catalog-detail")
             .on("click.polarstar", ".js-catalog-detail", (e) => {
                 e.preventDefault();
@@ -265,6 +287,16 @@ export class Catalog extends Container {
                 this.onDetailAction("owner");
             });
         if (this.manage) {
+            $(this.id("#catalog-body")).add(this.id("#catalog-detail-host"))
+                .off("click.polarstar", "[data-private-key-download]")
+                .on("click.polarstar", "[data-private-key-download]", e => {
+                    const {name, node} = e.currentTarget.dataset;
+                    if (!window.confirm(`${name} · ${node}\n${I18N.i("confirm private key download")}`)) return;
+                    const link = document.createElement("a");
+                    link.href = `/api/v1/cluster/secrets/${encodeURIComponent(name)}/private-key?node=${encodeURIComponent(node)}`;
+                    link.download = name + ".pem";
+                    link.click();
+                });
             // The per-tab Add button is re-rendered on every load, so the click
             // is delegated from its stable container.
             $(this.id("#catalog-add"))
@@ -379,6 +411,7 @@ export class Catalog extends Container {
     load() {
         const seq = ++this.seq;
         this.items = [];
+        this.catalogNodes = new Set();
         this.errors = [];
         this.partial = false;
         // A reload changes the rows under the selection; never carry a batch
@@ -399,6 +432,9 @@ export class Catalog extends Container {
             this.items = Array.isArray(resp.items) ? resp.items : [];
             this.errors = Array.isArray(resp.errors) ? resp.errors : [];
             this.partial = !!(resp.metadata && resp.metadata.partial);
+            if (this.tab !== "tasks" && !this.partial && !resp.metadata?.stale && !this.errors.length) {
+                this.catalogNodes = new Set((resp.metadata?.nodes || []).map(n => n.node));
+            }
             this.renderBanner();
             this.renderTable();
         };
@@ -416,33 +452,9 @@ export class Catalog extends Container {
         else this.loadCatalogRows(this.tab, done, fail);
     }
 
-    // Search and the combined manager/node task list need the complete set.
-    // Aggregated endpoints return at most 1,000 items per request.
     loadCatalogRows(resource, done, fail, options = {}) {
         const seq = this.seq;
-        const items = [];
-        const errors = new Map();
-        let total;
-        let partial = false;
-        const next = () => this.api[resource]({...options, limit: 1000, offset: items.length}, resp => {
-            if (!this.alive || seq !== this.seq) return;
-            const page = Array.isArray(resp?.items) ? resp.items : [];
-            const meta = resp?.metadata || {};
-            total ??= Number(meta.total) || page.length;
-            partial ||= !!meta.partial;
-            for (const err of resp?.errors || []) errors.set(JSON.stringify(err), err);
-            items.push(...page);
-            if (page.length && items.length < total) {
-                next();
-                return;
-            }
-            done({items, errors: [...errors.values()], metadata: {...meta, partial}});
-        }, err => {
-            if (!items.length) return fail(err);
-            const message = ClusterApi.reason(err || {});
-            done({items, errors: [...errors.values(), {node: "", message}], metadata: {partial: true}});
-        });
-        next();
+        this.api.catalogRows(resource, done, fail, options, () => this.alive && seq === this.seq);
     }
 
     // The auth tab is not an aggregated node catalog: credentials live in the
@@ -1421,12 +1433,20 @@ export class Catalog extends Container {
         return `/api/v1/nodes/${encodeURIComponent(node)}/proxy/api/v1/secret/${encodeURIComponent(name)}/public-key`;
     }
 
+    privateKeyButton(item, dropdown = false) {
+        if (this.tab !== "secrets" || item?.type !== "ssh_deploy_key") return "";
+        const user = $("hyper").attr("user");
+        if (!Permission.has("admin") && !(this.ownerSelf && user && user === item.owner)) return "";
+        return `<button type="button" class="${dropdown ? "dropdown-item" : "btn btn-outline-dark btn-sm"}"
+                data-private-key-download data-node="${escapeAttr(item.node)}" data-name="${escapeAttr(item.name)}">
+            <i class="bi bi-key-fill" aria-hidden="true"></i>${escapeHtml(I18N.i("download private key"))}</button>`;
+    }
+
     rowActionsHTML(item) {
         const node = String((item && item.node) || "");
         const name = String((item && item.name) || "");
-        if (!node || !name || !this.ownedByViewer(item)) {
-            return "—";
-        }
+        if (!node || !name) return "—";
+        if (!this.ownedByViewer(item)) return "—";
         const items = [];
         if (this.tab === "images") {
             items.push(`<a class="dropdown-item" data-action="download"
@@ -1442,6 +1462,7 @@ export class Catalog extends Container {
                 <i class="bi bi-key" aria-hidden="true"></i>${escapeHtml(I18N.i("download public key"))}
             </a>`);
         }
+        if (this.tab === "secrets") items.push(this.privateKeyButton(item, true));
         if (this.tab === "templates") {
             items.push(`<button type="button" class="dropdown-item" data-action="clone">
                 <i class="bi bi-copy" aria-hidden="true"></i>${escapeHtml(I18N.i("clone template"))}
@@ -1690,7 +1711,7 @@ export class Catalog extends Container {
             ]);
         }
         return overview + detailCard("bi-cpu", "resources", [
-            ["cpu", item.defaultCpu], ["memory", item.defaultMem == null ? "—" : `${item.defaultMem} MiB`],
+            ["cpu", item.defaultCpu], ["memory", memoryLabel(item.defaultMem)],
             ["min disk", item.minDisk], ["image", item.image], ["version", item.version],
             ["interfaces", this.interfacesText(item.interfaces)],
         ]) + os;
@@ -1731,7 +1752,7 @@ export class Catalog extends Container {
 
     detailActionsHTML(item) {
         if (this.tab === "tasks" || !this.ownedByViewer(item)) {
-            return "";
+            return this.privateKeyButton(item);
         }
         const actions = [];
         if (this.tab === "images") {
@@ -1746,6 +1767,7 @@ export class Catalog extends Container {
                 download="${escapeAttr(item.name + ".pub")}">
                 <i class="bi bi-key" aria-hidden="true"></i>${escapeHtml(I18N.i("download public key"))}</a>`);
         }
+        if (this.tab === "secrets") actions.push(this.privateKeyButton(item));
         actions.push(`<button type="button" class="btn btn-outline-dark btn-sm" data-detail-action="owner">
             <i class="bi bi-person-badge" aria-hidden="true"></i>${escapeHtml(I18N.i("set owner"))}</button>`);
         if (this.tab === "templates") {
@@ -1770,7 +1792,7 @@ export class Catalog extends Container {
             node: node,
             owner: item.owner || "",
             public: item.public === true, sharedTo: item.sharedTo || "",
-            kind: resource,
+            kind: resource, deployKey: resource === "secret" && item.type === "ssh_deploy_key",
         }, {
             onSubmit: (owner, publicValue, sharedTo, done, fail) =>
                 this.api.setResourceOwner(resource, name, node, owner, publicValue, sharedTo, done, fail, item.accessVersion),
@@ -1931,7 +1953,8 @@ export class Catalog extends Container {
         this.addBusy = false;
         this.addError("image", "");
         $(this.id("#catalog-add-image-upload-mode")).prop("checked", true);
-        for (const id of ["#catalog-add-image-name", "#catalog-add-image-arch", "#catalog-add-image-os",
+        $(this.id("#catalog-add-image-os")).val("unknown");
+        for (const id of ["#catalog-add-image-name", "#catalog-add-image-arch",
             "#catalog-add-image-user", "#catalog-add-image-path"]) {
             $(this.id(id)).val("");
         }
@@ -2191,9 +2214,16 @@ export class Catalog extends Container {
 
     bindAddTemplate() {
         const modal = $(this.id("#catalog-add-template-modal"));
+        bindSizePresets(modal.find("#catalog-add-template-mem"), "memory");
+        bindSizePresets(modal.find("#catalog-add-template-mindisk"), "disk", modal.find("#catalog-add-template-mindisk-unit"));
         modal.off("hidden.bs.modal.password").on("hidden.bs.modal.password", () => clearTemplatePassword(modal));
         $(this.id("#catalog-add-template-image")).off("change.polarstar")
-            .on("change.polarstar", () => this.updateAddTemplateSubmit());
+            .on("change.polarstar", () => {
+                this.applyImageFamily();
+                this.updateAddTemplateSubmit();
+            });
+        $(this.id("#catalog-add-template-os")).off("change.polarstar")
+            .on("change.polarstar", () => { this.templateFamilyEdited = true; });
         $(this.id("#catalog-add-template-networks")).off("change.polarstar", "select")
             .on("change.polarstar", "select", () => this.updateAddTemplateSubmit());
         $(this.id("#catalog-add-template-node")).off("change.polarstar")
@@ -2206,7 +2236,10 @@ export class Catalog extends Container {
         $(this.id("#catalog-add-template-submit")).off("click.polarstar")
             .on("click.polarstar", () => this.submitAddTemplate());
         $(this.id("#catalog-add-template-add-network")).off("click.polarstar")
-            .on("click.polarstar", () => this.addTemplateNetwork().focus());
+            .on("click.polarstar", () => {
+                this.addTemplateNetwork().focus();
+                this.updateAddTemplateSubmit();
+            });
         $(this.id("#catalog-add-template-networks"))
             .off("click.polarstar", "[data-remove-template-network]")
             .on("click.polarstar", "[data-remove-template-network]", (e) => {
@@ -2245,7 +2278,7 @@ export class Catalog extends Container {
     resetTemplateNetworks(interfaces = []) {
         $(this.id("#catalog-add-template-networks")).empty();
         for (const nic of interfaces?.length ? interfaces : [{}]) {
-            this.addTemplateNetwork("").data({model: nic.model || "virtio", originalSource: nic.source || "",
+            this.addTemplateNetwork().data({model: nic.model || "virtio", originalSource: nic.source || "",
                 originalNetwork: nic.network || ""});
         }
     }
@@ -2269,7 +2302,7 @@ export class Catalog extends Container {
         } else if (networks.length && requireChoice) {
             select.prepend(new Option(I18N.i("choose virtual network"), "")).val("");
         } else if (networks.length > 0) {
-            select.val(networks[0].value);
+            selectPrivateNetwork(select);
         }
     }
 
@@ -2314,8 +2347,9 @@ export class Catalog extends Container {
     refreshTemplateNetworks() {
         const sameNode = this.cloneSource?.node === $(this.id("#catalog-add-template-node")).val();
         $(this.id("#catalog-add-template-networks")).find("select").each((_, element) => {
-            const wanted = sameNode ? $(element).data("originalSource") : "";
-            this.fillTemplateNetworkSelect($(element), wanted, !!this.cloneSource, $(element).data("originalNetwork"));
+            const source = $(element).data("originalSource");
+            const name = $(element).data("originalNetwork");
+            this.fillTemplateNetworkSelect($(element), sameNode ? source : "", !!(source || name), name);
         });
         this.updateAddTemplateSubmit();
     }
@@ -2339,13 +2373,14 @@ export class Catalog extends Container {
         const disk = Utils.templateDiskFields(original?.minDisk);
         $(this.id("#catalog-add-template-title")).text(I18N.i(original ? "clone template" : "add template"));
         $(this.id("#catalog-add-template-name")).val(original ? original.name.slice(0, 59) + "-copy" : "");
-        $(this.id("#catalog-add-template-os")).val(original?.osFamily || "");
+        this.templateFamilyEdited = !!original?.osFamily;
+        selectOSFamily($(this.id("#catalog-add-template-os")), original?.osFamily);
         $(this.id("#catalog-add-template-mindisk")).val(disk.value);
-        $(this.id("#catalog-add-template-mindisk-unit")).val(disk.unit);
+        $(this.id("#catalog-add-template-mindisk-unit")).val(disk.unit).trigger("change");
         $(this.id("#catalog-add-template-version")).val(original?.version || "v1");
         $(this.id("#catalog-add-template-user")).val(original?.defaultUser || "root");
         $(this.id("#catalog-add-template-cpu")).val(original?.defaultCpu || 2);
-        $(this.id("#catalog-add-template-mem")).val(original?.defaultMem || 2048);
+        $(this.id("#catalog-add-template-mem")).val((original?.defaultMem || 2048) / 1024).trigger("input");
         this.resetTemplateNetworks(original?.interfaces);
         $(this.id("#catalog-add-template-submit")).prop("disabled", true);
         $(this.id("#catalog-add-template-node")).empty().append(new Option(I18N.i("loading nodes"), ""));
@@ -2359,6 +2394,12 @@ export class Catalog extends Container {
             this.loadTemplateImages();
             this.loadTemplateNetworks();
         });
+    }
+
+    applyImageFamily() {
+        if (this.templateFamilyEdited) return;
+        const option = $(this.id("#catalog-add-template-image")).find("option:selected");
+        selectOSFamily($(this.id("#catalog-add-template-os")), option.data("osFamily"));
     }
 
     // Only the manager's catalog filters images by owner and visibility.
@@ -2387,7 +2428,8 @@ export class Catalog extends Container {
                 select.append(new Option(I18N.i("template needs image"), ""));
             } else {
                 for (const image of images) {
-                    select.append(new Option(architectureLabel(image.name, image.arch), image.name));
+                    const option = new Option(architectureLabel(image.name, image.arch), image.name);
+                    select.append($(option).data("osFamily", image.osFamily || "unknown"));
                 }
                 if (this.cloneSource) {
                     const wanted = node === this.cloneSource.node ? this.cloneSource.image : "";
@@ -2398,6 +2440,7 @@ export class Catalog extends Container {
                     }
                 }
             }
+            this.applyImageFamily();
             this.updateAddTemplateSubmit();
         }, (err) => {
             if (!this.alive || seq !== this.templateImageSeq) {
@@ -2431,6 +2474,9 @@ export class Catalog extends Container {
             this.addError("template", I18N.i("name"));
             return;
         }
+        const memory = $(this.id("#catalog-add-template-mem"))[0];
+        const disk = $(this.id("#catalog-add-template-mindisk"))[0];
+        if (!memory.reportValidity() || !disk.reportValidity()) return;
         this.addError("template", "");
         const body = {
             name: name,
@@ -2439,7 +2485,7 @@ export class Catalog extends Container {
             osFamily: String($(this.id("#catalog-add-template-os")).val() || "").trim(),
             defaultUser: String($(this.id("#catalog-add-template-user")).val() || "").trim(),
             defaultCpu: Number($(this.id("#catalog-add-template-cpu")).val()) || 0,
-            defaultMem: Number($(this.id("#catalog-add-template-mem")).val()) || 0,
+            defaultMem: Number(memory.value) * 1024,
         };
         const passwordError = readTemplatePassword($(this.id("#catalog-add-template-modal")), body);
         if (passwordError) {
@@ -2740,7 +2786,7 @@ export class Catalog extends Container {
         default:
             return [item.node, item.name, item.owner || "—", visibility, item.image, item.arch || "—", item.version,
                 item.defaultCpu == null ? "—" : item.defaultCpu,
-                item.defaultMem == null ? "—" : `${item.defaultMem} MiB`,
+                memoryLabel(item.defaultMem),
                 item.protected ? I18N.i("yes") : I18N.i("no")];
         }
     }
@@ -2770,6 +2816,61 @@ export class Catalog extends Container {
         this.renderTable();
     }
 
+    groupRows(rows) {
+        if (this.catalogNodes.size < 2) return rows;
+        const groups = new Map();
+        for (const item of rows) {
+            const key = catalogIdentity(this.tab, item);
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(item);
+        }
+        const grouped = new Map();
+        for (const copies of groups.values()) {
+            if (copies.length !== this.catalogNodes.size) continue;
+            const nodes = new Set(copies.map(item => item.node));
+            if (nodes.size !== copies.length || !copies.every(item => this.catalogNodes.has(item.node))) continue;
+            for (const item of copies) grouped.set(item, copies);
+        }
+        return rows.flatMap(item => {
+            const copies = grouped.get(item);
+            if (!copies) return [item];
+            return copies[0] === item ? [{copies}] : [];
+        });
+    }
+
+    renderGroup(copies, index) {
+        const cells = copies.map(item => this.row(item));
+        const values = cells[0].slice(1).map((value, i) =>
+            cells.every(row => row[i + 1] === value) ? value : I18N.i("resource varies"));
+        return `<tr class="catalog-group">
+            ${this.selectable() ? '<td class="cell-select"></td>' : ""}
+            <td class="text-nowrap"><button type="button" data-catalog-expand="${index}" aria-expanded="false"
+                aria-label="${escapeAttr(I18N.i("resource view nodes") + " · " + copies[0].name)}"
+                class="btn btn-link btn-sm p-0"><i class="bi bi-chevron-right" aria-hidden="true"></i>
+                ${escapeHtml(I18N.i("resource all nodes"))} (${copies.length})</button></td>
+            ${values.map(value => `<td>${escapeHtml(value)}</td>`).join("")}
+            ${this.actionable() ? "<td></td>" : ""}
+        </tr>`;
+    }
+
+    toggleGroup(button) {
+        const row = button.closest("tr");
+        const expand = button.attr("aria-expanded") !== "true";
+        button.attr("aria-expanded", String(expand)).find("i")
+            .toggleClass("bi-chevron-right", !expand).toggleClass("bi-chevron-down", expand);
+        if (expand) {
+            const {copies} = this.pageRows[Number(button.attr("data-catalog-expand"))];
+            const children = copies.map(item => this.renderRow(item, this.row(item))).join("");
+            row.after($(children).addClass("catalog-copy"));
+        } else {
+            // A hidden row must never remain a target of a batch action.
+            const children = row.nextUntil(":not(.catalog-copy)");
+            for (const child of children.get()) this.selection.delete(this.rowKey($(child)));
+            children.remove();
+        }
+        this.updateBatchBar();
+    }
+
     renderTable(emptyText) {
         const body = $(this.id("#catalog-body"));
         const columns = this.columns();
@@ -2779,8 +2880,9 @@ export class Catalog extends Container {
                     aria-label="${I18N.i("select all rows")}"></th>`
             : `<th>${escapeHtml(I18N.i(column))}</th>`).join(""));
         const needle = this.needle;
-        const rows = needle ? this.items.filter(item =>
+        const matches = needle ? this.items.filter(item =>
             this.row(item).some(value => String(value ?? "").toLowerCase().includes(needle))) : this.items;
+        const rows = this.groupRows(matches);
         if (!emptyText) {
             this.page = Math.max(1, Math.min(this.page, Math.ceil(rows.length / this.pageSize)));
         }
@@ -2792,7 +2894,9 @@ export class Catalog extends Container {
             return;
         }
         const start = (this.page - 1) * this.pageSize;
-        body.html(rows.slice(start, start + this.pageSize).map(item => this.renderRow(item, this.row(item))).join(""));
+        this.pageRows = rows.slice(start, start + this.pageSize);
+        body.html(this.pageRows.map((item, index) => item.copies
+            ? this.renderGroup(item.copies, index) : this.renderRow(item, this.row(item))).join(""));
         this.updateBatchBar();
     }
 
@@ -3029,8 +3133,7 @@ export class Catalog extends Container {
                             </div>
                             <div class="form-group col-md-4">
                                 <label for="catalog-add-image-os">{{'os family' | i}}</label>
-                                <input id="catalog-add-image-os" type="text"
-                                       class="form-control form-control-sm" autocomplete="off" placeholder="linux">
+                                <select id="catalog-add-image-os" class="form-control form-control-sm">${osFamilyOptions}</select>
                             </div>
                         </div>
                         <div class="form-group">
@@ -3070,7 +3173,7 @@ export class Catalog extends Container {
         </div>
         <div id="catalog-add-template-modal" class="modal fade" tabindex="-1" role="dialog"
              aria-hidden="true" aria-labelledby="catalog-add-template-title">
-            <div class="modal-dialog modal-dialog-centered" role="document">
+            <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
                 <div class="modal-content">
                     <div class="modal-header">
                         <h5 class="modal-title" id="catalog-add-template-title">{{'add template' | i}}</h5>
@@ -3104,8 +3207,7 @@ export class Catalog extends Container {
                         <div class="form-row">
                             <div class="form-group col-md-6">
                                 <label for="catalog-add-template-os">{{'os family' | i}}</label>
-                                <input id="catalog-add-template-os" type="text"
-                                       class="form-control form-control-sm" autocomplete="off" placeholder="linux">
+                                <select id="catalog-add-template-os" class="form-control form-control-sm">${osFamilyOptions}</select>
                             </div>
                             <div class="form-group col-md-6">
                                 <label for="catalog-add-template-user">{{'default user' | i}}</label>
@@ -3123,13 +3225,13 @@ export class Catalog extends Container {
                                        class="form-control form-control-sm">
                             </div>
                             <div class="form-group col-md-6">
-                                <label for="catalog-add-template-mem">{{'memory' | i}} (MiB)</label>
-                                <input id="catalog-add-template-mem" type="number" min="64" step="64"
+                                <label for="catalog-add-template-mem">{{'memory gib' | i}}</label>
+                                <input id="catalog-add-template-mem" type="number" min="0.0625" step="0.0625"
                                        class="form-control form-control-sm">
                             </div>
                         </div>
                         <div class="form-row">
-                            <div class="form-group col-md-6">
+                            <div class="form-group col-12">
                                 <label for="catalog-add-template-mindisk">{{'min disk' | i}}</label>
                                 <div class="input-group">
                                     <input id="catalog-add-template-mindisk" type="number" min="0" step="any"

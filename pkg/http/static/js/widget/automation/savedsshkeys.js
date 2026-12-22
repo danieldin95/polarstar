@@ -1,3 +1,4 @@
+import {bindResourceNodes} from "./environmentfields.js";
 import {DeployKeyApi} from "../../api/automationapi.js";
 import {I18N} from "../../lib/i18n.js";
 
@@ -13,7 +14,7 @@ export class SavedSSHKeysWid {
         </div>`);
         $(parent).append(this.view);
         this.view.find("[data-add-saved-key]").on("click", () => {
-            const item = this.items.find((item) => item.name === this.view.find("select").val());
+            const item = this.items[this.view.find("select").prop("selectedIndex")];
             if (!item) return;
             const lines = String(this.input.val() || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
             const identity = (line) => line.split(/\s+/).slice(0, 2).join(" ");
@@ -29,6 +30,9 @@ export class SavedSSHKeysWid {
         const select = this.view.find("select").empty();
         for (const item of this.items) select.append($("<option>").val(item.name).text(item.name));
         if (!this.items.length) select.append($("<option>").val("").text(I18N.i("no saved ssh public keys")));
+        if (this.items.some(item => item.nodes) || this.view.next(".env-resource-nodes").length) {
+            bindResourceNodes(select, this.items, null, this.view);
+        }
         this.view.find("select, button").prop("disabled", !this.items.length);
     }
 

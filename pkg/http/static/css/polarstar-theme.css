@@ -85,25 +85,37 @@
     --selected-bg: var(--ps-primary);
 }
 
-/* Leave only the destination theme in the accessibility tree. */
 #polarstar-theme {
     flex: none;
     background: transparent;
     cursor: pointer;
 }
-#polarstar-theme:hover { background: var(--ps-hover); }
-[data-theme="light"] #polarstar-theme :is(.bi-sun, .bi-sun + span),
-[data-theme="dark"] #polarstar-theme :is(.bi-moon, .bi-moon + span) {
-    display: none;
-}
+[data-theme="dark"] #polarstar-theme { opacity: .82; }
+/* Keep the landscape in the space below the menu, above the theme switch. */
 @media (min-width: 768px) {
-    .polarstar-collapsed #polarstar-theme span {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
+    .polarstar-menu::after {
+        content: "";
+        flex: 0 1 124px;
+        margin-top: auto;
     }
+    .polarstar-collapsed .polarstar-menu::after {
+        flex-basis: 42px;
+    }
+}
+/* Use the empty end of the theme row when the tabs fill the rail. */
+@media (min-width: 768px) and (max-height: 610px) {
+    .polarstar-menu::after { content: none; }
+    html:not(.polarstar-collapsed) .polarstar-side #polarstar-theme::after {
+        content: "";
+        position: absolute;
+        right: 8px;
+        height: 40px;
+    }
+}
+#polarstar-theme:focus:not(:focus-visible) { outline: none; }
+[data-theme="light"] #polarstar-theme .bi-sun,
+[data-theme="dark"] #polarstar-theme .bi-moon {
+    display: none;
 }
 
 /* Bootstrap 4 assigns its own colours to active dropdowns and pressed buttons.
@@ -287,7 +299,7 @@
 }
 [data-theme="light"] :is(.page-mark, .page-mark.tone-sky, .page-mark.tone-brand, .user-you-badge,
     .node-role-badge.is-remote, .history-detail-url, .res-fact dd.res-code, .cell-audit-action,
-    .diag-tab.active, .owner-visibility-title i) { color: var(--ps-link); }
+    .owner-visibility-title i) { color: var(--ps-link); }
 [data-theme="light"] .page-mark.tone-violet { color: #6135a7; }
 [data-theme="light"] :is(.page-mark.tone-emerald, .st-running, .st-active, .node-role-badge.is-local,
     .cell-bool .on, .history-detail-status.is-ok) { color: var(--ps-ok); }
@@ -337,13 +349,16 @@
 [data-theme="light"] :is(.devices-tab, .devices-tab .bi, .devices-tab-count, .card-tab .nav-pills .nav-link) {
     color: var(--ps-muted);
 }
-[data-theme="light"] :is(.devices-tab.is-active, .devices-tab.is-active .bi,
+[data-theme="light"] :is(.diag-tab.active, .devices-tab.is-active, .devices-tab.is-active .bi,
     .devices-tab.is-active .devices-tab-count, .card-tab .nav-pills .nav-link.active,
     .codex-auth-panel [data-auth-active]:checked + label) {
     color: var(--ps-link);
     border-color: var(--ps-link);
 }
-[data-theme="light"] :is(.codex-auth-panel [data-auth-card].is-active, .owner-visibility-option.is-checked) {
+[data-theme="light"] .codex-auth-panel {
+    --auth-active-border: #1e40af;
+}
+[data-theme="light"] .owner-visibility-option.is-checked {
     border-color: var(--ps-link);
 }
 [data-theme="light"] :is(.audit-filters, .instance-assign-list, .dash-users-stat, .net-console, .ds-console,
@@ -422,7 +437,30 @@
 }
 
 #env-body .res-metric[data-expiry="soon"] { border: 1px solid var(--ps-warn); }
-#env-body .res-metric[data-expiry="expired"] { border: 1px solid var(--ps-danger); }
+#env-body .res-metric:is([data-expiry="critical"], [data-expiry="expired"]) { border: 1px solid var(--ps-danger); }
+#catalog-body .catalog-copy .node-name {
+    padding-left: 1rem;
+    border-left: 2px solid var(--ps-panel-border);
+}
+#catalog-body [data-catalog-expand] {
+    color: var(--ps-link);
+}
+.env-resource-nodes {
+    overflow-wrap: anywhere;
+    color: var(--ps-muted);
+}
+.env-resource-nodes summary {
+    cursor: pointer;
+    color: var(--ps-link);
+    width: fit-content;
+}
+.env-resource-nodes details > div {
+    max-height: 6rem;
+    overflow: auto;
+    line-height: 1.5;
+}
+.deployment-expiry[data-expiry="soon"] { color: var(--ps-warn); }
+.deployment-expiry:is([data-expiry="critical"], [data-expiry="expired"]) { color: var(--ps-danger); }
 
 [data-theme="light"] :is(#env-body, #node-page-body, #ol-body, #catalog-detail-body, #environment-detail) .card-header .bi,
 [data-theme="light"] #environment-deploy-modal summary { color: var(--ps-link); }

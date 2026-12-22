@@ -1387,16 +1387,18 @@ try {
         // A cancelled clone must not leak its defaults into an ordinary create.
         await click('#create');
         await waitFor(templateOpen);
-        await check('template form sizes memory and minimum disk in GB', `
-            $('#templateName').val() === '' && $('#templateFamily').val() === 'linux' && $('#templateUser').val() === '' &&
+        await check('template uses the image OS family and sizes memory and disk in GiB', `
+            $('#templateName').val() === '' && $('#templateFamily').val() === 'ubuntu' && $('#templateUser').val() === '' &&
+            $('#createDialogModal [name=network]').val() === '' &&
             $('#createDialogModal [name=defaultMem]').val() === '2' &&
             $('#createDialogModal [name=minDisk]').val() === '10' &&
             $('#createDialogModal [name=minDiskUnit]').val() === 'GiB' &&
-            $('label[for=templateMem]').text().includes('(G)')`);
+            $('label[for=templateMem]').text().includes('(GiB)')`);
         await evaluate(`
             const form = $('#createDialogModal form');
             form.find('[name=name]').val('ui-template');
             form.find('select[name=image]').val('ubuntu-24.04');
+            form.find('select[name=network]').val('virbr0');
             form.find('[name=defaultMem]').val('4');
             form.find('[name=minDisk]').val('20');
         `);

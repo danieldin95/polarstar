@@ -196,7 +196,7 @@ export class EnvironmentImportWid extends Widget {
             const placeholder = I18N.i(id === "auto" && isSSHRepository(project.url) ?
                 "inherit project deploy key" : "choose deploy key");
             fillKeySelect(select, placeholder, []);
-            this.keyRequest ??= this.request("secrets", {limit: 1000}).then(resp => environmentKeys(resp.items).projectKeys);
+            this.keyRequest ??= this.request("catalogRows", "secrets").then(resp => environmentKeys(resp).projectKeys);
             this.keyRequest.then(keys => fillKeySelect(select, placeholder, keys))
                 .catch(() => row.status.text(I18N.i("load deploy keys failed")));
         }

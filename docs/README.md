@@ -22,6 +22,7 @@ polarstar/
 │   ├── README.md                      # 文档索引（本页）
 │   ├── architecture.md                # PolarStar 管理面与 LightStar 节点架构
 │   ├── data-model.md                  # 数据归属、关联、状态与恢复
+│   ├── report/polarstar-performance/README.md  # 管理面容量与 3 秒响应实测
 │   ├── api-permissions.md             # 权限边界、接口和代理授权
 │   ├── images/architecture.svg        # 旧版单节点图，当前图见 architecture.md 中的 Mermaid
 │   ├── images/ai-test-delivery-architecture.svg  # AI 测试交付逻辑架构
@@ -29,12 +30,13 @@ polarstar/
 │   ├── images/multi-node-architecture.svg        # 旧版多节点图，当前图见 multi-node-management.md 中的 Mermaid
 │   ├── cli.md                         # starctl 命令、认证与自动化示例
 │   ├── automation.md                  # 自动化工作流实战（CLI 命令清单）
+│   ├── bootstrap-schedule.md          # 定时重跑 Bootstrap 与测试日志归档
 │   ├── automation/README.md            # 自动化 skill 目录、打包与模板
 │   ├── automation/release.md           # polar-sdk 和 polarstar-env 发布与使用
 │   ├── automation/SKILL.md             # 直连 LightStar 节点自动化 skill
 │   ├── automation/polarstar-env/SKILL.md  # PolarStar ENV 打包 skill
 │   ├── dashboard.md                   # Dashboard 英文指南（LightStar 节点 + PolarStar 管理面）
-│   ├── visibility.md                  # PolarStar 资源可见性与只读共享
+│   ├── visibility.md                  # PolarStar 资源可见性与定向共享
 │   ├── dashboard.zh-CN.md             # Dashboard 中文指南（LightStar 节点 + PolarStar 管理面）
 │   ├── ai-native-test-delivery.md     # AI 原生测试与交付平台架构设计
 │   ├── automation-multi-node.md       # 多节点自动化与拓扑环境（Phase C 已实现）
@@ -74,11 +76,13 @@ AI 控制循环，读[AI 原生测试与交付架构](ai-native-test-delivery.md
 | 项目总览 | [README.md](../README.md) | [README.en.md](../README.en.md) |
 | 架构说明 | [docs/architecture.md](architecture.md) | 无英文版本（仅有中文） |
 | PolarStar 与 LightStar 数据模型设计 | [docs/data-model.md](data-model.md) | 无英文版本（仅有中文） |
+| PolarStar 性能评估与规模建议 | [3 秒响应实测](report/polarstar-performance/README.md) | 无英文版本（仅有中文） |
 | API 及权限设计 | [docs/api-permissions.md](api-permissions.md) | 无英文版本（仅有中文） |
 | Dashboard 指南（LightStar 节点 + PolarStar 管理面） | [docs/dashboard.zh-CN.md](dashboard.zh-CN.md) | [docs/dashboard.md](dashboard.md) |
-| 资源可见性与只读共享（Owner、Private、Public、Shared to） | [docs/visibility.md](visibility.md) | 无英文版本（仅有中文） |
+| 资源可见性与定向共享（Owner、Private、Public、Shared to） | [docs/visibility.md](visibility.md) | 无英文版本（仅有中文） |
 | starctl CLI 指南 | [docs/cli.md](cli.md) | 无英文版本（仅有中文） |
 | 自动化工作流实战 | [docs/automation.md](automation.md) | 无英文版本（仅有中文） |
+| 定时重跑 Bootstrap 与测试日志归档 | [docs/bootstrap-schedule.md](bootstrap-schedule.md) | 无英文版本（仅有中文） |
 | 自动化 skill 目录与打包 | [docs/automation/README.md](automation/README.md) | 无英文版本（仅有中文） |
 | SDK 和 Skill 发布与使用 | [docs/automation/release.md](automation/release.md) | 无英文版本（仅有中文） |
 | 直连 LightStar 节点自动化 skill | [docs/automation/SKILL.md](automation/SKILL.md) | 无英文版本（仅有中文） |

@@ -1,3 +1,6 @@
+import {osFamilyOptions, selectOSFamily} from "../../lib/osfamily.js";
+import {bindSizePresets} from "../common/sizepresets.js";
+import {selectPrivateNetwork} from "../common/networkchoice.js";
 import {clearTemplatePassword, readTemplatePassword, templatePasswordFields} from "./templatepassword.js";
 import {architectureLabel} from "../../lib/architecture.js";
 import {AutomationPage} from "./page.js";
@@ -19,6 +22,14 @@ class TemplateCreateWid extends FormModalWid {
         this.bridges = [];
         this.render();
         this.loading();
+        bindSizePresets(this.view.find("#templateMem"), "memory");
+        bindSizePresets(this.view.find("#templateMinDisk"), "disk", this.view.find("[name=minDiskUnit]"));
+        this.view.find("#templateFamily").on("change", () => { this.familyEdited = true; });
+        this.view.find("#templateImage").on("change", () => {
+            if (!this.familyEdited) {
+                selectOSFamily(this.view.find("#templateFamily"), this.view.find("#templateImage option:selected").data("osFamily"));
+            }
+        });
         this.container().on("hidden.bs.modal.password", () => clearTemplatePassword(this.view));
         this.networkRows = this.view.find("[data-template-networks]");
         this.addNetworkButton = this.view.find("[data-add-network]");
@@ -36,7 +47,8 @@ class TemplateCreateWid extends FormModalWid {
         this.bridges = bridges;
         this.view.find("form")[0].reset();
         this.view.find(".page-head-title").text(I18N.i(source ? "clone template" : "new guest template"));
-        this.view.find("[data-source-os]").remove();
+        this.familyEdited = !!source?.osFamily;
+        this.view.find("#templateMem, #templateMinDisk").trigger("input");
         this.networkRows.empty();
         for (const nic of source?.interfaces?.length ? source.interfaces : [{}]) {
             this.addNetwork(nic);
@@ -44,13 +56,15 @@ class TemplateCreateWid extends FormModalWid {
         const selector = this.view.find("select[name='image']");
         selector.empty();
         for (const image of images) {
-            selector.append(new window.Option(architectureLabel(image.name, image.arch), image.name));
+            const option = new window.Option(architectureLabel(image.name, image.arch), image.name);
+            selector.append($(option).data("osFamily", image.osFamily || "unknown"));
         }
         if (!images.length) {
             selector.append(Option(I18N.i("no registered images"), ""));
         } else if (source) {
             this.selectSource(selector, source.image, "choose template image");
         }
+        selectOSFamily(this.view.find("#templateFamily"), source?.osFamily || selector.find("option:selected").data("osFamily"));
         if (!source) return;
 
         // A source can be protected just because guests reference it.
@@ -59,16 +73,10 @@ class TemplateCreateWid extends FormModalWid {
         this.view.find("#templateName").val(source.name.slice(0, 59) + "-copy");
         this.view.find("#templateVersion").val(source.version || "v1");
         this.view.find("#templateCpu").val(source.defaultCpu || 2);
-        this.view.find("#templateMem").val((source.defaultMem || 2048) / 1024);
+        this.view.find("#templateMem").val((source.defaultMem || 2048) / 1024).trigger("input");
         this.view.find("#templateUser").val(source.defaultUser || "");
         this.view.find("#templateMinDisk").val(disk.value);
-        this.view.find("[name=minDiskUnit]").val(disk.unit);
-        const family = this.view.find("#templateFamily");
-        const os = source.osFamily || "";
-        family.val(os);
-        if (family.val() === null) {
-            family.append($("<option data-source-os>").val(os).text(os)).val(os);
-        }
+        this.view.find("[name=minDiskUnit]").val(disk.unit).trigger("change");
     }
 
     selectSource(selector, value, prompt) {
@@ -109,6 +117,8 @@ class TemplateCreateWid extends FormModalWid {
             }
         } else if (nic.source) {
             this.selectSource(selector, nic.source, "choose virtual network");
+        } else {
+            selectPrivateNetwork(selector);
         }
         this.networkRows.append(row);
         this.updateNetworkActions();
@@ -127,7 +137,7 @@ class TemplateCreateWid extends FormModalWid {
             network: field.selectedOptions[0]?.dataset.network || undefined,
             source: field.value, model: $(field).data("model"),
         }));
-        // The form asks for GB; the API stores memory in MiB and the minimum
+        // The form asks for GiB; the API stores memory in MiB and the minimum
         // disk as a "<n><unit>" string whose unit defaults to GiB.
         const memG = parseFloat(values.defaultMem);
         const diskValue = parseFloat(values.minDisk);
@@ -191,7 +201,7 @@ class TemplateCreateWid extends FormModalWid {
                                name="defaultCpu" value="2"/>
                     </div>
                     <div class="form-group col-12 col-md-4">
-                        <label for="templateMem" class="col-form-label-sm">{{'memory' | i}} (G)</label>
+                        <label for="templateMem" class="col-form-label-sm">{{'memory gib' | i}}</label>
                         <input type="number" min="0" step="any" class="form-control form-control-sm" id="templateMem"
                                name="defaultMem" value="2"/>
                     </div>
@@ -203,14 +213,7 @@ class TemplateCreateWid extends FormModalWid {
                     ${templatePasswordFields}
                     <div class="form-group col-12 col-md-4">
                         <label for="templateFamily" class="col-form-label-sm">{{'operating system' | i}}</label>
-                        <select class="select-lg" id="templateFamily" name="osFamily">
-                            <option value="linux" selected>Linux</option>
-                            <option value="ubuntu">Ubuntu</option>
-                            <option value="debian">Debian</option>
-                            <option value="centos">CentOS</option>
-                            <option value="windows">Windows</option>
-                            <option value="other">Other</option>
-                        </select>
+                        <select class="select-lg" id="templateFamily" name="osFamily">${osFamilyOptions}</select>
                     </div>
                     <div class="form-group col-12 col-md-4">
                         <label for="templateMinDisk" class="col-form-label-sm">{{'minimum disk' | i}}</label>

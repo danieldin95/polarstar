@@ -353,6 +353,9 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 		return true
 	case newEnvPath && r.Method == http.MethodDelete && len(envParts) == 7 && envParts[5] == "deployments":
 		return true
+	case len(envParts) == 7 && strings.HasPrefix(path, "/api/v1/cluster/environments/") && envParts[5] == "bootstrap" &&
+		(r.Method == http.MethodPut && envParts[6] == "schedule" || r.Method == http.MethodPost && envParts[6] == "runs"):
+		return true
 	case r.Method == http.MethodPost && path == "/api/v1/cluster/environments":
 		return true
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/v1/cluster/environments/") &&

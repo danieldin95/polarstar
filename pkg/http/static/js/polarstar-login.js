@@ -11,9 +11,7 @@ $(function () {
             parent: "#login",
             alias: "PolarStar",
             brand: "PolarStar",
-            brandLogo: "/static/images/polarstar.svg",
             brandURL: "https://github.com/danieldin95/lightstar",
-            brandDesc: I18N.i("polarstar tagline"),
             userCookie: "polarstar_user",
         });
     });

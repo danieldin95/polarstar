@@ -4,55 +4,88 @@
 
 **Build Faster. Deliver with Confidence.**
 
-PolarStar creates isolated development and test environments across KVM and libvirt hosts. Start with a VM image and a Git repository, or use the project examples to deploy Kubernetes, OVN and PostgreSQL test environments. Developers can connect over a VPN and sign in with SSH. CI jobs and AI agents can check bootstrap results, collect logs and remove the environment through the API.
+PolarStar creates isolated development and test environments on KVM and libvirt hosts. Save a Git repository, VM specifications and private networks as a set of environment parameters. Reuse them to deploy branches side by side, or schedule tests on an existing VM and keep the logs for each run.
 
-> For a **single host**, use **LightStar** directly. PolarStar manages multiple hosts, places instances, distributes images and connects VMs over private networks.
+[Quick start](#quick-start) · [Create an environment](#create-your-first-project-environment) · [Schedule tests](#schedule-tests) · [Deploy a cluster](#deploy-a-cluster) · [Access Network](#access-network) · [Documentation index](docs/README.md)
 
-[Quick start](#quick-start) · [Deploy a cluster](#deploy-a-cluster) · [Access Network](#access-network) · [Dashboard guide](docs/dashboard.md) · [Documentation index](docs/README.md)
-
-![PolarStar dashboard with sample data showing node health, Kubernetes instances on two hosts and storage usage](misc/images/polarstar-dashboard.en-US.png)
-
-## What you can do
-
-| Use case | Workflow |
-| --- | --- |
-| Development | Launch a VM from a template or image, inject SSH keys, clone the repository and run setup commands on first boot. |
-| Integration testing | Put a client, server and database in one environment. Choose a host, image and private networks for each instance, even across hosts. |
-| Remote development | Connect over OpenVPN and SSH to authorized instances by private IP without exposing each VM’s SSH port to the internet. |
-| CI and AI agents | Create environments with scoped tokens, follow tasks, check bootstrap logs and download diagnostic bundles. |
-| Infrastructure management | Manage VMs, snapshots, networks and storage in the Dashboard. Set a lifetime for each environment to reclaim expired resources automatically. |
+![Sample PolarStar dashboard showing six VMs on two hosts, project deployment status and datastore usage](misc/images/polarstar-dashboard.en-US.png)
 
 ## Quick start
 
-Run these commands on a Linux host with KVM, libvirt and Docker Compose. The node container starts an embedded PolarStar manager by default.
+**LightStar** manages VMs, snapshots, networks and storage on each host. **PolarStar** places VMs across hosts, distributes images and deploys projects. On a Linux host with KVM, libvirt and Docker Compose, start a LightStar node and its embedded PolarStar manager together.
 
 ```bash
 git clone https://github.com/danieldin95/lightstar.git
 cd lightstar
-docker build -f docker/Dockerfile -t lightstar:2.1.0 .
 LIGHTSTAR_SOCKET=/var/run/libvirt \
-  docker compose -f docker/docker-compose.yml up -d --no-build lightstar
+  docker compose -f docker/docker-compose.yml up -d --build lightstar
 ```
 
-Embedded PolarStar creates a separate admin account. Unless you provisioned its own account file, set the password after the first start and save the command output.
+The node and the manager have separate `admin` accounts. On a fresh installation, wait for the container to start, then set both passwords. Each command prints the new password once. Store them separately. Skip the command for any account you have already configured. A password reset invalidates that account’s sessions.
 
 ```bash
+# LightStar node
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar --generate
+# Embedded PolarStar manager
 docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 ```
 
-- **PolarStar for multiple hosts** · Open `http://<host>:10011/ui` and [register each node](docker/README.md#polarstar-the-cluster-manager-container), including the local host, with its own `admin` token.
-- **LightStar for a single host** · Open `http://<host>:10010/ui` to manage local resources directly.
+| Interface | Sign-in URL | Where to start |
+| --- | --- | --- |
+| LightStar | `http://<host>:10010/ui` | Manage resources directly on a single host. |
+| PolarStar | `http://<host>:10011/ui` | Register nodes under **Cluster**, then deploy a project under **Environments**. |
 
-Use HTTPS when certificates are configured. Change the administrator password immediately after signing in. See the [container guide](docker/README.md) for initial access, data directories and standalone manager deployment.
+Use HTTPS when certificates are configured. See the [container guide](docker/README.md) for data directories, certificates and standalone manager deployment.
+
+<details>
+<summary>Preview the PolarStar sign-in page</summary>
+
+![PolarStar sign-in page in the dark theme with password and access token options](misc/images/polarstar-login.png)
+
+</details>
+
+### Register a deployment node
+
+The embedded manager lists `localhost` on the dashboard. Project deployments use only registered nodes. **To deploy on the manager’s own host, register it using its network address as well.**
+
+Run the following command on each target host. Enter the **LightStar node’s** admin password when prompted. The example token lasts 30 days. Replace it in the manager before it expires.
+
+```bash
+docker exec -it lightstar bash -c '
+  read -rsp "LightStar admin password: " LIGHTSTAR_PASSWORD && echo &&
+  export LIGHTSTAR_PASSWORD &&
+  starctl --url http://127.0.0.1:10010 token create polarstar-node --scope admin --expires 720h
+'
+```
+
+In PolarStar, open **Cluster** and add the node. Enter a name such as `node-a`, a node URL the manager can reach, such as `http://10.0.0.11:10010`, and the `token` printed above. Wait for the node to reach **Ready** before deploying.
 
 ## Create your first project environment
 
-1. In PolarStar **Catalog**, register a cloud-init image or choose an existing template.
-2. Open **Environments → Environment Parameters → Create Environment** and enter a name and Git URL. Leave the first instance name blank to use the environment name. Select a deploy key for private repositories.
-3. Add instances and up to three private VXLAN networks as needed. Each network initially connects all instances. Adjust membership per network and save the parameters.
-4. Open **Project Deployments → Add Deployment**, select the saved parameters and choose **Next**. Review the settings and click **Deploy**. Open the deployment and select **Bootstrap logs** beside an instance to see its console output.
+**Environment Parameters** store reusable settings. Each **Project Deployment** creates VMs from a copy of those settings. For example, deploy your main branch and a pull request side by side using the same VM specifications.
 
-New environments default to **365 days**. The list and detail pages warn you during the last seven days. Each renewal can extend the expiry up to 365 days from the renewal date. **Expired environments and their instances are deleted automatically.** Export any data you need to keep.
+1. **Prepare an image.** In **Catalog**, register a cloud-init image or use an existing template. Check that each target node has the required images, templates and keys.
+2. **Save the parameters.** Open **Environments → Environment Parameters → Create Environment**. Enter a name and Git URL. For Git over SSH, select a deploy key. Add your VM login public key separately in the guest settings. Add instances and up to three private VXLAN networks as needed. You can also use **Import from Git** to load an `env.<project>.json` file from the repository root.
+3. **Deploy the instances.** Open **Project Deployments → Add Deployment**, select the parameters and click **Next**. Enter a deployment name and review the branch and instance settings. Keep automatic placement or choose a node for each VM. Click **Deploy** to create the VMs.
+4. **Check the deployment.** Open the deployment and check the host, IP address and state of each VM under **Deployed instances**. Select **Bootstrap logs** to inspect console output, Git checkout and setup.
+
+![Example deployment with api-test and build-runner on different nodes sharing test-net, with per-instance controls for logs, scheduling and SSH](misc/images/polarstar-deployment.en-US.png)
+
+**Reuse with a team.** Set environment parameters to **Public** so teammates with deployment permission can create their own private deployments. For read-only access by one account, choose **Private → Shared to**. Parameters and deployments have separate [visibility settings (Chinese)](docs/visibility.md).
+
+**Expiration.** The deployment wizard fills in **3 days** if the parameters omit a lifetime. Check the expiry time in the deployment details. You can renew up to 365 days from the renewal date. **Expired deployments and their VMs are deleted automatically.** Export any data you need to keep.
+
+## Schedule tests
+
+For example, use the existing `build-runner` VM above to test the `main` branch every day at 02:00.
+
+1. Put your [test scripts](docs/automation/templates/star-auto/README.md) in the project’s `.star/auto/` directory or a separate automation repository. Leave **Post-create commands** empty at deployment time to use the default runner.
+2. Check that the VM is running and that its QEMU Guest Agent supports `guest-exec`. Select **Scheduled** beside the instance. Use **Run now** to try the workflow first.
+3. Choose **Daily**, `02:00` and `Asia/Shanghai`. Review the next three runs and click **Save and enable**.
+
+![Daily test schedule and three sample runs showing commits, test results, logs and AI review reports](misc/images/polarstar-schedule.en-US.png)
+
+Each run checks out fresh code. Filter **Run history** by commit and open `star-auto.log` for test output or `bootstrap.log` for checkout and setup errors. Download `ai-report.md` if a review was generated. A schedule cannot start a stopped VM or renew a deployment. See [scheduling, retention and API details (Chinese)](docs/bootstrap-schedule.md).
 
 ## Deploy a cluster
 
@@ -64,7 +97,7 @@ Use the [polar-env](https://github.com/danieldin95/polar-env) examples to create
 | Kubernetes + OVN | Open vSwitch on each VM and OVN in Kubernetes. Flannel still provides Pod networking. | OVN control plane readiness and chassis registration on each node | `ovn/auto` |
 | PostgreSQL 16 | One primary and two replicas with Patroni and etcd running directly on three VMs | Streaming replication, primary failover and client reconnection | `postgresql/auto` |
 
-In **Environments → Environment Parameters → Create Environment**, set **Project URL** to `git@github.com:danieldin95/polar-env.git`. Set the instance labels and private VXLAN subnet using the [project environment guide (Chinese)](docs/project-enviroment.md). Enter the command once under **Post-create commands**. After the VMs start, check each bootstrap log and verify cluster health.
+In **Environments → Environment Parameters → Create Environment**, set **Project URL** to `git@github.com:danieldin95/polar-env.git`. Set the instance labels and private VXLAN subnet using the [project environment guide (Chinese)](docs/project-enviroment.md). Select a deploy key and enter the command from the table under **Post-create commands**. A custom command replaces the default runner required for scheduled tests. After the VMs start, check each bootstrap log and verify cluster health.
 
 Kubernetes has been tested across two hosts and OVN on two VMs on a single host. **The PostgreSQL deployment scripts have only passed offline tests.** Use them in an isolated test environment.
 
@@ -77,6 +110,8 @@ Kubernetes has been tested across two hosts and OVN on two VMs on a single host.
 3. Import the profile into your OpenVPN client and connect. Use your SSH key to sign in at the instance’s IP on the `private` network. Keep the profile private because it contains your credentials.
 
 ## Documentation and tools
+
+CI jobs and AI agents can use an `env-automation` token issued by the manager to create environments, track tasks, collect logs and clean up resources.
 
 - **Deployment and operations** · [Dashboard](docs/dashboard.md) · [Binary installation](dist/README.md) · [Cross-host networking](docs/vxlan-mesh.md)
 - **Automation** · [starctl CLI](docs/cli.md) · [Python SDK](python/README.md) · [API and permissions](docs/api-permissions.md) · [CI examples](docs/automation.md) · [Agent skills](docs/automation/README.md)

@@ -18,6 +18,11 @@ func TestManagerGuestOwnerSelfServiceAllowList(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v1/cluster/environments", true},
 		{http.MethodPost, "/api/v1/cluster/environments/lab/clone", true},
+		{http.MethodPut, "/api/v1/cluster/environments/lab/bootstrap/schedule", true},
+		{http.MethodDelete, "/api/v1/cluster/environments/lab/bootstrap/schedule", true},
+		{http.MethodPost, "/api/v1/cluster/environments/lab/bootstrap/runs", true},
+		{http.MethodPut, "/api/v1/cluster/environments/lab/bootstrap/runs", false},
+		{http.MethodPost, "/api/v1/cluster/environments/lab/bootstrap/other", false},
 		{http.MethodPost, "/api/v1/cluster/environments/lab/retry", true},
 		{http.MethodPost, "/api/v1/cluster/environments/lab/renew", true},
 		{http.MethodDelete, "/api/v1/cluster/environments/lab", true},

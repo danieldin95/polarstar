@@ -36,6 +36,8 @@ type Config struct {
 	// Rerun marks a bootstrap that runs again inside an existing guest: the
 	// one-time guest setup is skipped and an existing checkout is reused.
 	Rerun bool
+	// runDir is generated only by TestCommand for isolated, fresh checkouts.
+	runDir string
 	// LogPath overrides the guest-side copy of the transcript; the zero value
 	// keeps the default below. Tests use this to stay off /var/log.
 	LogPath string
@@ -304,25 +306,29 @@ func UserData(cfg Config) (string, error) {
 // deploy key travels over the guest-agent channel, the same credential
 // cloud-init delivered on first boot, and the script deletes it on exit.
 func RerunCommand(cfg Config) (string, error) {
+	staging := StagingDir
+	if cfg.runDir != "" {
+		staging = cfg.runDir
+	}
 	cfg.Rerun = true
 	script, _, err := renderScript(cfg)
 	if err != nil {
 		return "", err
 	}
 	var out strings.Builder
-	out.WriteString("install -d " + shellQuote(StagingDir) + " 2>/dev/null; ")
+	out.WriteString("install -d " + shellQuote(staging) + " 2>/dev/null; ")
 	if cfg.DeployKey != "" {
-		out.WriteString(stageFile(path.Join(StagingDir, "deploy_key"), "LIGHTSTAR_DEPLOY_KEY", cfg.DeployKey))
+		out.WriteString(stageFile(path.Join(staging, "deploy_key"), "LIGHTSTAR_DEPLOY_KEY", cfg.DeployKey))
 	}
 	if cfg.Auto != nil && cfg.Auto.DeployKey != "" {
-		out.WriteString(stageFile(path.Join(StagingDir, "auto_deploy_key"), "LIGHTSTAR_AUTO_DEPLOY_KEY", cfg.Auto.DeployKey))
+		out.WriteString(stageFile(path.Join(staging, "auto_deploy_key"), "LIGHTSTAR_AUTO_DEPLOY_KEY", cfg.Auto.DeployKey))
 	}
 	knownHosts := JoinKnownHosts(cfg.KnownHosts)
 	if cfg.Auto != nil {
 		knownHosts = JoinKnownHosts(knownHosts, cfg.Auto.KnownHosts)
 	}
 	if knownHosts != "" {
-		out.WriteString(stageFile(path.Join(StagingDir, "known_hosts"), "LIGHTSTAR_KNOWN_HOSTS", knownHosts))
+		out.WriteString(stageFile(path.Join(staging, "known_hosts"), "LIGHTSTAR_KNOWN_HOSTS", knownHosts))
 	}
 	plan, err := planCodexAuth(cfg)
 	if err != nil {
@@ -332,15 +338,15 @@ func RerunCommand(cfg Config) (string, error) {
 		plan.config += codexTrustConfig(cfg.RepoPath)
 	}
 	if plan.auth != "" {
-		out.WriteString(stageFile(path.Join(StagingDir, "codex_auth.json"), "LIGHTSTAR_CODEX_AUTH", plan.auth))
+		out.WriteString(stageFile(path.Join(staging, "codex_auth.json"), "LIGHTSTAR_CODEX_AUTH", plan.auth))
 	}
 	if plan.config != "" {
-		out.WriteString(stageFile(path.Join(StagingDir, "codex_config.toml"), "LIGHTSTAR_CODEX_CONFIG", plan.config))
+		out.WriteString(stageFile(path.Join(staging, "codex_config.toml"), "LIGHTSTAR_CODEX_CONFIG", plan.config))
 	}
 	if plan.models != "" {
-		out.WriteString(stageFile(path.Join(StagingDir, "codex_models.json"), "LIGHTSTAR_CODEX_MODELS", plan.models))
+		out.WriteString(stageFile(path.Join(staging, "codex_models.json"), "LIGHTSTAR_CODEX_MODELS", plan.models))
 	}
-	scriptPath := path.Join(StagingDir, "bootstrap.sh")
+	scriptPath := path.Join(staging, "bootstrap.sh")
 	out.WriteString(stageFile(scriptPath, "LIGHTSTAR_BOOTSTRAP", script))
 	out.WriteString("chmod 0755 " + shellQuote(scriptPath) + " && /bin/bash " + shellQuote(scriptPath))
 	return out.String(), nil
@@ -611,6 +617,10 @@ fi`,
 // renderScript renders the shell script one bootstrap runs and the cloud-init
 // write_files that stage its credentials before the first run.
 func renderScript(cfg Config) (string, []interface{}, error) {
+	staging := StagingDir
+	if cfg.runDir != "" {
+		staging = cfg.runDir
+	}
 	repoURL := strings.TrimSpace(cfg.RepoURL)
 	if repoURL == "" {
 		return "", nil, fmt.Errorf("project url is required")
@@ -656,12 +666,12 @@ func renderScript(cfg Config) (string, []interface{}, error) {
 	keyPath := path.Join(sshDir, "lightstar_deploy_key")
 	autoKeyPath := path.Join(sshDir, "lightstar_auto_deploy_key")
 	knownPath := path.Join(sshDir, "known_hosts")
-	keyStage := path.Join(StagingDir, "deploy_key")
-	autoKeyStage := path.Join(StagingDir, "auto_deploy_key")
-	knownStage := path.Join(StagingDir, "known_hosts")
-	codexStage := path.Join(StagingDir, "codex_auth.json")
-	codexConfigStage := path.Join(StagingDir, "codex_config.toml")
-	codexModelsStage := path.Join(StagingDir, "codex_models.json")
+	keyStage := path.Join(staging, "deploy_key")
+	autoKeyStage := path.Join(staging, "auto_deploy_key")
+	knownStage := path.Join(staging, "known_hosts")
+	codexStage := path.Join(staging, "codex_auth.json")
+	codexConfigStage := path.Join(staging, "codex_config.toml")
+	codexModelsStage := path.Join(staging, "codex_models.json")
 
 	writeFiles := make([]interface{}, 0, 7)
 	logPath := strings.TrimSpace(cfg.LogPath)
@@ -711,6 +721,15 @@ else console=; fi`,
 		`echo "` + ConsoleMarker + ` start $(date -u +%Y-%m-%dT%H:%M:%SZ)"`,
 		`mark() { echo "` + ConsoleMarker + ` stage=$1 state=$2 rc=${3:-0} at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }`,
 		`mark_end() { echo "` + ConsoleMarker + ` end $(date -u +%Y-%m-%dT%H:%M:%SZ)"; }`,
+	}
+	if cfg.runDir != "" {
+		// The detached wrapper already redirects both streams to the run log.
+		// Never interleave scheduled output with first boot's serial markers.
+		script = []string{"set -eu", "umask 022",
+			`echo "` + ConsoleMarker + ` start $(date -u +%Y-%m-%dT%H:%M:%SZ)"`,
+			`mark() { echo "$1" > ` + shellQuote(path.Join(staging, "stage")) + `; echo "` + ConsoleMarker + ` stage=$1 state=$2 rc=${3:-0} at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }`,
+			`mark_end() { echo "` + ConsoleMarker + ` end $(date -u +%Y-%m-%dT%H:%M:%SZ)"; }`,
+		}
 	}
 	if cfg.Rerun {
 		script = append(script, `echo "bootstrap: re-running the project setup"`)
@@ -898,7 +917,10 @@ else console=; fi`,
 		lines := []string{"mark " + stage + " running"}
 		command := cloneCommand(url, ref, dest, gitEnv)
 		command = "su - " + user + " -c " + shellQuote(command) + " || { rc=$?; mark " + stage + " failed $rc; exit $rc; }"
-		if cfg.Rerun {
+		if cfg.runDir != "" {
+			// A new run directory must never consume a previous checkout.
+			lines = append(lines, command, "su - "+user+" -c "+shellQuote("git -C "+shellQuote(dest)+" rev-parse --verify HEAD")+" > "+shellQuote(path.Join(cfg.runDir, stage+".sha")))
+		} else if cfg.Rerun {
 			// Reuse a checkout that is already complete: a failed post-create must
 			// not need the remote again, and re-cloning would discard local work.
 			existing := "[ -d " + shellQuote(path.Join(dest, ".git")) + " ]"
@@ -948,7 +970,7 @@ else console=; fi`,
 	deferRunner := false
 	if useRunner {
 		postCreate = DefaultPostCreate
-		if auto == nil {
+		if auto == nil && cfg.runDir == "" {
 			// Backward-compatible inline automation: only run the runner when
 			// the project checkout carries .star/auto.
 			deferRunner = true
@@ -969,25 +991,34 @@ else console=; fi`,
 				"export AUTO\n"
 		}
 	}
+	if cfg.runDir != "" {
+		commands += "export LIGHTSTAR_LOG=" + shellQuote(path.Join(staging, "star-auto.log")) +
+			" LIGHTSTAR_BOOTSTRAP_ENV=" + shellQuote(path.Join(staging, "env")) +
+			" LIGHTSTAR_REPORT_ARCHIVE=" + shellQuote(path.Join(staging, "ai-report.md")) +
+			" LIGHTSTAR_CASE_STATUS=" + shellQuote(path.Join(staging, "case.rc")) + "\n"
+		if auto == nil {
+			commands += "if [ ! -d .star/auto ] && [ -d start/auto ]; then export AUTO=$PWD/start/auto; fi\n"
+		}
+	}
 	commands += postCreate
 	// Keep the setup script and the environment it ran with in the guest so
 	// SSH users can inspect them.
 	script = append(script,
-		"install -d "+shellQuote(StagingDir)+" 2>/dev/null || true",
+		"install -d "+shellQuote(staging)+" 2>/dev/null || true",
 		// The post-create-only retry wrapper is obsolete now that a rerun runs
 		// the whole bootstrap; drop it from guests bootstrapped by older builds.
-		"rm -f "+shellQuote(path.Join(StagingDir, "retry.sh"))+" 2>/dev/null || true",
-		"{ cat > "+shellQuote(path.Join(StagingDir, "post-create.sh"))+" 2>/dev/null <<'LIGHTSTAR_POST_CREATE'\n"+postCreate+"\nLIGHTSTAR_POST_CREATE\n} || true",
-		"printf 'BOOT_USER=%s\\n' "+shellQuote(user)+" > "+shellQuote(path.Join(StagingDir, "env"))+" 2>/dev/null || true",
-		"printf 'BOOT_REPO=%s\\n' "+shellQuote(repoPath)+" >> "+shellQuote(path.Join(StagingDir, "env"))+" 2>/dev/null || true",
+		"rm -f "+shellQuote(path.Join(staging, "retry.sh"))+" 2>/dev/null || true",
+		"{ cat > "+shellQuote(path.Join(staging, "post-create.sh"))+" 2>/dev/null <<'LIGHTSTAR_POST_CREATE'\n"+postCreate+"\nLIGHTSTAR_POST_CREATE\n} || true",
+		"printf 'BOOT_USER=%s\\n' "+shellQuote(user)+" > "+shellQuote(path.Join(staging, "env"))+" 2>/dev/null || true",
+		"printf 'BOOT_REPO=%s\\n' "+shellQuote(repoPath)+" >> "+shellQuote(path.Join(staging, "env"))+" 2>/dev/null || true",
 	)
 	if auto != nil {
 		script = append(script,
-			"printf 'BOOT_AUTO=%s\\n' "+shellQuote(auto.Path)+" >> "+shellQuote(path.Join(StagingDir, "env"))+" 2>/dev/null || true")
+			"printf 'BOOT_AUTO=%s\\n' "+shellQuote(auto.Path)+" >> "+shellQuote(path.Join(staging, "env"))+" 2>/dev/null || true")
 	}
 	script = append(script,
-		"printf 'BOOT_LOG=%s\\n' "+shellQuote(logPath)+" >> "+shellQuote(path.Join(StagingDir, "env"))+" 2>/dev/null || true",
-		"chmod 0644 "+shellQuote(path.Join(StagingDir, "post-create.sh"))+" 2>/dev/null || true")
+		"printf 'BOOT_LOG=%s\\n' "+shellQuote(logPath)+" >> "+shellQuote(path.Join(staging, "env"))+" 2>/dev/null || true",
+		"chmod 0644 "+shellQuote(path.Join(staging, "post-create.sh"))+" 2>/dev/null || true")
 	script = append(script,
 		"mark post-create running",
 		"su - "+user+" -c "+shellQuote(commands)+" || { rc=$?; mark post-create failed $rc; exit $rc; }",

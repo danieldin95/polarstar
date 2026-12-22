@@ -5,6 +5,9 @@
 测试脚本是这些流程的可执行版本，覆盖范围与失败断言见
 [tests/README.zh-CN.md](../tests/README.zh-CN.md)。
 
+在已部署虚机上按小时、天、周或月重复运行测试并保存每轮日志，参见
+[定时重跑 Bootstrap 与测试日志归档](bootstrap-schedule.md)。
+
 约定：`$LS` 表示服务地址，`$TOKEN` 是管理员签出的自动化 Token。
 
 ```bash
@@ -234,8 +237,10 @@ Dashboard 的 **Codex 认证** 卡片可按提供方 **下载配置**：把该�
 运行（`--dangerously-bypass-approvals-and-sandbox`），但 prompt 限定它只验证测试结论和
 分析失败原因，不得修改源码、测试、日志或产物；报告给出 `AGREE`/`DISAGREE`/
 `UNCONFIRMED` 并引用证据，测试失败时必须先列出具体的失败 case/测试名称清单，再逐个
-case 说明直接原因、根因判断和排查/修复建议。分析只在测试结束后启动，失败只告警，不改变 `RESULT` 和
-退出码；`prepare`/`build` 失败时不会分析。`LIGHTSTAR_ANALYZE=0` 可关闭，超时由
+case 说明直接原因、根因判断和排查/修复建议。分析只在测试结束后启动。复核失败时，默认脚本会在
+`.star/ai-report.md` 写入 `UNCONFIRMED` 说明，分别列出测试和复核的退出码、失败原因
+及日志位置。报告只摘要已知错误，不复制原始 AI 日志。复核中断前已写入的正文会标为
+可能不完整。复核失败不改变测试的 `RESULT` 和退出码。`prepare`/`build` 失败时不会分析。`LIGHTSTAR_ANALYZE=0` 可关闭，超时由
 `LIGHTSTAR_TIMEOUT_AI` 控制（默认 1800 秒），完整输出在 `$HOME/star-ai.log`。
 
 ### 2.4 清理

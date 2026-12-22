@@ -173,8 +173,36 @@ func validateClusterEnvironmentNode(name string) (schema.ClusterNode, int, strin
 }
 
 func clusterCatalogAllowed(user schema.User, kind, node, name string) bool {
-	owner, public, _ := clusterResourceAccess(kind, node, strings.TrimSpace(name), "", false)
-	return clusterResourceVisibleWithPublic(user, owner, public)
+	owner, public, sharedTo := clusterResourceAccess(kind, node, strings.TrimSpace(name), "", false)
+	// Only a deploy key can be used through a direct share. The node still
+	// checks its type. Template and image shares remain read-only.
+	return clusterResourceVisibleWithPublic(user, owner, public) ||
+		(kind == clusterResourceSecret && sharedWith(user, sharedTo))
+}
+
+func checkDeploymentKeys(user schema.User, node string, project schema.EnvironmentProject) error {
+	refs := []string{project.Auth.SecretRef}
+	if project.Auto != nil {
+		refs = append(refs, project.Auto.Auth.SecretRef)
+	}
+	for _, ref := range refs {
+		key := strings.TrimSpace(ref)
+		if key != "" && !clusterCatalogAllowed(user, clusterResourceSecret, node, key) {
+			return fmt.Errorf("secret %q not found", key)
+		}
+	}
+	return nil
+}
+
+// A retry or bootstrap can deliver the current private key to an existing
+// guest. Recheck the deployment owner's grants even when an admin starts it.
+func checkStoredDeploymentKeys(record schema.ClusterEnvironmentRecord, node string) error {
+	owner := normalizeResourceOwner(record.Owner)
+	user, ok := service.Manager.Users.Get(owner)
+	if !ok {
+		user = schema.User{Name: owner}
+	}
+	return checkDeploymentKeys(user, node, record.Spec.Project)
 }
 
 // prepareClusterEnvironment validates the single or multi-member form. Every
@@ -340,14 +368,8 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		if member.Image != "" && !clusterCatalogAllowed(user, clusterResourceImage, member.Node, member.Image) {
 			return schema.ClusterEnvironmentRecord{}, http.StatusNotFound, "not_found", fmt.Errorf("image %q not found", member.Image)
 		}
-		secrets := []string{strings.TrimSpace(req.Project.Auth.SecretRef)}
-		if req.Project.Auto != nil {
-			secrets = append(secrets, strings.TrimSpace(req.Project.Auto.Auth.SecretRef))
-		}
-		for _, secret := range secrets {
-			if secret != "" && !clusterCatalogAllowed(user, clusterResourceSecret, member.Node, secret) {
-				return schema.ClusterEnvironmentRecord{}, http.StatusNotFound, "not_found", fmt.Errorf("secret %q not found", secret)
-			}
+		if err := checkDeploymentKeys(user, member.Node, req.Project); err != nil {
+			return schema.ClusterEnvironmentRecord{}, http.StatusNotFound, "not_found", err
 		}
 	}
 	networks, err := prepareEnvironmentNetwork(req, members)
@@ -648,6 +670,10 @@ func runClusterEnvironmentCreate(taskID, name, actor string) {
 			fail(code, err)
 			return
 		}
+		if err := checkStoredDeploymentKeys(record, member.Node); err != nil {
+			fail("not_found", err)
+			return
+		}
 		body := schema.NodeEnvironmentCreate{Environment: record.Spec, CatalogAuth: catalogAuth}
 		body.ClusterName = name
 		body.Labels = member.Labels
@@ -783,7 +809,9 @@ func (Cluster) ClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		def, found := clusterEnvironmentDefinitionStore().Get(record.Environment)
 		items[0].Detached = !found || def.ID != record.EnvID || !environmentAccessible(user, def.Owner, def.Public, def.SharedTo, http.MethodGet)
 	}
-	enrichEnvironmentBootstrap(r.Context(), items, clusterReadTimeout)
+	// Sharing deployment status alone does not grant live guest access.
+	includeIP := environmentAccessible(user, record.Owner, false, "", http.MethodGet)
+	enrichEnvironmentBootstrap(r.Context(), items, clusterReadTimeout, includeIP)
 	ResponseJson(w, items[0])
 }
 
@@ -997,6 +1025,10 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	members := append([]schema.ClusterEnvironmentMember(nil), current.Members...)
 	for i := range members {
+		if err := checkStoredDeploymentKeys(current, members[i].Node); err != nil {
+			ErrorJson(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
 		labels, err := environmentLabels(members[i].Labels, len(members))
 		if err != nil {
 			ErrorJson(w, 422, "invalid_labels", err.Error())

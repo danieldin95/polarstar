@@ -25,13 +25,13 @@ export function accountNames(done) {
 
 // Only administrators can enumerate accounts. Other owners can enter one
 // exact account name. The API verifies membership in both cases.
-export function mountShareField(host, id, owner, initial = "") {
+export function mountShareField(host, id, owner, initial = "", hintKey = "share read only hint") {
     const field = $('<div class="form-group mt-2 mb-2" data-share-field>');
     const label = $("<label>").attr("for", id).text(I18N.i("shared to"));
     const input = $('<input type="text" autocomplete="off" maxlength="64">')
         .attr("placeholder", I18N.i("share account placeholder")).val(initial);
     const hint = $('<small class="form-text text-muted">').attr("id", id + "-hint")
-        .text(I18N.i("share read only hint"));
+        .text(I18N.i(hintKey));
     const attrs = {id, "aria-describedby": id + "-hint", "class": "form-control form-control-sm"};
     host.empty().append(field.append(label, input.attr(attrs), hint));
     accountNames(names => {

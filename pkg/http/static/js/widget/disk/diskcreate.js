@@ -1,3 +1,4 @@
+import {bindSizePresets} from "../common/sizepresets.js";
 import {FormModalWid} from "../form/formmodal.js";
 
 
@@ -38,6 +39,7 @@ export class DiskCreateWid extends FormModalWid {
 
     render() {
         super.render();
+        bindSizePresets(this.view.find("[name=size]"), "disk", this.view.find("[name=sizeUnit]"));
         this.renderSeqOptions();
         this.view.find("select[name='bus']").off('change.disk-seq').on('change.disk-seq', () => {
             this.renderSeqOptions();

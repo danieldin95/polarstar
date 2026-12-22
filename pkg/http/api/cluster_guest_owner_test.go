@@ -27,6 +27,56 @@ func guestEnvironmentReady(t *testing.T, name string) schema.ClusterEnvironmentR
 	}
 }
 
+func TestSharedDeploymentKeys(t *testing.T) {
+	v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	owners := clusterOwnersFixture(t)
+	store, server, _, _ := clusterEnvironmentFixture(t)
+	router := federationRouter()
+	injectNode(t, cluster, schema.ClusterNode{Name: "node-a", URL: server.URL, Token: "tok",
+		Status: schema.NodeStatus{State: schema.NodeStateReady}})
+	setClusterResourceOwnerVisibility(clusterResourceTemplate, "node-a", "ubuntu", "ubuntu", "admin", true, "admin")
+	share := func(node, name, recipient string) {
+		t.Helper()
+		if err := owners.SetResourceSharing(clusterResourceSecret, node, name, name, "admin", false, recipient, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(method, path, body string, want int) {
+		t.Helper()
+		w := serveAPI(router, basicRequest(method, "http://lightstar/api/v1/"+path, "bob", "bob-secret", body))
+		if w.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, want, w.Body.String())
+		}
+	}
+	const env = "cluster/environments"
+	const body = `{"name":"shared-project","node":"node-a","template":"ubuntu",
+		"project":{"url":"git@example.com:app","auth":{"type":"ssh_deploy_key","secretRef":"go"},
+		"auto":{"url":"git@example.com:auto","auth":{"type":"ssh_deploy_key","secretRef":"runner"}}}}`
+	share("node-b", "go", "bob")
+	share("node-a", "runner", "bob")
+	call("POST", env, body, 404)
+	share("node-a", "go", "bob")
+	call("POST", env, body, 202)
+	record := guestEnvironmentReady(t, "shared-project")
+	if record.Owner != "bob" || record.Spec.Project.Auth.SecretRef != "go" ||
+		record.Spec.Project.Auto == nil || record.Spec.Project.Auto.Auth.SecretRef != "runner" {
+		t.Fatalf("wrong deployment owner or key references: %+v", record.Spec.Project)
+	}
+	const proxy = "nodes/node-a/proxy/api/v1/secret/go"
+	call("GET", proxy+"/private-key", "", 403)
+	call("DELETE", proxy, "", 404)
+	share("node-a", "runner", "")
+	call("POST", env+"/shared-project/clone", `{"name":"new-copy"}`, 404)
+	if _, managed, err := proxyRerunCatalogAuth("node-a", "/api/v1/instance/"+record.Members[0].Instance+"/bootstrap/rerun"); !managed || err == nil {
+		t.Fatal("revoked automation key allowed bootstrap")
+	}
+	if err := store.Update(record.Name, func(rec *schema.ClusterEnvironmentRecord) { rec.State = "failed" }); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", env+"/shared-project/retry", "", 404)
+}
+
 func TestManagerGuestPasswordEnvironmentSelfService(t *testing.T) {
 	password := v1Fixture(t)
 	cluster := clusterApiFixture(t)

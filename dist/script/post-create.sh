@@ -35,6 +35,10 @@ say() {
 die() {
   rc=${2:-1}
   at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [ -n "${LIGHTSTAR_CASE_STATUS:-}" ]; then
+    say "FAILED: $1 (rc=$rc)"
+    exit "$rc"
+  fi
   # The wrapper's stdout tee can block behind a wedged serial console, so the
   # failed marker is also written to the device directly.
   printf '== star-bootstrap stage=post-create state=failed rc=%s at=%s\n' \
@@ -165,6 +169,59 @@ run_optional() {
 }
 
 # ---------- Codex bootstrap analysis (best effort) ----------
+# The transcript may contain prompts, command output and credentials. Only
+# publish known failure categories, never arbitrary lines from the log.
+ai_failure_reason() {
+  if [ "$1" = 124 ]; then
+    printf 'AI 复核超时（上限 %s 秒）。' "$T_AI"
+    return
+  fi
+  local recent
+  recent=$(tail -c 16384 "$_ai_log" 2>/dev/null | LC_ALL=C tr '[:upper:]' '[:lower:]')
+  case "$recent" in
+    *'refresh token was already used'*|*refresh_token_reused*)
+      echo 'Codex 刷新令牌已被使用，无法续期。请重新登录并更新环境所属账号的 Codex 认证。' ;;
+    *'401 unauthorized'*|*'status 401'*|*'authentication token has expired'*|*'invalid_api_key'*)
+      echo '模型服务认证失败，请检查并更新环境所属账号的认证凭据。' ;;
+    *'403 forbidden'*|*'status 403'*)
+      echo '模型服务拒绝访问，请检查账号和模型权限。' ;;
+    *'insufficient_quota'*|*'usage limit'*|*'status 429'*|*'429 too many requests'*|*'rate limit exceeded'*)
+      echo '模型服务的额度或请求频率受限，请检查可用额度或稍后重试。' ;;
+    *'connection refused'*|*'timed out'*|*'error sending request'*|*'failed to connect'*|*'connection reset'*)
+      echo '连接模型服务失败或请求超时，请检查网络和服务地址。' ;;
+    *)
+      if [ "$1" = 0 ]; then
+        echo 'Codex 已退出，但没有生成报告正文。'
+      else
+        echo 'Codex 未完成复核，请查看客户机中的 AI 日志。'
+      fi ;;
+  esac
+}
+
+ai_failure_report() {
+  printf '# AI 复核失败 · UNCONFIRMED\n\n%s\n\n' "$1"
+  printf '本次复核未完成，以下测试结果由测试脚本记录，未经 AI 确认。\n\n'
+  printf -- '- 测试退出码：`rc=%s`\n' "$CASE_RC"
+  if [ -n "$2" ]; then
+    printf -- '- AI 复核退出码：`rc=%s`\n' "$2"
+    printf -- '- AI 日志：`%s`\n' "$_ai_log"
+  fi
+  printf -- '- 测试日志：`%s`\n' "$LOG" || return 1
+  # Codex may have written part of the report before failing.
+  if [ -s "$_report" ] && [ -f "$_report" ] && [ ! -L "$_report" ]; then
+    printf '\n## 中断前的报告（可能不完整）\n\n'
+    cat "$_report"
+  fi
+}
+
+write_ai_failure() {
+  # Reuse the temporary reply file to publish the notice in one rename.
+  if ! ai_failure_report "$1" "$2" >"$_reply" || ! mv -f "$_reply" "$_report"; then
+    say "warn: ai: cannot write failure report $_report"
+    rm -f "$_reply"
+  fi
+}
+
 # Only runs after the case stage finishes. Codex gets the highest permission
 # level but is instructed to verify the test conclusion, analyze the failure
 # cause when tests failed, and write the report; failures warn and never change
@@ -172,10 +229,6 @@ run_optional() {
 analyze_bootstrap() {
   if [ "${LIGHTSTAR_ANALYZE:-1}" = "0" ]; then
     say "ai: analysis skipped (LIGHTSTAR_ANALYZE=0)"
-    return 0
-  fi
-  if ! command -v codex >/dev/null 2>&1; then
-    say "warn: ai: codex is not installed; skipping bootstrap analysis"
     return 0
   fi
   _boot_log=${LIGHTSTAR_BOOTSTRAP_LOG:-}
@@ -190,12 +243,19 @@ analyze_bootstrap() {
     say "warn: ai: cannot clear previous report $_report"
     return 0
   fi
+  # Only a report written after clearing the checkout copy belongs to this run.
+  _fresh_report="$_report"
   # -o captures the final reply, which can be a short link to the report
   # Codex already wrote. Never overwrite the report with that reply.
   _reply=$(mktemp "$PWD/.star/ai-reply.XXXXXX") || {
     say "warn: ai: cannot create temporary reply file"
     return 0
   }
+  if ! command -v codex >/dev/null 2>&1; then
+    say "warn: ai: codex is not installed; skipping bootstrap analysis"
+    write_ai_failure '未找到 Codex CLI，无法启动 AI 复核。请检查安装日志和 PATH。' ''
+    return 0
+  fi
   say "ai: verifying the test conclusion (result rc=${CASE_RC:-?})"
   {
     cat <<'LIGHTSTAR_AI_PROMPT'
@@ -243,16 +303,16 @@ LIGHTSTAR_AI_PROMPT
   if [ "$_rc" -eq 0 ] && [ ! -s "$_report" ] && [ -s "$_reply" ]; then
     mv -f "$_reply" "$_report"
   fi
-  rm -f "$_reply"
   if [ "$_rc" -ne 0 ]; then
     say "warn: ai: codex analysis failed rc=$_rc (see $_ai_log)"
-    return 0
-  fi
-  if [ ! -s "$_report" ]; then
+  elif [ ! -s "$_report" ]; then
     say "warn: ai: codex finished without writing $_report (see $_ai_log)"
+  else
+    rm -f "$_reply"
+    say "ai: report $_report"
     return 0
   fi
-  say "ai: report $_report"
+  write_ai_failure "$(ai_failure_reason "$_rc")" "$_rc"
 }
 
 # The exit trap still runs the post stage on every path. The analysis runs only
@@ -262,7 +322,15 @@ TESTS_DONE=0
 on_exit() {
   run_optional post "$T_POST" || printf 'warn: post rc=%s\n' "$?" >>"$LOG" 2>/dev/null
   if [ "${TESTS_DONE:-0}" = "1" ]; then
+    _fresh_report=
     analyze_bootstrap
+    # Copy as the login user before the temporary checkout is removed. This
+    # also preserves UNCONFIRMED reports from an unsuccessful review.
+    if [ -n "${LIGHTSTAR_REPORT_ARCHIVE:-}" ] && [ -n "$_fresh_report" ] &&
+       [ ! -L "$PWD/.star" ] && [ -f "$_fresh_report" ] &&
+       [ ! -L "$_fresh_report" ] && [ -s "$_fresh_report" ]; then
+      cat "$_fresh_report" >"$LIGHTSTAR_REPORT_ARCHIVE" || say "warn: ai: cannot archive report"
+    fi
   fi
 }
 trap on_exit EXIT
@@ -279,6 +347,9 @@ CASE_RC=0
 run_auto case "$T_CASE" || CASE_RC=$?
 [ "$CASE_RC" = 198 ] && die "no *-case.sh in $AUTO" 3
 TESTS_DONE=1
+if [ -n "${LIGHTSTAR_CASE_STATUS:-}" ]; then
+  printf '%s\n' "$CASE_RC" >"$LIGHTSTAR_CASE_STATUS" || die "record case result"
+fi
 
 say "log=$LOG"
 say "${JOB}_RESULT rc=$CASE_RC"
