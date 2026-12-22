@@ -109,6 +109,10 @@ test-automation: starctl ## automation API feature tests (see tests/README.md)
 test-python: ## Python SDK tests (standard library only, see python/README.md)
 	PYTHONPATH=python python3 -m unittest discover -s python/tests -v
 
+.PHONY: package-automation
+package-automation: test-python ## Test and package polar-sdk and the polarstar-env skill
+	python3 docs/automation/test_polarstar_env.py && python3 docs/automation/package_release.py
+
 test-dashboard: ## Dashboard browser checks (Node.js 22+ and Chrome/Chromium)
 	node tests/dashboard-tasks.mjs
 

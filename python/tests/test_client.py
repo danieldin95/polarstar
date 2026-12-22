@@ -1,4 +1,4 @@
-"""Unit tests for the LightStar Python client (standard library only).
+"""Unit tests for polar-sdk (standard library only).
 
 Run from the repository root:
 
@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from lightstar import LightStar, LightStarError, LightStarTimeout  # noqa: E402
+from polar import Polar, PolarError, PolarTimeout  # noqa: E402
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -106,7 +106,7 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("GET", "/api/health", (200, {"status": "ok", "version": "2.1.0"}))
             srv.route("GET", "/api/v1/health", (200, {"status": "ok"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             self.assertEqual(ls.health()["status"], "ok")
             # The public probe must not carry credentials.
             self.assertIsNone(srv.last()["headers"].get("Authorization"))
@@ -116,7 +116,7 @@ class ClientTests(unittest.TestCase):
     def test_basic_auth(self):
         with FakeServer() as srv:
             srv.route("GET", "/api/v1/health", (200, {"status": "ok"}))
-            ls = LightStar(srv.url, user="admin", password="secret")
+            ls = Polar(srv.url, user="admin", password="secret")
             ls.v1_health()
             header = srv.last()["headers"].get("Authorization")
             self.assertTrue(header.startswith("Basic "))
@@ -125,8 +125,8 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("GET", "/api/v1/template/missing",
                       (404, {"error": {"code": "not_found", "message": "template not found"}}))
-            ls = LightStar(srv.url, token="lst_test")
-            with self.assertRaises(LightStarError) as ctx:
+            ls = Polar(srv.url, token="lst_test")
+            with self.assertRaises(PolarError) as ctx:
                 ls.template("missing")
             self.assertEqual(ctx.exception.status, 404)
             self.assertEqual(ctx.exception.code, "not_found")
@@ -136,7 +136,7 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/image",
                       (201, {"name": "ubuntu", "datastore": "datastore@01", "file": "u.qcow2"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             ls.image_register("ubuntu", "datastore@01", "u.qcow2",
                               os_family="ubuntu", user="ubuntu", arch="arm64")
             body = json.loads(srv.last()["body"])
@@ -149,7 +149,7 @@ class ClientTests(unittest.TestCase):
             srv.route("POST", "/api/v1/instance/golden-vm/export",
                       (201, {"name": "golden", "datastore": "datastore@01",
                              "file": "golden.qcow2", "format": "qcow2"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             image = ls.guest_export_image("golden-vm", name="golden",
                                           datastore="datastore@01",
                                           file="golden.qcow2",
@@ -169,7 +169,7 @@ class ClientTests(unittest.TestCase):
     def test_guest_create_start_and_idempotency(self):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/instance", (201, {"name": "ci-1", "uuid": "u-1"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             ls.guest_create("ci-1", template="ubuntu", start=True, arch="arm64",
                             ssh_keys=["ssh-ed25519 AAAA"], idempotency_key="k-1")
             call = srv.last()
@@ -185,7 +185,7 @@ class ClientTests(unittest.TestCase):
             srv.route("GET", "/api/v1/instance/ci-1/status",
                       (200, {"state": "running", "ready": False}),
                       (200, {"state": "running", "ready": True, "ip": "192.1.0.10"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             status = ls.guest_wait("ci-1", timeout=5, interval=0.01)
             self.assertEqual(status["ip"], "192.1.0.10")
 
@@ -193,15 +193,15 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("GET", "/api/v1/instance/ci-1/status",
                       (200, {"state": "running", "ready": False}))
-            ls = LightStar(srv.url, token="lst_test")
-            with self.assertRaises(LightStarTimeout):
+            ls = Polar(srv.url, token="lst_test")
+            with self.assertRaises(PolarTimeout):
                 ls.guest_wait("ci-1", timeout=0.05, interval=0.01)
 
     def test_portmap_bind(self):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/instance/ci-1/portmap",
                       (201, {"id": "pm-1", "hostPort": 9000}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             mapping = ls.portmap_add("ci-1", 22, bind="0.0.0.0")
             self.assertEqual(mapping["hostPort"], 9000)
             self.assertEqual(json.loads(srv.last()["body"])["bind"], "0.0.0.0")
@@ -210,14 +210,14 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("GET", "/api/v1/secret/ci-key/public-key",
                       (200, "ssh-ed25519 AAAA ci\n", {"Content-Type": "text/plain"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             self.assertTrue(ls.secret_public_key("ci-key").startswith("ssh-ed25519 "))
 
     def test_environment_separate_auto_repo(self):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/environment", (201, {"environment": {"name": "app"}}))
             srv.route("POST", "/api/v1/environment/preflight", (200, {"ok": True}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             ls.environment_create(
                 "app", "git@github.com:acme/app.git", template="ubuntu",
                 ref="main", secret="project-key",
@@ -250,7 +250,7 @@ class ClientTests(unittest.TestCase):
                       (200, {"name": "app",
                              "bootstrap": {"stage": "clone", "state": "done"},
                              "log": "== lightstar-bootstrap start"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             log = ls.environment_log("app")
             self.assertEqual(log["bootstrap"]["state"], "done")
 
@@ -258,7 +258,7 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("GET", "/api/v1/token/self",
                       (200, {"name": "ci", "scopes": ["instance:rw"], "user": "admin"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             self.assertEqual(ls.token_self()["name"], "ci")
 
     def test_events_stream(self):
@@ -267,7 +267,7 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("GET", "/api/v1/events",
                       (200, body, {"Content-Type": "text/event-stream"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             events = []
             for event in ls.events():
                 events.append(event)
@@ -277,7 +277,7 @@ class ClientTests(unittest.TestCase):
     def test_guest_create_user_data(self):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/instance", (201, {"name": "ci-1"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             ls.guest_create("ci-1", template="ubuntu",
                             user_data="#cloud-config\nruncmd: [echo ok]")
             body = json.loads(srv.last()["body"])
@@ -286,14 +286,14 @@ class ClientTests(unittest.TestCase):
     def test_guest_by_id(self):
         with FakeServer() as srv:
             srv.route("GET", "/api/instance/u-1", (200, {"name": "ci-1", "uuid": "u-1"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             self.assertEqual(ls.guest_by_id("u-1")["uuid"], "u-1")
 
     def test_audit_query(self):
         with FakeServer() as srv:
             srv.route("GET", "/api/audit",
                       (200, {"items": [{"user": "token:ci"}], "metadata": {"total": 1}}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             result = ls.audit(q="ci", limit=2)
             self.assertEqual(result["metadata"]["total"], 1)
             params = urllib.parse.parse_qs(urllib.parse.urlsplit(srv.last()["path"]).query)
@@ -305,7 +305,7 @@ class ClientTests(unittest.TestCase):
             srv.route("GET", "/api/v1/environment/app/log",
                       (200, {"bootstrap": {"stage": "clone", "state": "running"}}),
                       (200, {"bootstrap": {"stage": "clone", "state": "done"}}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             log = ls.environment_log_follow("app", timeout=5, interval=0.01)
             self.assertEqual(log["bootstrap"]["state"], "done")
 
@@ -313,8 +313,8 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("GET", "/api/v1/environment/app/log",
                       (200, {"bootstrap": {"stage": "clone", "state": "running"}}))
-            ls = LightStar(srv.url, token="lst_test")
-            with self.assertRaises(LightStarTimeout):
+            ls = Polar(srv.url, token="lst_test")
+            with self.assertRaises(PolarTimeout):
                 ls.environment_log_follow("app", timeout=0.05, interval=0.01)
 
     def test_cluster_environment_guest(self):
@@ -327,7 +327,7 @@ class ClientTests(unittest.TestCase):
             srv.route("GET", inst, (200, {"uuid": "uuid-a"}))
             srv.route("POST", inst + "/action", (200, {}))
             srv.route("DELETE", inst, (200, {}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             spec = {"name": "lab", "template": "ubuntu", "dataDisks": [{"sizeGiB": 8}]}
             self.assertEqual(ls.cluster_environment_create(spec)["taskId"], "ct-1")
             self.assertEqual(json.loads(srv.last()["body"]), spec)
@@ -349,7 +349,7 @@ class ClientTests(unittest.TestCase):
                       (200, {"bootstrap": {"state": "failed", "exitCode": 128},
                              "log": "clone failed"}),
                       (404, {"error": {"code": "not_found"}}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             self.assertEqual(ls.cluster_environment_log("app")["bootstrap"]["state"], "pending")
             self.assertEqual(srv.last()["path"], path)
             result = ls.cluster_environment_log_follow("app", member="a&node=b", interval=0.01)
@@ -357,7 +357,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(result["bootstrap"]["exitCode"], 128)
             for call in srv.calls[1:]:
                 self.assertEqual(call["path"], path + "?member=a%26node%3Db")
-            with self.assertRaises(LightStarError) as err:
+            with self.assertRaises(PolarError) as err:
                 ls.cluster_environment_log_follow("app")
             self.assertTrue(err.exception.not_found)
             self.assertEqual(len(srv.calls), 4)
@@ -368,7 +368,7 @@ class ClientTests(unittest.TestCase):
                       (201, {"name": "lab", "revision": 1, "deploymentCount": 0}))
             srv.route("POST", "/api/v1/cluster/envs/lab/deployments",
                       (202, {"name": "lab-1", "taskId": "ct-1", "state": "pending"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             env = ls.cluster_env_create("lab", {"template": "ubuntu"}, {
                 "url": "https://github.com/danieldin95/polar-env.git",
                 "ref": "main", "path": "env.json",
@@ -384,7 +384,7 @@ class ClientTests(unittest.TestCase):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/image/preflight",
                       (200, {"reachable": True, "status": 200, "contentLength": 10}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             probe = ls.image_preflight("https://mirror.example/base.qcow2")
             self.assertTrue(probe["reachable"])
             self.assertEqual(json.loads(srv.last()["body"])["url"],
@@ -393,7 +393,7 @@ class ClientTests(unittest.TestCase):
     def test_image_upload_streams_file(self):
         with FakeServer() as srv:
             srv.route("POST", "/api/v1/image/upload", (201, {"name": "up", "file": "up.raw"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             local = os.path.join(self._tmpdir(), "up.raw")
             with open(local, "wb") as handle:
                 handle.write(b"image-bytes")
@@ -413,7 +413,7 @@ class ClientTests(unittest.TestCase):
             srv.route("GET", "/api/v1/task/t1", (200, {"id": "t1", "state": "done"}))
             srv.route("GET", "/api/v1/image/dl",
                       (200, {"name": "dl", "datastore": "ds1", "file": "dl.raw"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             image = ls.image_download("dl", "https://mirror.example/dl.raw", "ds1",
                                       wait=True, timeout=5, arch="x86_64")
             self.assertEqual(json.loads(srv.calls[0]["body"])["arch"], "x86_64")
@@ -426,8 +426,8 @@ class ClientTests(unittest.TestCase):
             srv.route("GET", "/api/v1/task/t2",
                       (200, {"id": "t2", "state": "failed",
                              "errorCode": "checksum_mismatch", "error": "sha256"}))
-            ls = LightStar(srv.url, token="lst_test")
-            with self.assertRaises(LightStarError) as ctx:
+            ls = Polar(srv.url, token="lst_test")
+            with self.assertRaises(PolarError) as ctx:
                 ls.image_download("bad", "https://mirror.example/bad.raw", "ds1",
                                   wait=True, timeout=5)
             self.assertEqual(ctx.exception.code, "checksum_mismatch")
@@ -435,7 +435,7 @@ class ClientTests(unittest.TestCase):
     def test_image_delete_purge(self):
         with FakeServer() as srv:
             srv.route("DELETE", "/api/v1/image/up", (200, {"message": "deleted"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
             ls.image_delete("up", force=True, purge=True)
             params = urllib.parse.parse_qs(urllib.parse.urlsplit(srv.last()["path"]).query)
             self.assertEqual(params["force"], ["true"])
@@ -462,7 +462,7 @@ class ClientTests(unittest.TestCase):
                       (200, {"errorClass": "none", "envSide": False}))
             srv.route("POST", "/api/v1/environment/app/bundle",
                       (201, {"id": "bnd-2", "environment": "app"}))
-            ls = LightStar(srv.url, token="lst_test")
+            ls = Polar(srv.url, token="lst_test")
 
             report = ls.guest_diagnostics("ci-1")
             self.assertTrue(report["envSide"])
@@ -484,7 +484,7 @@ class ClientTests(unittest.TestCase):
 
     def _tmpdir(self):
         import tempfile
-        return tempfile.mkdtemp(prefix="lightstar-sdk-")
+        return tempfile.mkdtemp(prefix="polar-sdk-")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,9 @@
 直连 LightStar 节点（通常为 10010）时使用 [automation](SKILL.md)。
 各项目的构建和用例脚本由被测仓库的 `.star/` 或独立自动化仓库维护。
 
+用 `make package-automation` 一次打包 SDK 和 Skill。
+[发布与使用指南](release.md)包含 GitHub Release、内网分发、安装和首次运行示例。
+
 ## 打包 PolarStar ENV skill
 
 在 LightStar 仓库根目录运行下面的命令，生成 `build/polarstar-env.zip`。
@@ -23,7 +26,7 @@ python3 docs/automation/package_polarstar_env.py
 | [references/polarstar.md](polarstar-env/references/polarstar.md) | 项目配置、权限、管理面 API、结果判定和回收 |
 | [assets/env.example.json](polarstar-env/assets/env.example.json) | 单成员任务配置样例 |
 | [scripts/run_env.py](polarstar-env/scripts/run_env.py) | 只读检查、提交、克隆、跟踪、读取日志 |
-| `scripts/lightstar/{__init__,client,errors}.py`、`LICENSE` | [Python SDK](../../python/lightstar/) 源码与许可证 |
+| `scripts/polar/{__init__,client,errors}.py`、`LICENSE` | [Python SDK](../../python/polar/) 源码与许可证 |
 
 将 ZIP 交给另一台机器上的 Codex，解压到 `~/.agents/skills/` 或直接指定解压后的
 `SKILL.md`。Python 3.8+ 即可，运行时不用克隆 LightStar、安装 pip 包或携带节点服务令牌。

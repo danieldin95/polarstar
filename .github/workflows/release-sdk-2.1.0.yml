@@ -1,0 +1,57 @@
+name: Publish PolarStar SDK and Skill 2.1.0
+
+on:
+  push:
+    tags: ['sdk-v2.1.0']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'danieldin95/polarstar' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Test the tagged source and build both packages
+        run: |
+          test "$GITHUB_REF_NAME" = "sdk-v$(cat VERSION)"
+          make package-automation
+          (cd build && sha256sum -c polar-SHA256SUMS)
+      - name: Publish the verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            build/polar_sdk-2.1.0-py3-none-any.whl \
+            build/polarstar-env.zip build/polar-SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "PolarStar SDK & Skill 2.1.0" --notes-file - <<'NOTES'
+          ## PolarStar Python SDK
+
+          下载本页的 Wheel，在独立虚拟环境中安装。公开 PyPI 的同名包属于其他项目。
+
+          ```bash
+          python3 -m pip install --no-index ./polar_sdk-2.1.0-py3-none-any.whl
+          ```
+
+          Python 3.8+。旧版脚本请改用 `from polar import Polar, PolarError, PolarTimeout`。
+
+          ## Codex Skill
+
+          `polarstar-env.zip` 已内置同版 SDK，可以单独使用。
+
+          ```bash
+          mkdir -p "$HOME/.agents/skills"
+          python3 -m zipfile -e polarstar-env.zip "$HOME/.agents/skills"
+          ```
+
+          配置管理面 HTTPS 根地址 `POLARSTAR_URL` 和令牌 `LIGHTSTAR_TOKEN` 后，运行
+          `python3 "$HOME/.agents/skills/polarstar-env/scripts/run_env.py" check` 检查权限。
+
+          下载三个附件后，可用 `shasum -a 256 -c polar-SHA256SUMS` 校验。
+          [安装与使用指南](https://github.com/danieldin95/polarstar/blob/sdk-v2.1.0/docs/automation/release.md)
+          NOTES

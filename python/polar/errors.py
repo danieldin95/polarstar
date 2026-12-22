@@ -1,8 +1,8 @@
-"""Exceptions raised by the LightStar automation client."""
+"""Exceptions raised by polar-sdk."""
 
 
-class LightStarError(Exception):
-    """A failed LightStar API call.
+class PolarError(Exception):
+    """A failed PolarStar or LightStar API call.
 
     ``status`` is the HTTP status (0 for connection errors), ``code`` is the
     stable error code from the v1 error envelope (for example ``invalid_name``
@@ -25,7 +25,7 @@ class LightStarError(Exception):
         return self.status == 404
 
 
-class LightStarTimeout(Exception):
+class PolarTimeout(Exception):
     """A wait helper ran out of time.
 
     ``last`` holds the last response seen, which is usually enough to explain

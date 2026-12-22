@@ -24,7 +24,7 @@ class PolarStarEnvTests(unittest.TestCase):
                 archive.extractall(root)
             skill = root / "polarstar-env"
             for item in ("SKILL.md", "assets/env.example.json", "references/polarstar.md",
-                         "agents/openai.yaml", "LICENSE"):
+                         "agents/openai.yaml", "scripts/polar/__init__.py", "LICENSE"):
                 self.assertTrue((skill / item).is_file(), item)
             subprocess.run([sys.executable, "-I", "-S", "-B", "polarstar-env/scripts/run_env.py",
                             "--help"], cwd=root, stdout=subprocess.PIPE, check=True)

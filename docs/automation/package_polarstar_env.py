@@ -17,7 +17,7 @@ def package(target):
         )
     }
     for name in ("__init__.py", "client.py", "errors.py"):
-        files["scripts/lightstar/" + name] = ROOT / "python" / "lightstar" / name
+        files["scripts/polar/" + name] = ROOT / "python" / "polar" / name
     files["LICENSE"] = ROOT / "LICENSE"
     target.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:

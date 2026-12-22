@@ -34,7 +34,7 @@ libvirt 支撑的运行中 LightStar 服务器。它检查命令结果，并通�
 | `diagnostics.sh` | 客户机/环境诊断、日志索引与 sha256、持久化/运行态漂移、证据包采集/读取/删除与 forensics 别名 |
 | `cli.sh` | starctl 透传：token、镜像、模板、客户机、端口映射、Secret、环境 |
 | `upload.sh` | 本地 multipart 上传镜像、URL 预检（含回环/链路本地地址策略）与异步 URL 下载（需 `--image-url`） |
-| `sdk.sh` | 用 `python/lightstar`（`sdk_check.py`）对同一服务与夹具做冒烟 |
+| `sdk.sh` | 用 `python/polar`（`sdk_check.py`）对同一服务与夹具做冒烟 |
 | `gaps.sh` | 探测设计但未实现的接口并记为 SKIP |
 
 ### 运行
@@ -120,7 +120,7 @@ LightStar 宿主机上（默认只绑定 `127.0.0.1`）。
 | WebSSH 私钥登录 | 独立 Node 用例 | Ed25519/RSA 私钥解析（OpenSSH、PKCS#1、PKCS#8）、RFC 8032 向量、RSA 签名与 OpenSSL 逐字节一致（`rsa-sha2-256`/`ssh-rsa`）、独立解析生成的 userauth 报文并按 `session-id + request` 验签、拒绝公钥/带口令/ECDSA 密钥、页面加载登录卡片资源 |
 | starctl 透传 | `cli` | `version`、`health`、`token create/list/delete`、`image list`、`template create --network`/list/delete、`guest create --template/--label/--ssh-key`、show/list/wait/ssh/portmap add/list/remove、remove --force、`secret create/list/delete`、`environment list/show/ssh`（有 git 夹具时含 create/delete） |
 | 镜像上传与下载 | `upload` | 本地文件 multipart 上传到夹具数据存储（201、sha256/格式校验、重复 409、校验和不匹配 422 且不留文件），URL 预检（不可达 `reachable=false`，非 HTTP 422 `invalid_url`），异步下载任务（202 `taskId`；有 `--image-url` 时 `done` 且注册镜像，否则 422 `url_unreachable`），以及 `?purge=true` 删除数据存储文件 |
-| Python SDK | `sdk` | `python/lightstar` 对同一服务与夹具运行：健康检查、认证健康、token self（接口未部署时 SKIP）、夹具镜像/模板/实例列表、实例状态与 SSH bundle、环境/任务列表、audit 查询、v1 错误信封映射（404 `not_found`）；缺少 `python3` 或 `python/lightstar` 时整模块 SKIP |
+| Python SDK | `sdk` | `python/polar` 对同一服务与夹具运行：健康检查、认证健康、token self（接口未部署时 SKIP）、夹具镜像/模板/实例列表、实例状态与 SSH bundle、环境/任务列表、audit 查询、v1 错误信封映射（404 `not_found`）；缺少 `python3` 或 `python/polar` 时整模块 SKIP |
 | 环境事实 | `diagnostics`、`cli` | 诊断 `classifier/errorClass/stage/envSide/suggestedAction/capturedAt`；日志索引含 `sha256`/`size`/`url` 与 console 下载；漂移 `equal/changes/checks`；证据包 201（`snapshotId`/entries）、清单与条目下载、客户机列表、删除、`forensics` 别名；环境诊断/漂移带环境名 |
 | 尚未实现能力 | `gaps` | TTL 续期、janitor/`POST /api/v1/gc`、`GET /metrics`、`DELETE /api/v1/instance?label=...`、在线快照：各探测一次并始终记 SKIP，附实际 HTTP 状态 |
 

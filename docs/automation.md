@@ -581,20 +581,20 @@ Image Library 中看到，并像普通镜像一样创建模板。导出大容量
 | `diagnostics` | 诊断、日志索引/下载、持久化/运行态漂移、证据包采集/读取/删除、`forensics` 别名与环境视角 |
 | `cli` | 上述能力的 `starctl` 透传 |
 | `upload` | 本地文件上传、URL 预检与异步 URL 下载（`--image-url`） |
-| `sdk` | `python/lightstar` 对同一服务的健康、目录、实例、环境、任务、audit 与错误映射冒烟 |
+| `sdk` | `python/polar` 对同一服务的健康、目录、实例、环境、任务、audit 与错误映射冒烟 |
 | `gaps` | 设计未实现接口探测（记为 SKIP） |
 
 需要可执行、可断言的版本时用 `tests/automation.sh`；需要给用户看的流程时用本文。
 
 ## 8. Python SDK
 
-需要把这些流程嵌进 Python 服务或 CI 脚本时，用 `python/lightstar`（只用标准库，
+需要把这些流程嵌进 Python 服务或 CI 脚本时，用 `python/polar`（只用标准库，
 Python 3.8+）：
 
 ```python
-from lightstar import LightStar
+from polar import Polar
 
-ls = LightStar("https://127.0.0.1:10010", token="$TOKEN")
+ls = Polar("https://127.0.0.1:10010", token="$TOKEN")
 ls.guest_create("ci-1", template="ubuntu", start=True,
                 ssh_keys=[open("id_ed25519.pub").read().strip()])
 status = ls.guest_wait("ci-1", timeout=180)   # 轮询到 ready
@@ -609,7 +609,7 @@ bundle = ls.guest_bundle_create("ci-1", reason="ci-failure")
 print(bundle["id"], ls.guest_log("ci-1", "bootstrap"))
 ```
 
-安装、认证方式、错误类型（`LightStarError`/`LightStarTimeout`）、环境与事件的完整
+安装、认证方式、错误类型（`PolarError`/`PolarTimeout`）、环境与事件的完整
 用法见 [python/README.md](../python/README.md)；接口覆盖与 scope 规则和本文一致。
 仓库自带只读巡检脚本，可直接对现网跑：
 

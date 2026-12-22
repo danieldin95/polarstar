@@ -28,6 +28,7 @@ lightstar/
 │   ├── cli.md                         # starctl 命令、认证与自动化示例
 │   ├── automation.md                  # 自动化工作流实战（CLI 命令清单）
 │   ├── automation/README.md            # 自动化 skill 目录、打包与模板
+│   ├── automation/release.md           # polar-sdk 和 polarstar-env 发布与使用
 │   ├── automation/SKILL.md             # 直连 LightStar 节点自动化 skill
 │   ├── automation/polarstar-env/SKILL.md  # PolarStar ENV 打包 skill
 │   ├── dashboard.md                   # Dashboard 英文指南（LightStar 节点 + PolarStar 管理面）
@@ -71,6 +72,7 @@ AI 控制循环，读[AI 原生测试与交付架构](ai-native-test-delivery.md
 | starctl CLI 指南 | [docs/cli.md](cli.md) | 无英文版本（仅有中文） |
 | 自动化工作流实战 | [docs/automation.md](automation.md) | 无英文版本（仅有中文） |
 | 自动化 skill 目录与打包 | [docs/automation/README.md](automation/README.md) | 无英文版本（仅有中文） |
+| SDK 和 Skill 发布与使用 | [docs/automation/release.md](automation/release.md) | 无英文版本（仅有中文） |
 | 直连 LightStar 节点自动化 skill | [docs/automation/SKILL.md](automation/SKILL.md) | 无英文版本（仅有中文） |
 | PolarStar ENV 自动化 skill | [docs/automation/polarstar-env/SKILL.md](automation/polarstar-env/SKILL.md) | 无英文版本（仅有中文） |
 | VXLAN Mesh 实现说明 | [docs/vxlan-mesh.md](vxlan-mesh.md) | 无英文版本（仅有中文） |
