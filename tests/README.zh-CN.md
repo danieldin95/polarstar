@@ -231,12 +231,14 @@ Node.js 22+ 和 Chrome/Chromium：
 ```bash
 make test-polarstar
 node tests/dashboard-polarstar.mjs --guest-selection
+node tests/dashboard-polarstar.mjs --guest-template-images
 LIGHTSTAR_TEST_CHROME=/path/to/chromium node tests/dashboard-polarstar.mjs
 LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 make test-polarstar
 ```
 
 | PolarStar 用例 | 预期结果 |
 | --- | --- |
+| Guest 创建模板 | 可跨页选择目标节点上的公共镜像和本人的私有镜像并分别创建模板。仅定向共享的镜像不出现在选项中。切换到无镜像节点后清空选择并禁用提交。 |
 | 勾选范围 | 未勾选时批量栏隐藏；全选只覆盖当前页并可清空；部分勾选时表头显示 indeterminate；筛选、翻页、刷新和切换页签都会清空勾选 |
 | Guests | 开机/关机/重置只作用于状态匹配的行；强制关闭与删除先弹确认；批量按勾选逐个下发并显示结果汇总 |
 | Guest 创建与 owner | 创建弹窗只列出 ready 节点，切换节点会重载该节点模板及 CPU/内存默认值，提交的定义带 owner 且内存换算为 KiB；owner 弹窗提供管理面账号并 PUT 集群 owner |
@@ -372,8 +374,8 @@ cookie）或 `POLARSTAR_USER`/`POLARSTAR_PASSWORD`。成功后自动删除测试
 `POLARSTAR_KEEP=1`。只依赖 Python 3 标准库；目标节点由 `POLARSTAR_NODE`
 指定（默认 `node-250`）。管理面认证同节点管理脚本：`POLARSTAR_COOKIE`（会话
 cookie）、`POLARSTAR_TOKEN`（admin scope bearer）或 `POLARSTAR_USER`/
-`POLARSTAR_PASSWORD`。临时模板使用 `POLARSTAR_TEST_IMAGE` 或节点上的第一个
-镜像；`POLARSTAR_SKIP_INSTANCE=1` 跳过一次性客户机用例。
+`POLARSTAR_PASSWORD`。可用 `POLARSTAR_TEST_IMAGE` 指定公共镜像，默认从目标节点自动选择公共镜像。
+设置 `POLARSTAR_SKIP_INSTANCE=1` 可跳过一次性客户机用例。
 
 ```bash
 POLARSTAR_URL=https://127.0.0.1:10011 \

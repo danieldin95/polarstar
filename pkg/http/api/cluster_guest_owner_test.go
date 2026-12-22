@@ -128,6 +128,66 @@ func TestManagerGuestPasswordEnvironmentSelfService(t *testing.T) {
 	}
 }
 
+func TestManagerGuestTemplateImages(t *testing.T) {
+	v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	owners := clusterOwnersFixture(t)
+	node, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET /api/v1/node/images": jsonReply(schema.ListImage{Items: []schema.Image{
+			{Name: "base"}, {Name: "mine"}, {Name: "hidden"}, {Name: "shared"},
+		}}),
+		"POST /api/v1/template": statusReply(http.StatusCreated, "{}"),
+	})
+	injectNode(t, cluster, schema.ClusterNode{Name: "node-a", URL: node.URL, Token: "node-secret"})
+	setClusterResourceOwnerVisibility(clusterResourceImage, "node-a", "base", "base", "admin", true, "admin")
+	setClusterResourceOwner(clusterResourceImage, "node-a", "mine", "mine", "bob", "bob")
+	setClusterResourceOwner(clusterResourceImage, "node-b", "hidden", "hidden", "bob", "bob")
+	if err := owners.SetResourceSharing(clusterResourceImage, "node-a", "shared", "shared", "admin", false, "bob", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	router := federationRouter()
+	const proxy = "/api/v1/nodes/node-a/proxy/api/v1"
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		return serveAPI(router, basicRequest(method, "http://lightstar"+path, "bob", "bob-secret", body))
+	}
+	if w := call("GET", proxy+"/image", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("unfiltered image proxy = %d, want 403", w.Code)
+	}
+	expectNoCapturedRequest(t, calls)
+	w := call("GET", "/api/v1/cluster/images?node=node-a", "")
+	var list schema.ListClusterImage
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+		t.Fatalf("guest image list = %d %s", w.Code, w.Body.String())
+	}
+	visible := make(map[string]schema.ClusterImage)
+	for _, item := range list.Items {
+		visible[item.Name] = item
+	}
+	if len(visible) != 3 || !visible["base"].Public || visible["mine"].Owner != "bob" || visible["shared"].SharedTo != "bob" {
+		t.Fatalf("unexpected guest images: %+v", list.Items)
+	}
+	if got := nextCapturedRequest(t, calls); got.Path != "/api/v1/node/images" {
+		t.Fatalf("unexpected image read: %+v", got)
+	}
+	for _, image := range []string{"base", "mine"} {
+		body := `{"name":"tpl-` + image + `","image":"` + image + `"}`
+		if w := call("POST", proxy+"/template", body); w.Code != http.StatusCreated {
+			t.Fatalf("create from %s = %d %s", image, w.Code, w.Body.String())
+		}
+		if got := nextCapturedRequest(t, calls); got.Path != "/api/v1/template" || got.Body != body {
+			t.Fatalf("unexpected template request: %+v", got)
+		}
+	}
+	// Recheck on submit even if the image was public when the dialog opened.
+	setClusterResourceOwnerVisibility(clusterResourceImage, "node-a", "base", "base", "admin", false, "admin")
+	for _, image := range []string{"hidden", "shared", "base"} {
+		if w := call("POST", proxy+"/template", `{"name":"denied","image":"`+image+`"}`); w.Code != http.StatusNotFound {
+			t.Fatalf("create from %s = %d, want 404", image, w.Code)
+		}
+	}
+	expectNoCapturedRequest(t, calls)
+}
+
 func TestManagerGuestPasswordCatalogSelfService(t *testing.T) {
 	password := v1Fixture(t)
 	cluster := clusterApiFixture(t)
@@ -184,6 +244,7 @@ func TestManagerGuestPasswordCatalogSelfService(t *testing.T) {
 
 	// A guest creates a template owned by itself; assigning another owner is
 	// rejected by the same owner guard as owner-admin tokens.
+	setClusterResourceOwnerVisibility(clusterResourceImage, "node-a", "ubuntu", "ubuntu", "admin", true, "admin")
 	if w := call("bob", "POST", proxy+"/api/v1/template",
 		`{"name":"guest-tpl","image":"ubuntu","owner":"admin"}`); w.Code != http.StatusForbidden {
 		t.Fatalf("guest template other owner = %d %s", w.Code, w.Body.String())

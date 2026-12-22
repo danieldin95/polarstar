@@ -370,6 +370,7 @@ export class ClusterApi extends V1Api {
 
     limitQuery(options) {
         const params = new URLSearchParams();
+        if (options?.node) params.set("node", options.node);
         for (const key of ["limit", "offset"]) {
             const value = Math.trunc(Number(options?.[key]));
             if (Number.isFinite(value) && value > 0) params.set(key, String(value));

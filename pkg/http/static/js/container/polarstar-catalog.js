@@ -418,13 +418,13 @@ export class Catalog extends Container {
 
     // Search and the combined manager/node task list need the complete set.
     // Aggregated endpoints return at most 1,000 items per request.
-    loadCatalogRows(resource, done, fail) {
+    loadCatalogRows(resource, done, fail, options = {}) {
         const seq = this.seq;
         const items = [];
         const errors = new Map();
         let total;
         let partial = false;
-        const next = () => this.api[resource]({limit: 1000, offset: items.length}, resp => {
+        const next = () => this.api[resource]({...options, limit: 1000, offset: items.length}, resp => {
             if (!this.alive || seq !== this.seq) return;
             const page = Array.isArray(resp?.items) ? resp.items : [];
             const meta = resp?.metadata || {};
@@ -2361,8 +2361,8 @@ export class Catalog extends Container {
         });
     }
 
-    // A template references a node-local image, so the image dropdown is
-    // reloaded for the selected node.
+    // Only the manager's catalog filters images by owner and visibility.
+    // A direct share permits reading metadata, not using the image.
     loadTemplateImages() {
         const seq = ++this.templateImageSeq;
         const node = String($(this.id("#catalog-add-template-node")).val() || "");
@@ -2373,13 +2373,15 @@ export class Catalog extends Container {
             select.append(new Option(I18N.i("template needs image"), ""));
             return;
         }
+        this.addError("template", "");
         select.append(new Option(I18N.i("loading"), ""));
-        this.api.getJSON(this.proxyPath(node, "api/v1/image"), (resp) => {
+        this.loadCatalogRows("images", (resp) => {
             if (!this.alive || seq !== this.templateImageSeq) {
                 return;
             }
-            const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
-            const images = items.filter((item) => item && item.name);
+            const images = resp.items.filter(item => item?.node === node && item.name &&
+                (item.public || this.ownedByViewer(item)));
+            if (resp.errors.length) this.addError("template", resp.errors[0].message);
             select.empty();
             if (images.length === 0) {
                 select.append(new Option(I18N.i("template needs image"), ""));
@@ -2404,7 +2406,7 @@ export class Catalog extends Container {
             select.empty().append(new Option(I18N.i("template needs image"), ""));
             this.addError("template", ClusterApi.reason(err || {}));
             this.updateAddTemplateSubmit();
-        });
+        }, {node});
     }
 
     updateAddTemplateSubmit() {

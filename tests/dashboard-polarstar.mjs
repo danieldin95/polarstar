@@ -634,7 +634,8 @@ const server = createServer(async (req, res) => {
             return;
         }
         if (pathname.endsWith("/proxy/api/v1/template")) {
-            reply(res, {name: "tpl-new", version: "v1", image: "ubuntu", consolePasswordSet: !!JSON.parse(body).consolePassword}, 201);
+            const {name, image, consolePassword} = JSON.parse(body);
+            reply(res, {name, version: "v1", image, consolePasswordSet: !!consolePassword}, 201);
             return;
         }
         if (pathname.endsWith("/proxy/api/v1/secret")) {
@@ -1185,6 +1186,19 @@ const server = createServer(async (req, res) => {
         ]});
         return;
     case "/api/v1/cluster/images":
+        if (url.searchParams.has("node")) {
+            // Split the two usable images across pages. A private share is read-only.
+            const images = url.searchParams.get("node") === "node-a" ? [
+                {node: "node-a", name: "ubuntu", owner: "guest", public: false, arch: "aarch64"},
+                {node: "node-a", name: "rocky", owner: "admin", public: true, arch: "x86_64"},
+            ] : [];
+            if (role === "guest" && images.length) {
+                images.push({node: "node-a", name: "shared", owner: "admin", sharedTo: "guest"});
+            }
+            const offset = Number(url.searchParams.get("offset"));
+            reply(res, {items: images.slice(offset, offset + 1), metadata: {total: images.length, offset}});
+            return;
+        }
         replyCatalog(res, url, {items: [
             {node: "node-a", name: "ubuntu", datastore: "datastore@01", file: "ubuntu.img", arch: "aarch64",
                 owner: "guest", format: "qcow2", size: 104857600, sha256: "abc123", osFamily: "ubuntu",
@@ -1227,10 +1241,12 @@ const server = createServer(async (req, res) => {
         reply(res, {items: [{name: "store-b", state: "active"}]});
         return;
     case "/api/v1/nodes/node-a/proxy/api/v1/image":
-        reply(res, {items: [{name: "ubuntu"}, {name: "rocky"}]});
-        return;
     case "/api/v1/nodes/node-b/proxy/api/v1/image":
-        reply(res, {items: []});
+        if (role === "guest") {
+            reply(res, {error: {message: "use the filtered cluster resource endpoint"}}, 403);
+            return;
+        }
+        reply(res, {items: pathname.includes("/node-a/") ? [{name: "ubuntu"}, {name: "rocky"}] : []});
         return;
     case "/api/v1/nodes/node-a/proxy/api/v1/node/images/ubuntu/data":
         res.writeHead(200, {"Content-Type": "application/octet-stream",
@@ -1536,6 +1552,46 @@ checks: try {
         console.log("PASS add image registers an existing datastore file with JSON");
     }
 
+    async function checkGuestTemplateImages() {
+        const start = requests.length;
+        for (const image of ["rocky", "ubuntu"]) {
+            await click("#catalog-add-button");
+            await waitFor("$('#catalog-add-template-modal.show').length && $('#catalog-add-template-node').val() === 'node-a'");
+            if (image === "ubuntu") {
+                await evaluate("$('#catalog-add-template-node').val('node-b').trigger('change')");
+                await waitFor("$('#catalog-add-template-image').text().includes('Add an image to this node first')");
+                await check("guest cannot submit on a node without images",
+                    "!$('#catalog-add-template-image').val() && $('#catalog-add-template-submit').prop('disabled')");
+                await evaluate("$('#catalog-add-template-node').val('node-a').trigger('change')");
+            }
+            await waitFor("$('#catalog-add-template-submit:enabled').length");
+            await check("guest can select public and owned private images, excluding read-only shares", `
+                $('#catalog-add-template-image option').map((_, el) => el.value).get().join(',') === 'ubuntu,rocky' &&
+                $('#catalog-add-template-image').text().includes('aarch64')`);
+            const name = "guest-tpl-" + image;
+            await evaluate(`$('#catalog-add-template-name').val('${name}');
+                $('#catalog-add-template-image').val('${image}').trigger('change')`);
+            await click("#catalog-add-template-submit");
+            await waitFor("!$('#catalog-add-template-modal').hasClass('show') && !$('.modal-backdrop').length");
+            await waitFor(`${toastText}.includes('Template created')`);
+            const post = requests.slice(start).find(item => item.role === "guest" && item.method === "POST" &&
+                item.path === "/api/v1/nodes/node-a/proxy/api/v1/template" && JSON.parse(item.body).name === name);
+            assert.ok(post, "guest submitted " + name + " to node-a");
+            assert.equal(JSON.parse(post.body).image, image);
+            console.log("PASS guest creates a template from " + image);
+        }
+        assert.ok(!requests.slice(start).some(item => item.method === "GET" &&
+            item.path.split("?")[0].endsWith("/proxy/api/v1/image")), "guest must not list unfiltered node images");
+        await waitFor(`$('#catalog-body tr[data-name="ubuntu-24.10"]').length`);
+    }
+
+    if (process.argv.includes("--guest-template-images")) {
+        await send("Page.navigate", {url: guestUrl.replace("#/guests", "#/catalog")}, sessionId);
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#catalog-add-button').length");
+        await checkGuestTemplateImages();
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
     if (process.argv.includes("--image-library")) {
         await evaluate("location.hash = '#/catalog'");
         await waitFor("$('#catalog-tabs .devices-tab[data-tab=images]').length");
@@ -7446,26 +7502,7 @@ checks: try {
     await click("#catalog-detail-close");
     await waitFor("$('#catalog-detail-modal').hasClass('show') === false");
 
-    // A guest creates a template through the manager proxy.
-    await click("#catalog-add-button");
-    await waitFor("$('#catalog-add-template-modal').hasClass('show') && " +
-        "$('#catalog-add-template-node option').length === 2");
-    await evaluate("$('#catalog-add-template-name').val('guest-tpl-new'); " +
-        "$('#catalog-add-template-node').val('node-a').trigger('change')");
-    await waitFor("$('#catalog-add-template-image option').length === 2");
-    await evaluate("$('#catalog-add-template-image').val('ubuntu')");
-    await click("#catalog-add-template-submit");
-    {
-        const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
-            item.path === "/api/v1/nodes/node-a/proxy/api/v1/template"), "guest template create");
-        const post = tally.filter((item) => item.method === "POST" &&
-            item.path === "/api/v1/nodes/node-a/proxy/api/v1/template").at(-1);
-        assert.equal(JSON.parse(post.body).name, "guest-tpl-new");
-        assert.equal(JSON.parse(post.body).image, "ubuntu");
-    }
-    await waitFor("$('#catalog-add-template-modal').hasClass('show') === false");
-    await waitFor(`${toastText}.includes('Template created')`);
-    console.log("PASS guest creates a template through the manager proxy");
+    await checkGuestTemplateImages();
 
     // The owned row supports distribute, owner/visibility and delete.
     await click('#catalog-body tr[data-name="ubuntu-24.10"] .table-row-more');

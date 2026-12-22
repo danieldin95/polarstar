@@ -385,6 +385,19 @@ func prepareProxyResource(w http.ResponseWriter, r *http.Request, target string,
 			return false
 		}
 	}
+	// The node sees the manager's service token. Check the actual image
+	// reference against the caller's rights on this node before forwarding.
+	if ref.kind == clusterResourceTemplate && ref.collection && !isManagerAdmin(user) {
+		var req templateRequest
+		if err := json.Unmarshal(data, &req); err != nil {
+			ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
+			return false
+		}
+		if !clusterCatalogAllowed(user, clusterResourceImage, nodeNameFromProxy(r), req.Image) {
+			ErrorJson(w, http.StatusNotFound, "not_found", "image not found")
+			return false
+		}
+	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
 	r.ContentLength = int64(len(data))
 	return true

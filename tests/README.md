@@ -72,8 +72,8 @@ revokes tokens) unless `POLARSTAR_KEEP=1`. It needs Python 3 (stdlib only) and
 never targets a node other than `POLARSTAR_NODE` (default `node-250`). Manager
 auth is the same as the node-manager script: `POLARSTAR_COOKIE` (session cookie
 value), `POLARSTAR_TOKEN` (admin-scope bearer) or `POLARSTAR_USER`/
-`POLARSTAR_PASSWORD`. The image for the temporary template is
-`POLARSTAR_TEST_IMAGE` or the first image on the node; pass
+`POLARSTAR_PASSWORD`. Set `POLARSTAR_TEST_IMAGE` to a public image or let the
+suite select a public image on the target node. Set
 `POLARSTAR_SKIP_INSTANCE=1` to skip the disposable guest cases.
 
 ```bash
@@ -358,12 +358,14 @@ summary. It needs Node.js 22+ and Chrome/Chromium:
 ```bash
 make test-polarstar
 node tests/dashboard-polarstar.mjs --guest-selection
+node tests/dashboard-polarstar.mjs --guest-template-images
 LIGHTSTAR_TEST_CHROME=/path/to/chromium node tests/dashboard-polarstar.mjs
 LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 make test-polarstar
 ```
 
 | PolarStar case | Expected result |
 | --- | --- |
+| Guest template images | Guests can create templates from public and personally owned private images across multiple pages. Read-only shares are excluded. Switching to an empty node clears the selection and disables submission. |
 | Selection scope | The batch bar stays hidden until a row is selected; select-all covers the visible page and clears again; a partial selection marks the header indeterminate; filtering, paging, refreshing and a tab switch drop the selection |
 | Navigation rail | The admin and guest shells show the signed-in identity above version/logout: initial avatar, username, translated Administrator/Guest role and the full "Signed in as" tooltip |
 | Guest audit | A guest password shell shows the Audit tab and its own record-count badge, opens `#/audit`, sees only guest-owned rows, a user filter limited to the guest, and an own-scope export link; a guest token shell keeps Audit hidden |

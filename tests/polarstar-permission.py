@@ -27,8 +27,8 @@ Auth (one of):
 Other environment:
   POLARSTAR_URL=https://127.0.0.1:10011   manager base URL
   POLARSTAR_NODE=node-250                 target node for resources
-  POLARSTAR_TEST_IMAGE=jammy              image used by the temporary template;
-                                          by default the first image on the node
+  POLARSTAR_TEST_IMAGE=jammy              public image for the temporary template
+                                          (default: auto-select on the target node)
   POLARSTAR_AREAS=admin,guest,groups,owner  subset of areas to run
   POLARSTAR_SKIP_INSTANCE=1               skip the disposable guest owner cases
   POLARSTAR_INSECURE=0                    verify TLS (default 1: self-signed lab certs)
@@ -353,8 +353,10 @@ class Suite:
         if self.spec_image:
             self.created["image"] = self.spec_image
         else:
-            images = self.request("GET", "/api/v1/cluster/images?limit=500&fresh=true").items()
-            ours = [i for i in images if i.get("node") == self.node]
+            query = urllib.parse.urlencode({"node": self.node, "limit": 1000, "fresh": "true"})
+            images = self.request("GET", "/api/v1/cluster/images?" + query, "bob_sess").items()
+            ours = [i for i in images if i.get("node") == self.node and
+                    (i.get("public") or i.get("owner") == self.users["bob"]["name"])]
             preferred = [i for i in ours if i.get("name") == "jammy"] or \
                         [i for i in ours if str(i.get("osFamily", "")).lower() in ("linux", "ubuntu", "debian")]
             pick = (preferred or ours)[0] if (preferred or ours) else None
@@ -572,6 +574,7 @@ class Suite:
                    predicate=lambda r: (guest_secret not in r.names(),
                                         "secret=%s" % (guest_secret in r.names())))
 
+        self.check(G, "guest cannot list unfiltered node images", "GET", proxy + "/api/v1/image", bob_sess, 403)
         # Owner/public visibility: a guest never sees another account's private rows.
         for kind in ("templates", "images", "secrets", "networks", "datastores", "instances"):
             admin_items = self.admin_list(kind)
@@ -1330,7 +1333,7 @@ class Suite:
 
         # ---- template ----------------------------------------------------
         if not self.created["image"]:
-            self.skip(O, "template owner cases", "no image available on the target node (set POLARSTAR_TEST_IMAGE)")
+            self.skip(O, "template owner cases", "no public image on the target node (set POLARSTAR_TEST_IMAGE)")
         else:
             created_tpl = self.check(O, "owner-admin bob creates a temp template via the node proxy", "POST",
                                      proxy + "/api/v1/template", "bob_oa", 201,
