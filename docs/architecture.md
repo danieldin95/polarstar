@@ -265,7 +265,7 @@ Git 项目、SSH 公钥、所有者及已创建的实例标识。
 | `images.json`、`templates.json` | 镜像与实例模板目录 |
 | `environments.json` | 项目环境记录 |
 | `secrets.json`、`secret.key` | 加密的 deploy key 与本地加密主密钥 |
-| `catalog.json`、`catalog.key` | 加密的 Codex 认证、DeepSeek / codex-lb 后端 API Key、服务器地址、模型/思考模式和默认认证项（引导前只同步默认项到客户机 home）与本地加密主密钥 |
+| `catalog.json`、`catalog.key` | 加密的 Codex 认证、DeepSeek 后端 API Key、服务器地址、模型/思考模式和默认认证项（引导前只同步默认项到客户机 home）与本地加密主密钥 |
 | `tasks.json` | 后台任务状态、进度和结果 |
 | `bundles/` | 证据包目录（manifest、日志、XML、截图），可用 `-bundle:dir` 或 `LIGHTSTAR_BUNDLE_DIR` 迁移 |
 | `datastores.json` | 本地目录数据存储注册表 |

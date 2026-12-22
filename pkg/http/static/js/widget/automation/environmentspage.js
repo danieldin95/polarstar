@@ -40,6 +40,7 @@ class EnvironmentCreateWid extends FormModalWid {
         this.step = 0;
         this.render();
         this.loading();
+        this.view.find("[data-test-project], [data-test-auto]").append(document.createTextNode(` (${location.host})`));
         const input = this.view.find("textarea[name=sshKeys]");
         this.sshKeyPicker = new SavedSSHKeysWid({parent: input.parent(), input, items: []});
         this.view.find("input[name=projectUrl], input[name=autoUrl]").on("input", (e) => {
@@ -422,7 +423,7 @@ class EnvironmentCreateWid extends FormModalWid {
         }
         const button = this.view.find("[data-test-project]");
         button.prop("disabled", true);
-        this.showPreflight(null, I18N.i("testing"));
+        this.showPreflight(null, `${I18N.i("testing")} (${location.host})`);
         const payload = {
             url: url,
             ref: String(this.view.find("select[name='ref']").val() || "").trim(),
@@ -444,12 +445,12 @@ class EnvironmentCreateWid extends FormModalWid {
                 if (payload.auto) {
                     this.applyBranches(this.view.find("select[name='autoRef']"), resp && resp.autoBranches);
                 }
-                this.showPreflight(true, I18N.i("project reachable"));
+                this.showPreflight(true, `${I18N.i("project reachable")} (${location.host})`);
             }
         }, (e, reason) => {
             button.prop("disabled", false);
             if (this.view[0].isConnected) {
-                this.showPreflight(false, `${I18N.i("project unreachable")}: ${reason || I18N.i("request failed")}`);
+                this.showPreflight(false, `${I18N.i("project unreachable")} (${location.host}) · ${reason || I18N.i("request failed")}`);
             }
         });
     }
@@ -475,7 +476,7 @@ class EnvironmentCreateWid extends FormModalWid {
         }
         const button = this.view.find("[data-test-auto]");
         button.prop("disabled", true);
-        show(null, I18N.i("testing"));
+        show(null, `${I18N.i("testing")} (${location.host})`);
         new EnvironmentPreflightApi().test({
             url: url,
             ref: String(this.view.find("select[name='autoRef']").val() || "").trim(),
@@ -485,12 +486,12 @@ class EnvironmentCreateWid extends FormModalWid {
             button.prop("disabled", false);
             if (this.view[0].isConnected) {
                 this.applyBranches(this.view.find("select[name='autoRef']"), resp && resp.branches);
-                show(true, I18N.i("project reachable"));
+                show(true, `${I18N.i("project reachable")} (${location.host})`);
             }
         }, (e, reason) => {
             button.prop("disabled", false);
             if (this.view[0].isConnected) {
-                show(false, `${I18N.i("project unreachable")}: ${reason || I18N.i("request failed")}`);
+                show(false, `${I18N.i("project unreachable")} (${location.host}) · ${reason || I18N.i("request failed")}`);
             }
         });
     }

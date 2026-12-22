@@ -1206,6 +1206,9 @@ try {
             $('#envProvider').val() === 'gerrit' && $('[data-repo-provider]').text() === 'Gerrit' &&
             $('#envSecret').val() === 'gh-deploy' && $('#envPath').val() === '/home/ubuntu/demo' &&
             $('[data-path-hint]').text().includes('自动生成')`);
+        await check('both repository buttons identify the LightStar server before testing', `
+            $('[data-test-project], [data-test-auto]').length === 2 &&
+            $('[data-test-project], [data-test-auto]').toArray().every(el => el.textContent.includes(location.host))`);
         await click('[data-test-project]');
         await waitFor("$('[data-preflight-result]').text().includes('仓库可访问')");
         assert.deepEqual(preflightRequests[0], {url: 'ssh://user@gerrit.example.com:29418/demo', ref: 'refs/changes/18/98518/1', secretRef: 'gh-deploy', branches: true});
@@ -1217,7 +1220,8 @@ try {
             environmentPage.createWid.data().project.auto.ref === 'refs/changes/42/142/3'`);
         await evaluate("$('#envAutoUrl').val('').trigger('input')");
         await check('project access test reports a reachable repository', `
-            $('[data-preflight-result]').hasClass('text-success') && $('#envProject').val().includes('gerrit')`);
+            $('[data-preflight-result]').hasClass('text-success') && $('[data-preflight-result]').text().includes(location.host) &&
+            $('#envProject').val().includes('gerrit')`);
         preflightFailure = true;
         await evaluate("$('#envProject').val('git@github.com:acme/missing.git').trigger('input')");
         await check('changing repositories clears pasted patch sets', `$('#envRef').val() === '' && $('#envAutoRef').val() === ''`);
@@ -1225,6 +1229,7 @@ try {
         await waitFor("$('[data-preflight-result]').hasClass('text-danger') && $('[data-preflight-result]').text().includes('仓库不可访问')");
         assert.equal(preflightRequests.length, 2, 'second access test must reach the preflight endpoint');
         await check('project access test surfaces repository errors', `
+            $('[data-preflight-result]').text().includes(location.host) &&
             $('[data-preflight-result]').text().includes('仓库不可访问') &&
             $('[data-preflight-result]').text().includes('<test>') && $('[data-preflight-result] test').length === 0`);
         preflightFailure = false;

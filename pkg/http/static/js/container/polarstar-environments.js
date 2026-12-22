@@ -1039,6 +1039,7 @@ export class Environments extends EnvironmentPage {
         this.sshKeyPicker = null;
         this.createStep = 0;
         this.createTemplates = [];
+        this.preflightSeq = {project: 0, auto: 0};
         this.pendingClone = null;
         this.cloneResources = null;
         this.createFromClone = false;
@@ -1508,6 +1509,14 @@ export class Environments extends EnvironmentPage {
     // open, so the field bindings cannot stack.
     renderCreate() {
         const modal = this.formModal("#create-modal");
+        const canTest = Permission.canWriteCluster() || Permission.isManagerGuestSession();
+        const testNode = kind => canTest ? `
+            <div class="form-group col-md-6 mb-0">
+                <label for="create-env-${kind}-node" class="col-form-label-sm">{{'repository test node' | i}}</label>
+                <select id="create-env-${kind}-node" data-preflight-node class="form-control form-control-sm"
+                        aria-describedby="create-env-${kind}-node-hint"></select>
+                <small id="create-env-${kind}-node-hint" class="form-text text-muted mb-0">{{'repository test node hint' | i}}</small>
+            </div>` : "";
         modal.html(this.compile(`
         <div class="modal-dialog modal-dialog-centered modal-lg create-modal create-modal-scrollable environment-create-modal" role="document">
             <div class="modal-content">
@@ -1645,7 +1654,7 @@ export class Environments extends EnvironmentPage {
                                                    placeholder="git@github.com:acme/app.git">
                                             <div class="input-group-append">
                                                 <button type="button" class="btn btn-outline-info" data-test-project>
-                                                    <i class="bi bi-plug" aria-hidden="true"></i>{{'test access' | i}}
+                                                    <i class="bi bi-plug" aria-hidden="true"></i>{{'test access' | i}}<span data-test-node-label></span>
                                                 </button>
                                             </div>
                                         </div>
@@ -1676,6 +1685,7 @@ export class Environments extends EnvironmentPage {
                                             </select>
                                             <small class="form-text text-muted mb-0">{{'ssh repository key hint' | i}}</small>
                                         </div>
+                                        ${testNode("project")}
                                     </div>
                                 </div>
                             </section>
@@ -1692,7 +1702,7 @@ export class Environments extends EnvironmentPage {
                                                    placeholder="git@github.com:acme/star-auto.git">
                                             <div class="input-group-append">
                                                 <button type="button" class="btn btn-outline-info" data-test-auto>
-                                                    <i class="bi bi-plug" aria-hidden="true"></i>{{'test access' | i}}
+                                                    <i class="bi bi-plug" aria-hidden="true"></i>{{'test access' | i}}<span data-test-node-label></span>
                                                 </button>
                                             </div>
                                         </div>
@@ -1729,6 +1739,7 @@ export class Environments extends EnvironmentPage {
                                             </select>
                                             <small class="form-text text-muted mb-0">{{'automation deploy key hint' | i}}</small>
                                         </div>
+                                        ${testNode("auto")}
                                     </div>
                                 </div>
                             </section>
@@ -1814,7 +1825,7 @@ export class Environments extends EnvironmentPage {
                 $(e.currentTarget).closest("[data-env-network-row]").remove();
                 this.updateCreateNetworkActions();
             });
-        if (Permission.canWriteCluster() || Permission.isManagerGuestSession()) {
+        if (canTest) {
             // Administrators and manager guest password sessions can run the
             // repository preflight through the manager proxy. Scoped env:rw
             // tokens keep the ref-input fallback to avoid changing their
@@ -1822,6 +1833,16 @@ export class Environments extends EnvironmentPage {
             // preflight if a caller invokes it directly).
             modal.find("[data-test-project]").off("click").on("click", () => this.testCreateRepository("project"));
             modal.find("[data-test-auto]").off("click").on("click", () => this.testCreateRepository("auto"));
+            modal.find("[data-preflight-node]").on("change", e => {
+                this.setPreflightNode(modal, e.target.value);
+                this.clearRepositoryTest("project");
+                this.clearRepositoryTest("auto");
+            });
+            modal.find("[name=secretRef]").on("change", () => {
+                this.clearRepositoryTest("project");
+                if (!modal.find("[name=autoSecretRef]").val()) this.clearRepositoryTest("auto");
+            });
+            modal.find("[name=autoSecretRef]").on("change", () => this.clearRepositoryTest("auto"));
         } else {
             // Listing branches uses the node proxy. Read-only viewers can
             // still specify a ref directly and creation performs the preflight.
@@ -1841,9 +1862,7 @@ export class Environments extends EnvironmentPage {
             if (url !== input.val().trim()) {
                 input.val(url);
             }
-            this.resetCreateBranches(auto ? "autoRef" : "projectRef", ref);
-            modal.find(auto ? "[data-auto-preflight-result]" : "[data-project-preflight-result]")
-                .addClass("d-none").text("");
+            this.clearRepositoryTest(auto ? "auto" : "project", ref);
         });
         this.showCreateStep(0);
     }
@@ -2210,8 +2229,8 @@ export class Environments extends EnvironmentPage {
             .append(new Option(I18N.i("public repository no key"), ""));
         modal.find("select[name=autoSecretRef]").empty()
             .append(new Option(I18N.i("inherit project deploy key"), ""));
-        this.resetCreateBranches("projectRef");
-        this.resetCreateBranches("autoRef");
+        this.clearRepositoryTest("project", "");
+        this.clearRepositoryTest("auto", "");
         this.createSecrets = [];
         if (this.sshKeyPicker) {
             this.sshKeyPicker.setItems([]);
@@ -2233,6 +2252,7 @@ export class Environments extends EnvironmentPage {
         this.updateCreateHostnames();
         this.loadCreateTemplates();
         this.loadCreateSecrets();
+        this.loadPreflightNodes(modal);
     }
 
     // Text fields and repository URLs can be placed immediately. Template,
@@ -2426,18 +2446,44 @@ export class Environments extends EnvironmentPage {
         select.val(current);
     }
 
-    // Repository access tests run on a node through the manager's node proxy,
-    // so the node resolves its own deploy key. This check does not set placement.
-    preflightNode() {
+    setPreflightNode(modal, node) {
+        modal.find("[data-preflight-node]").val(node);
+        modal.find("[data-test-node-label]").text(node ? ` (${node})` : "");
+    }
+
+    // Repository checks are independent of the template and deployment.
+    // A manager and its local worker commonly use different ports.
+    loadPreflightNodes(modal) {
+        const selects = modal.find("[data-preflight-node]");
+        if (!selects.length) return;
+        this.setPreflightNode(modal, "");
+        this.loadReadyNodes(selects, (names, ready) => {
+            if (!names.length) return;
+            if (names.length === 1) return this.setPreflightNode(modal, names[0]);
+            const local = ready.filter(node => {
+                try {
+                    return new URL(node.url).hostname === location.hostname;
+                } catch {
+                    return false;
+                }
+            });
+            if (local.length === 1) {
+                this.setPreflightNode(modal, local[0].name);
+            } else {
+                selects.prepend(new Option(I18N.i("select repository test node"), "")).val("");
+            }
+        });
+    }
+
+    // Invalidate pending responses too, even if the user switches back to
+    // the same node. Keep the chosen ref but discard discovered branches.
+    clearRepositoryTest(kind, ref) {
         const modal = this.formModal("#create-modal");
-        const template = String(modal.find("[name=template]").val() || "");
-        const candidates = (this.createTemplates || [])
-            .filter((item) => item && String(item.name || "") === template && item.node)
-            .map((item) => String(item.node));
-        if (candidates.length > 0) {
-            return candidates[0];
-        }
-        return this.createTemplates.find(item => item.node)?.node || "";
+        this.preflightSeq[kind]++;
+        modal.find(`[data-test-${kind}]`).prop("disabled", false);
+        modal.find(`[data-${kind}-preflight-result]`).addClass("d-none").text("");
+        const name = kind === "auto" ? "autoRef" : "projectRef";
+        this.resetCreateBranches(name, ref ?? modal.find(`[name=${name}]`).val());
     }
 
     testCreateRepository(kind) {
@@ -2455,9 +2501,11 @@ export class Environments extends EnvironmentPage {
             show(false, I18N.i("repository url required"));
             return;
         }
-        const node = this.preflightNode();
-        if (node === "") {
-            show(false, I18N.i("no cluster nodes"));
+        const select = modal.find(`#create-env-${kind}-node`);
+        const node = select.val();
+        if (!node) {
+            show(false, select.prop("disabled") ? select.find(":selected").text() : I18N.i("select repository test node"));
+            select.trigger("focus");
             return;
         }
         let secretRef = String(modal.find(`[name=${auto ? "autoSecretRef" : "secretRef"}]`).val() || "").trim();
@@ -2474,21 +2522,22 @@ export class Environments extends EnvironmentPage {
             secretRef: secretRef,
             branches: true,
         };
+        const seq = ++this.preflightSeq[kind];
         button.prop("disabled", true);
-        show(null, I18N.i("testing"));
+        show(null, `${I18N.i("testing")} (${node})`);
         this.api.environmentPreflight(node, body, (resp) => {
-            if (!this.alive) {
+            if (!this.alive || seq !== this.preflightSeq[kind]) {
                 return;
             }
             button.prop("disabled", false);
             this.setCreateBranches(auto ? "autoRef" : "projectRef", resp && resp.branches);
             show(true, `${I18N.i("project reachable")} (${node})`);
         }, (e, reason) => {
-            if (!this.alive) {
+            if (!this.alive || seq !== this.preflightSeq[kind]) {
                 return;
             }
             button.prop("disabled", false);
-            show(false, `${I18N.i("project unreachable")}: ${reason || I18N.i("request failed")}`);
+            show(false, `${I18N.i("project unreachable")} (${node}) · ${reason || I18N.i("request failed")}`);
         });
     }
 

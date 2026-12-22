@@ -245,7 +245,7 @@ Issue `cluster-read`, `cluster-write`, `env-automation` and `owner-admin` on the
 `catalog:rw`, `image:rw`, `guest:rw` and `network:rw`: it aligns with the
 administrator resource permissions, but the manager's ownership checks limit it
 to resources owned by the token owner (public resources stay read-only). It also
-lets the token manage its own account's Codex/DeepSeek/codex-lb auth (as does
+lets the token manage its own account's Codex/DeepSeek auth (as does
 `env-automation`); managing another account's auth needs an administrator
 session or an admin-role token with the `admin` scope. The node API rejects these manager
 presets and their scopes. PolarStar rejects node presets and scopes.
@@ -1082,6 +1082,14 @@ checkout command into **Project URL** to fill in the repository and patch set.
 This also works in the project and automation URL fields in **Deploy**.
 To clone an existing Env linked to a Git manifest, enter a new name. PolarStar
 preserves its manifest source and saved parameters.
+
+**Test access** runs on the **Test node** shared by both repository steps.
+The wizard selects the only ready node or the one ready node whose registered
+hostname matches the management page, ignoring the port. If several nodes are
+ready and there is no unique match, select one before testing. Both buttons
+and results name the node. Switching nodes clears both results and branch lists while
+keeping the selected Git refs. The test node is never saved in the Env.
+
 Node placement happens at deployment time. **Linked** and
 **Full** control how the disk is cloned. You can also specify a Git ref, guest
 path, deploy key, post-create commands and SSH public keys. On deployment the manager queues a cluster task and
@@ -1267,7 +1275,7 @@ a dialog. Task cards show progress, errors and the items processed.
 | Guest Templates | node, name, image, architecture, version, vCPU, memory, protected |
 | Image Library | node, name, architecture, datastore, file, format, size, protection |
 | Deploy Keys | node, name, type, fingerprint, created |
-| Codex Auth | per-account records for admin and guests; an admin **Codex auth account** selector (admin identity only); three independently configurable providers (Codex API Key/auth.json, DeepSeek, codex-lb), a Default authentication radio, per-provider server URL/model/think mode, write-only controls, a Test Access action and a Download config action |
+| Codex Auth | per-account records for admin and guests; an admin **Codex auth account** selector (admin identity only); two independently configurable providers (Codex API Key/auth.json and DeepSeek), a Default authentication radio, per-provider server URL/model/think mode, write-only controls, a Test Access action and a Download config action |
 | Task Center | node, ID, operation, target, state, progress, created; click the ID for the full task detail (stage, timestamps, error/errorCode, item list, progress bar) |
 
 **Codex Auth** manages per-account encrypted catalog credentials that are
@@ -1279,7 +1287,7 @@ catalog). An administrator identity (admin session or admin-role token with the
 download or clear any account's auth; other identities manage their own record
 only. On the manager a guest password session manages its own record (without an
 owner selector); the node listener keeps guest password sessions out of Codex
-auth. All three providers can be configured at once per account. The **Default
+auth. Both providers can be configured at once per account. The **Default
 authentication** radio chooses the one bootstrap uses for the selected account;
 only configured providers are selectable and clicking one saves the default
 immediately. Each provider has its own Save, Clear, Test Access and
@@ -1287,8 +1295,7 @@ Download config actions and confirmation before Clear. **Download config** is
 enabled only when the provider is configured and downloads the selected
 account's currently saved `~/.codex` bundle as `lightstar-codex-auth-<provider>.zip`. The
 zip holds the files bootstrap would write for that provider at the archive root
-(Codex: `auth.json` + `config.toml`; DeepSeek: `config.toml` + `models.json`;
-codex-lb: `config.toml`), rendered from the same bootstrap settings as the
+(Codex: `auth.json` + `config.toml`; DeepSeek: `config.toml` + `models.json`), rendered from the same bootstrap settings as the
 guest install (without project trust entries; `auth.json` is the stored
 document); extract it into `~/.codex` on the local machine.
 The download uses the saved configuration, not unsaved form edits, and does not
@@ -1303,7 +1310,7 @@ write/test/export/download with 403. The node listener keeps guest password
 sessions out of Codex auth (administrators and scoped tokens only). Managing another account with `?user=<account>` requires the admin
 identity. Codex switches between an OpenAI API key
 mode (written as `~/.codex/auth.json` with `auth_mode=apikey`) and an
-`auth.json` mode that accepts an uploaded or pasted document. All three
+`auth.json` mode that accepts an uploaded or pasted document. Both
 providers expose a server URL (for Codex in API-key mode), a model field that
 accepts a custom name, and a think-mode selector; defaults are prefilled. The
 saved model and think mode are written to `~/.codex/config.toml`.
@@ -1319,7 +1326,9 @@ earlier LightStar bootstrap, while user-created files without those markers are
 left alone. Secrets are never returned by the API, so credential inputs are
 write-only; status shows configured/updatedAt, effective server URL, model,
 think mode and `authMode` for Codex. **Test Access** sends a minimal streaming
-Responses API request using the form values without saving changes. Leave the
+Responses API request using the form values without saving changes. PolarStar
+runs the Codex and DeepSeek tests on the manager. Each test button
+and result shows the manager address. Leave the
 credential blank to test the selected account’s saved credential. API keys use
 the entered, saved or default URL. In Codex auth.json mode, paste or upload the
 file to test it. The test uses a fixed endpoint based on the credential type
@@ -1329,7 +1338,7 @@ it targets the caller's own node account by default, and an administrator
 identity can still select another account with `?user=` (the owner selector is
 manager-only). The
 equivalent CLI is `starctl catalog auth
-show|set-codex|set-deepseek|set-codex-lb|use|clear` (see [CLI](cli.md)); it
+show|set-codex|set-deepseek|use|clear` (see [CLI](cli.md)); it
 operates on the caller's own record, so an administrator uses the Dashboard
 account selector or `?user=<account>` to manage a guest's auth.
 
@@ -1471,7 +1480,7 @@ but only the manager presets are offered:
 `owner-admin` gives the same catalog, image, guest and network actions as an
 administrator, but only for resources whose owner is the token owner (public
 resources remain read-only). It can manage its own account's
-Codex/DeepSeek/codex-lb auth and its own access tokens (as can `env-automation`);
+Codex/DeepSeek auth and its own access tokens (as can `env-automation`);
 node management, users, audit, other accounts' tokens and other accounts' Codex
 auth stay out of scope.
 

@@ -162,16 +162,13 @@ Commands:
   secret create <name>           generate an SSH deploy key for git projects
   secret list                    list deploy keys
   secret delete <name> [--force] delete a deploy key
-  catalog auth show              show codex/deepseek/codex-lb auth stored in the catalog
+  catalog auth show              show codex/deepseek auth stored in the catalog
   catalog auth set-codex [--file <path>]
                                  store Codex ~/.codex/auth.json (default path) in the catalog
   catalog auth set-deepseek [--api-key <key> | --file <path>] [--base-url <url>]
                                  store the DeepSeek API key (or DEEPSEEK_API_KEY) and optional server URL
                                  (default: https://api.deepseek.com/; env DEEPSEEK_BASE_URL)
-  catalog auth set-codex-lb [--api-key <key> | --file <path>] [--base-url <url>]
-                                 store the codex-lb token (or CODEX_LB_TOKEN) and optional server URL
-                                 (default: http://codex.easystack.cn:2455/backend-api/codex; env CODEX_LB_BASE_URL)
-  catalog auth clear <codex|deepseek|codex-lb>
+  catalog auth clear <codex|deepseek>
                                  remove one catalog auth entry; the selected credential syncs before bootstrap
   environment create <name> --template <template> --project-url <url>
         [--ref <ref>] [--secret <deploy-key>] [--ssh-key <path|key>]

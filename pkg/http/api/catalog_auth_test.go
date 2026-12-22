@@ -57,11 +57,22 @@ func TestCatalogAuthAPIStoresWriteOnlySecrets(t *testing.T) {
 		t.Fatalf("status: %d %s", w.Code, w.Body.String())
 	}
 	status := decodeCatalogStatus(t, w.Body.Bytes())
-	if status.Codex.Configured || status.DeepSeek.Configured || status.CodexLB.Configured || status.Active != "" {
+	if status.Codex.Configured || status.DeepSeek.Configured || status.Active != "" {
 		t.Fatalf("empty status = %+v", status)
 	}
+	if strings.Contains(w.Body.String(), "codexLb") {
+		t.Fatal("status still advertises the retired provider")
+	}
+	for _, op := range []struct{ method, suffix string }{
+		{"PUT", ""}, {"DELETE", ""}, {"POST", "/test"}, {"GET", "/download"},
+	} {
+		resp := call(writer.Token, op.method, "/api/v1/catalog/auth/codex-lb"+op.suffix, "{}")
+		if resp.Code != http.StatusNotFound {
+			t.Fatalf("retired endpoint %s %s returned %d", op.method, op.suffix, resp.Code)
+		}
+	}
 
-	// All three providers can stay configured; the first one saved becomes the
+	// Both providers can stay configured; the first one saved becomes the
 	// active default when no default was selected.
 	codexBody := `{"authMode":"apikey","apiKey":"sk-codex-api","baseUrl":"https://api.example/v1","model":"gpt-6.2-sol","reasoningEffort":"xhigh"}`
 	w = call(writer.Token, "PUT", "/api/v1/catalog/auth/codex", codexBody)
@@ -77,7 +88,7 @@ func TestCatalogAuthAPIStoresWriteOnlySecrets(t *testing.T) {
 		status.Codex.BaseURL != "https://api.example/v1" ||
 		status.Codex.Model != "gpt-6.2-sol" ||
 		status.Codex.ReasoningEffort != "xhigh" ||
-		status.DeepSeek.Configured || status.CodexLB.Configured ||
+		status.DeepSeek.Configured ||
 		status.Active != schema.AuthProviderCodex {
 		t.Fatalf("codex status = %+v", status)
 	}
@@ -91,29 +102,12 @@ func TestCatalogAuthAPIStoresWriteOnlySecrets(t *testing.T) {
 		t.Fatalf("set deepseek response leaked the secret: %s", w.Body.String())
 	}
 	status = decodeCatalogStatus(t, w.Body.Bytes())
-	if !status.Codex.Configured || !status.DeepSeek.Configured || status.CodexLB.Configured ||
+	if !status.Codex.Configured || !status.DeepSeek.Configured ||
 		status.DeepSeek.BaseURL != "https://ds.example/v1" ||
 		status.DeepSeek.Model != "deepseek-v4-pro" ||
 		status.DeepSeek.ReasoningEffort != "max" ||
 		status.Active != schema.AuthProviderCodex {
 		t.Fatalf("deepseek did not keep Codex or preserve the active default: %+v", status)
-	}
-
-	w = call(writer.Token, "PUT", "/api/v1/catalog/auth/codex-lb",
-		`{"apiKey":"sk-clb-test","baseUrl":"http://clb.example/backend-api/codex","model":"gpt-6.2-sol","reasoningEffort":"max"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("set codex-lb: %d %s", w.Code, w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "sk-clb-test") {
-		t.Fatalf("set codex-lb response leaked the secret: %s", w.Body.String())
-	}
-	status = decodeCatalogStatus(t, w.Body.Bytes())
-	if !status.Codex.Configured || !status.DeepSeek.Configured || !status.CodexLB.Configured ||
-		status.CodexLB.BaseURL != "http://clb.example/backend-api/codex" ||
-		status.CodexLB.Model != "gpt-6.2-sol" ||
-		status.CodexLB.ReasoningEffort != "max" ||
-		status.Active != schema.AuthProviderCodex {
-		t.Fatalf("codex-lb status = %+v", status)
 	}
 
 	// Selecting a configured provider changes the default without discarding
@@ -124,20 +118,8 @@ func TestCatalogAuthAPIStoresWriteOnlySecrets(t *testing.T) {
 	}
 	status = decodeCatalogStatus(t, w.Body.Bytes())
 	if status.Active != schema.AuthProviderDeepSeek || !status.Codex.Configured ||
-		!status.DeepSeek.Configured || !status.CodexLB.Configured {
+		!status.DeepSeek.Configured {
 		t.Fatalf("status after selecting deepseek = %+v", status)
-	}
-
-	// A settings-only update keeps the write-only token and the active default.
-	w = call(writer.Token, "PUT", "/api/v1/catalog/auth/codex-lb",
-		`{"baseUrl":"http://clb2.example/backend-api/codex","model":"gpt-5.5","reasoningEffort":"high"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("update codex-lb settings: %d %s", w.Code, w.Body.String())
-	}
-	status = decodeCatalogStatus(t, w.Body.Bytes())
-	if !status.CodexLB.Configured || status.CodexLB.BaseURL != "http://clb2.example/backend-api/codex" ||
-		status.CodexLB.Model != "gpt-5.5" || status.Active != schema.AuthProviderDeepSeek {
-		t.Fatalf("codex-lb settings update = %+v", status)
 	}
 
 	// Export is the catalog-sync path and carries every credential plus the
@@ -148,7 +130,6 @@ func TestCatalogAuthAPIStoresWriteOnlySecrets(t *testing.T) {
 	}
 	for _, want := range []string{
 		`"active":"deepseek"`, `"codexApiKey":"sk-codex-api"`, `"sk-deepseek-test"`,
-		`"codexLbToken":"sk-clb-test"`, `"codexLbBaseUrl":"http://clb2.example/backend-api/codex"`,
 		`"codexModel":"gpt-6.2-sol"`, `"deepseekModel":"deepseek-v4-pro"`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
@@ -185,20 +166,16 @@ func TestCatalogAuthAPIStoresWriteOnlySecrets(t *testing.T) {
 	if w = call(writer.Token, "PUT", "/api/v1/catalog/auth/deepseek", `{"model":"bad model"}`); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid deepseek model: %d %s", w.Code, w.Body.String())
 	}
-	if w = call(writer.Token, "PUT", "/api/v1/catalog/auth/codex-lb", `{"apiKey":"has space"}`); w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("invalid codex-lb: %d %s", w.Code, w.Body.String())
-	}
 	if w = call(writer.Token, "PUT", "/api/v1/catalog/auth/active", `{"provider":"unknown"}`); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid active provider: %d %s", w.Code, w.Body.String())
 	}
 
-	// Clearing a non-active provider keeps the default; clearing the active
-	// provider falls back to another configured provider.
+	// Clearing the inactive provider keeps the default.
 	if w = call(writer.Token, "DELETE", "/api/v1/catalog/auth/codex", ""); w.Code != http.StatusOK {
 		t.Fatalf("clear non-active codex: %d %s", w.Code, w.Body.String())
 	}
 	status = decodeCatalogStatus(t, w.Body.Bytes())
-	if status.Codex.Configured || !status.DeepSeek.Configured || !status.CodexLB.Configured ||
+	if status.Codex.Configured || !status.DeepSeek.Configured ||
 		status.Active != schema.AuthProviderDeepSeek {
 		t.Fatalf("status after clearing non-active codex = %+v", status)
 	}
@@ -206,15 +183,7 @@ func TestCatalogAuthAPIStoresWriteOnlySecrets(t *testing.T) {
 		t.Fatalf("clear active deepseek: %d %s", w.Code, w.Body.String())
 	}
 	status = decodeCatalogStatus(t, w.Body.Bytes())
-	if status.Codex.Configured || status.DeepSeek.Configured || !status.CodexLB.Configured ||
-		status.Active != schema.AuthProviderCodexLB {
-		t.Fatalf("status after clearing active deepseek = %+v", status)
-	}
-	if w = call(writer.Token, "DELETE", "/api/v1/catalog/auth/codex-lb", ""); w.Code != http.StatusOK {
-		t.Fatalf("clear active codex-lb: %d %s", w.Code, w.Body.String())
-	}
-	status = decodeCatalogStatus(t, w.Body.Bytes())
-	if status.Codex.Configured || status.DeepSeek.Configured || status.CodexLB.Configured || status.Active != "" {
+	if status.Codex.Configured || status.DeepSeek.Configured || status.Active != "" {
 		t.Fatalf("status after clearing all = %+v", status)
 	}
 	if w = call(writer.Token, "PUT", "/api/v1/catalog/auth/active", `{"provider":"codex"}`); w.Code != http.StatusUnprocessableEntity {
@@ -301,11 +270,6 @@ func TestEnvironmentBootstrapConfigCatalogAuth(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SERVICE.CatalogAuths.SetCodexLBConfig("sk-clb-env", service.CatalogAuthOptions{
-		BaseURL: "http://clb.example/backend-api/codex", Model: "gpt-6.2-sol", ReasoningEffort: "max",
-	}); err != nil {
-		t.Fatal(err)
-	}
 	env := schema.Environment{
 		Name: "app", LoginUser: "dev",
 		Project: schema.EnvironmentProject{Url: "https://example.com/app.git"},
@@ -320,9 +284,7 @@ func TestEnvironmentBootstrapConfigCatalogAuth(t *testing.T) {
 		cfg.CodexBaseURL != "https://api.example/v1" ||
 		cfg.CodexModel != "gpt-6.2-sol" || cfg.CodexReasoningEffort != "xhigh" ||
 		cfg.DeepSeekKey != "sk-deepseek-env" || cfg.DeepSeekBaseURL != "https://ds.example/v1" ||
-		cfg.DeepSeekModel != "deepseek-v4-pro" || cfg.DeepSeekReasoningEffort != "max" ||
-		cfg.CodexLBToken != "sk-clb-env" || cfg.CodexLBBaseURL != "http://clb.example/backend-api/codex" ||
-		cfg.CodexLBModel != "gpt-6.2-sol" || cfg.CodexLBReasoningEffort != "max" {
+		cfg.DeepSeekModel != "deepseek-v4-pro" || cfg.DeepSeekReasoningEffort != "max" {
 		t.Fatalf("catalog auth settings not applied: %+v", cfg)
 	}
 	if err := service.SERVICE.CatalogAuths.SetActive(schema.AuthProviderDeepSeek); err != nil {
@@ -333,18 +295,8 @@ func TestEnvironmentBootstrapConfigCatalogAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.ActiveAuth != schema.AuthProviderDeepSeek || cfg.DeepSeekKey != "sk-deepseek-env" ||
-		cfg.CodexAPIKey != "sk-codex-env" || cfg.CodexLBToken != "sk-clb-env" {
+		cfg.CodexAPIKey != "sk-codex-env" {
 		t.Fatalf("DeepSeek active setting not applied: %+v", cfg)
-	}
-	if err := service.SERVICE.CatalogAuths.SetActive(schema.AuthProviderCodexLB); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err = environmentBootstrapConfig(env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ActiveAuth != schema.AuthProviderCodexLB || cfg.CodexLBToken != "sk-clb-env" {
-		t.Fatalf("codex-lb active setting not applied: %+v", cfg)
 	}
 }
 
@@ -447,7 +399,6 @@ func TestCatalogAuthAPIDownloadsProviderBundles(t *testing.T) {
 	}{
 		{schema.AuthProviderCodex, `{"authMode":"apikey","apiKey":"sk-codex-download","baseUrl":"https://api.example/v1","model":"gpt-6.2-sol","reasoningEffort":"xhigh"}`},
 		{schema.AuthProviderDeepSeek, `{"apiKey":"sk-deepseek-download","baseUrl":"https://ds.example/v1","model":"deepseek-v4-pro","reasoningEffort":"max"}`},
-		{schema.AuthProviderCodexLB, `{"apiKey":"sk-clb-download","baseUrl":"http://clb.example/backend-api/codex","model":"gpt-6.1-sol","reasoningEffort":"low"}`},
 	} {
 		w := catalogAuthRequest(t, router, writer.Token, "PUT", "/api/v1/catalog/auth/"+setup.provider, setup.body)
 		if w.Code != http.StatusOK {
@@ -470,7 +421,6 @@ func TestCatalogAuthAPIDownloadsProviderBundles(t *testing.T) {
 	order := map[string][]string{
 		schema.AuthProviderCodex:    {"auth.json", "config.toml"},
 		schema.AuthProviderDeepSeek: {"config.toml", "models.json"},
-		schema.AuthProviderCodexLB:  {"config.toml"},
 	}
 	contains := map[string]map[string][]string{
 		schema.AuthProviderCodex: {
@@ -496,19 +446,10 @@ func TestCatalogAuthAPIDownloadsProviderBundles(t *testing.T) {
 				`"deepseek-v4-pro"`,
 			},
 		},
-		schema.AuthProviderCodexLB: {
-			"config.toml": {
-				`model = "gpt-6.1-sol"`,
-				`model_reasoning_effort = "low"`,
-				`model_provider = "codex-lb"`,
-				`base_url = "http://clb.example/backend-api/codex"`,
-				`experimental_bearer_token = "sk-clb-download"`,
-			},
-		},
 	}
 
 	for _, provider := range []string{
-		schema.AuthProviderCodex, schema.AuthProviderDeepSeek, schema.AuthProviderCodexLB,
+		schema.AuthProviderCodex, schema.AuthProviderDeepSeek,
 	} {
 		path := "/api/v1/catalog/auth/" + provider + "/download"
 		w = catalogAuthRequest(t, router, writer.Token, "GET", path, "")
@@ -670,7 +611,6 @@ func TestCatalogAuthAPIDownloadPermissions(t *testing.T) {
 	paths := []string{
 		"/api/v1/catalog/auth/codex/download",
 		"/api/v1/catalog/auth/deepseek/download",
-		"/api/v1/catalog/auth/codex-lb/download",
 	}
 	for _, path := range paths {
 		w = catalogAuthRequest(t, router, reader.Token, "GET", path, "")
@@ -710,7 +650,7 @@ func TestCatalogAuthAPIDownloadUnconfiguredProvider(t *testing.T) {
 
 	// Nothing is stored yet: every provider reports auth_not_configured.
 	for _, provider := range []string{
-		schema.AuthProviderCodex, schema.AuthProviderDeepSeek, schema.AuthProviderCodexLB,
+		schema.AuthProviderCodex, schema.AuthProviderDeepSeek,
 	} {
 		w := catalogAuthRequest(t, router, writer.Token, "GET",
 			"/api/v1/catalog/auth/"+provider+"/download", "")
@@ -738,16 +678,15 @@ func TestCatalogAuthAPIDownloadUnconfiguredProvider(t *testing.T) {
 	if _, files := catalogAuthDownloadEntries(t, w); len(files) != 2 {
 		t.Fatalf("configured codex download has %d files, want 2", len(files))
 	}
-	for _, provider := range []string{schema.AuthProviderDeepSeek, schema.AuthProviderCodexLB} {
-		w = catalogAuthRequest(t, router, writer.Token, "GET",
-			"/api/v1/catalog/auth/"+provider+"/download", "")
-		if w.Code != http.StatusNotFound {
-			t.Fatalf("unconfigured %s: %d %s", provider, w.Code, w.Body.String())
-		}
-		code, message := decodeCatalogAuthError(t, w.Body.Bytes())
-		if code != "auth_not_configured" || message != provider+" is not configured" {
-			t.Fatalf("unconfigured %s error = {%q, %q}", provider, code, message)
-		}
+	provider := schema.AuthProviderDeepSeek
+	w = catalogAuthRequest(t, router, writer.Token, "GET",
+		"/api/v1/catalog/auth/"+provider+"/download", "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured %s: %d %s", provider, w.Code, w.Body.String())
+	}
+	code, message := decodeCatalogAuthError(t, w.Body.Bytes())
+	if code != "auth_not_configured" || message != provider+" is not configured" {
+		t.Fatalf("unconfigured %s error = {%q, %q}", provider, code, message)
 	}
 
 	// Clearing the provider turns its own download into a 404.
@@ -759,14 +698,14 @@ func TestCatalogAuthAPIDownloadUnconfiguredProvider(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("cleared codex: %d %s", w.Code, w.Body.String())
 	}
-	code, message := decodeCatalogAuthError(t, w.Body.Bytes())
+	code, message = decodeCatalogAuthError(t, w.Body.Bytes())
 	if code != "auth_not_configured" || message != "codex is not configured" {
 		t.Fatalf("cleared codex error = {%q, %q}", code, message)
 	}
 }
 
 // TestCatalogAuthAPIPerAccountCredentials pins the per-account Codex auth
-// policy. Every account (admin and guests) owns its own three-provider record;
+// policy. Every account (admin and guests) owns its own credential record;
 // a request defaults to the caller's record and an administrator identity may
 // select another account with ?user=<name>. Guests with env:rw (Environment
 // automation) or catalog:rw (Owner resources) manage their own auth; read-only
@@ -850,14 +789,14 @@ func TestCatalogAuthAPIPerAccountCredentials(t *testing.T) {
 
 	// An admin-owned token with only the admin scope is admin-equivalent for
 	// its own record and for other accounts selected with ?user=.
-	mustStatus(call(adminScopeOnly.Token, "PUT", "/api/v1/catalog/auth/codex-lb",
-		`{"apiKey":"sk-clb-admin"}`), http.StatusOK, "admin-scope token set own codex-lb")
+	mustStatus(call(adminScopeOnly.Token, "PUT", "/api/v1/catalog/auth/deepseek",
+		`{"apiKey":"sk-ds-admin"}`), http.StatusOK, "admin-scope token set own deepseek")
 	mustStatus(call(adminScopeOnly.Token, "GET", "/api/v1/catalog/auth/export", ""), http.StatusOK,
 		"admin-scope token export own")
-	mustStatus(call(adminScopeOnly.Token, "GET", "/api/v1/catalog/auth/codex-lb/download", ""),
+	mustStatus(call(adminScopeOnly.Token, "GET", "/api/v1/catalog/auth/deepseek/download", ""),
 		http.StatusOK, "admin-scope token download own")
-	mustStatus(call(adminScopeOnly.Token, "DELETE", "/api/v1/catalog/auth/codex-lb", ""),
-		http.StatusOK, "admin-scope token clear own codex-lb")
+	mustStatus(call(adminScopeOnly.Token, "DELETE", "/api/v1/catalog/auth/deepseek", ""),
+		http.StatusOK, "admin-scope token clear own deepseek")
 
 	// An admin-owned token without the admin scope can read its own status and
 	// manage its own record with a write scope, but cannot select another
@@ -900,8 +839,8 @@ func TestCatalogAuthAPIPerAccountCredentials(t *testing.T) {
 	if strings.Contains(adminRead, "sk-codex-admin") {
 		t.Fatalf("bob status leaked admin credentials: %s", adminRead)
 	}
-	mustStatus(call(bobCatalog.Token, "PUT", "/api/v1/catalog/auth/codex-lb",
-		`{"apiKey":"sk-bob-clb"}`), http.StatusOK, "bob catalog:rw sets own codex-lb")
+	mustStatus(call(bobCatalog.Token, "PUT", "/api/v1/catalog/auth/deepseek",
+		`{"model":"deepseek-v4-pro"}`), http.StatusOK, "bob catalog:rw updates own deepseek")
 	mustStatus(call(bobEnv.Token, "PUT", "/api/v1/catalog/auth/codex",
 		`{"authMode":"apikey","apiKey":"sk-bob-codex"}`), http.StatusOK,
 		"bob env-automation sets own codex")
@@ -929,7 +868,7 @@ func TestCatalogAuthAPIPerAccountCredentials(t *testing.T) {
 		{"bob cluster:r", bobClusterRead.Token},
 	} {
 		own := decodeCatalogStatus(t, call(reader.token, "GET", "/api/v1/catalog/auth", "").Body.Bytes())
-		if !own.DeepSeek.Configured || !own.Codex.Configured || !own.CodexLB.Configured {
+		if !own.DeepSeek.Configured || !own.Codex.Configured {
 			t.Fatalf("%s status = %+v", reader.name, own)
 		}
 		for _, request := range []struct{ method, path, body string }{
@@ -937,8 +876,6 @@ func TestCatalogAuthAPIPerAccountCredentials(t *testing.T) {
 			{"DELETE", "/api/v1/catalog/auth/codex", ""},
 			{"PUT", "/api/v1/catalog/auth/deepseek", `{"apiKey":"sk-denied"}`},
 			{"DELETE", "/api/v1/catalog/auth/deepseek", ""},
-			{"PUT", "/api/v1/catalog/auth/codex-lb", `{"apiKey":"sk-denied"}`},
-			{"DELETE", "/api/v1/catalog/auth/codex-lb", ""},
 			{"PUT", "/api/v1/catalog/auth/active", `{"provider":"deepseek"}`},
 			{"POST", "/api/v1/catalog/auth/deepseek/test", `{}`},
 			{"GET", "/api/v1/catalog/auth/export", ""},
@@ -983,12 +920,12 @@ func TestCatalogAuthAPIPerAccountCredentials(t *testing.T) {
 	}
 	mustStatus(basicCall("GET", "/api/v1/catalog/auth/deepseek/download?user=bob", ""),
 		http.StatusOK, "admin downloads bob auth")
-	mustStatus(call(adminScopeOnly.Token, "PUT", "/api/v1/catalog/auth/codex-lb?user=bob",
-		`{"apiKey":"sk-bob-clb-managed"}`), http.StatusOK, "admin-scope token manages bob codex-lb")
+	mustStatus(call(adminScopeOnly.Token, "PUT", "/api/v1/catalog/auth/deepseek?user=bob",
+		`{"apiKey":"sk-bob-ds-managed"}`), http.StatusOK, "admin-scope token manages bob deepseek")
 	mustStatus(call(adminScopeOnly.Token, "GET", "/api/v1/catalog/auth/export?user=bob", ""),
 		http.StatusOK, "admin-scope token exports bob")
-	mustStatus(call(adminScopeOnly.Token, "DELETE", "/api/v1/catalog/auth/codex-lb?user=bob", ""),
-		http.StatusOK, "admin-scope token clears bob codex-lb")
+	mustStatus(call(adminScopeOnly.Token, "DELETE", "/api/v1/catalog/auth/deepseek?user=bob", ""),
+		http.StatusOK, "admin-scope token clears bob deepseek")
 	w := basicCall("GET", "/api/v1/catalog/auth?user=nobody", "")
 	mustStatus(w, http.StatusUnprocessableEntity, "admin selects unknown account")
 	if code, _ := decodeCatalogAuthError(t, w.Body.Bytes()); code != "unknown_user" {
@@ -1007,7 +944,7 @@ func TestCatalogAuthAPIPerAccountCredentials(t *testing.T) {
 	// A guest password session manages only its own record on the manager.
 	guestReq := basicRequest("GET", "http://lightstar/api/v1/catalog/auth", "bob", "bob-secret", "")
 	guestStatus := decodeCatalogStatus(t, serveAPI(router, guestReq).Body.Bytes())
-	if !guestStatus.Codex.Configured || !guestStatus.DeepSeek.Configured {
+	if !guestStatus.Codex.Configured || guestStatus.DeepSeek.Configured || guestStatus.Active != schema.AuthProviderCodex {
 		t.Fatalf("bob password-session status = %+v", guestStatus)
 	}
 	guestAdmin := basicRequest("GET", "http://lightstar/api/v1/catalog/auth?user=admin", "bob", "bob-secret", "")

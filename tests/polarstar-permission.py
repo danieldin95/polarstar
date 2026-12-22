@@ -59,7 +59,7 @@ scopes are a subset of its own. A guest can never target another account with
 Admin-owned tokens without the admin scope stay 403; the legacy
 /api/user/{name}/token* routes stay admin-only.
 
-The Codex/DeepSeek/codex-lb agent credentials are stored per owner account (no
+The Codex/DeepSeek agent credentials are stored per owner account (no
 admin fallback): a fresh guest has an empty record; on the PolarStar manager a
 guest password session and a guest token with env:rw or catalog:rw may
 read/write/clear/export/download their own record, cluster:r and catalog:r
@@ -463,11 +463,11 @@ class Suite:
                    "/api/v1/catalog/auth", bob_sess, 200,
                    predicate=lambda r: (
                        not any(((r.json or {}).get(k) or {}).get("configured")
-                               for k in ("codex", "deepseek", "codexLb")),
+                               for k in ("codex", "deepseek")),
                        "active=%s configured=%s" % (
                            (r.json or {}).get("active"),
                            {k: ((r.json or {}).get(k) or {}).get("configured")
-                            for k in ("codex", "deepseek", "codexLb")})))
+                            for k in ("codex", "deepseek")})))
         self.check(G, "guest session cannot read the admin's Codex auth", "GET",
                    "/api/v1/catalog/auth?user=admin", bob_sess, 403, sensitive=True)
 
@@ -1012,7 +1012,7 @@ class Suite:
         ])
 
         # ---- per-account Codex auth --------------------------------------
-        # Codex/DeepSeek/codex-lb credentials belong to one owner account (a
+        # Codex/DeepSeek credentials belong to one owner account (a
         # fresh guest starts empty; admin's record is never a fallback). A
         # guest token with env:rw or catalog:rw manages its own record and can
         # export/download it; cluster:r/catalog:r tokens read own status only;
@@ -1034,7 +1034,7 @@ class Suite:
             return predicate
 
         def nothing_configured(r):
-            flags = {k: auth_entry(r, k) for k in ("codex", "deepseek", "codexLb")}
+            flags = {k: auth_entry(r, k) for k in ("codex", "deepseek")}
             return (not any(flags.values()), "configured=%s" % flags)
 
         def own_export(key):
@@ -1042,11 +1042,11 @@ class Suite:
                 data = r.json or {}
                 ok = (data.get("deepseekApiKey") == key and
                       not data.get("codexAuth") and not data.get("codexApiKey") and
-                      not data.get("codexLbToken"))
+                      "codexLbToken" not in data)
                 return (ok, "deepseek=%s codex=%s codexLb=%s" % (
                     data.get("deepseekApiKey") == key,
                     bool(data.get("codexAuth") or data.get("codexApiKey")),
-                    bool(data.get("codexLbToken"))))
+                    "codexLbToken" in data))
             return predicate
 
         def auth_zip(filename):

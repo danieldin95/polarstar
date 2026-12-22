@@ -20,12 +20,14 @@ export function editOpenLAN(page, saved, missing = false) {
               <div id="ol-feedback" role="status" class="small">{{'loading' | i}}</div>
             </div>
             <div class="modal-footer">
+              <small class="mr-auto text-muted text-break" data-test-source></small>
               <button class="btn btn-sm btn-outline-dark" data-dismiss="modal">{{'cancel' | i}}</button>
               <button id="ol-test" class="btn btn-sm btn-outline-dark" disabled>{{'ol test' | i}}</button>
               <button id="ol-save" class="btn btn-sm btn-outline-dark" disabled>{{'ol test save' | i}}</button>
             </div>
           </div>
         </div>`));
+    modal.find("[data-test-source]").text(`${I18N.i("repository test node")} · PolarStar · ${location.host}`);
     const message = (text, tone = "muted") => modal.find("#ol-feedback").attr("class", "small text-" + tone).text(text);
     const failure = (e, reason) => e.status === 404 ? message(I18N.i("ol setup")) : message(reason, "danger");
     modal.one("hidden.bs.modal", () => {

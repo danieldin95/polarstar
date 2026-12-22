@@ -37,13 +37,6 @@ func (t CatalogAuth) TestDeepSeek(w http.ResponseWriter, r *http.Request) {
 	catalogAuthTestBackend(w, r, schema.AuthProviderDeepSeek, t.Manager)
 }
 
-// TestCodexLB sends a minimal Responses API request to the configured codex-lb
-// backend, with the same stored/override and no-mutation semantics as
-// TestDeepSeek.
-func (t CatalogAuth) TestCodexLB(w http.ResponseWriter, r *http.Request) {
-	catalogAuthTestBackend(w, r, schema.AuthProviderCodexLB, t.Manager)
-}
-
 func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider string, manager bool) {
 	user, ok := requireCatalogAuthWrite(w, r, manager)
 	if !ok {

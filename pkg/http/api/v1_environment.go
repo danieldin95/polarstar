@@ -1432,8 +1432,4 @@ func applyCatalogAuth(cfg *bootstrap.Config, auth schema.CatalogAuthExport) {
 	cfg.DeepSeekBaseURL = auth.DeepSeekBaseURL
 	cfg.DeepSeekModel = auth.DeepSeekModel
 	cfg.DeepSeekReasoningEffort = auth.DeepSeekReasoningEffort
-	cfg.CodexLBToken = auth.CodexLBToken
-	cfg.CodexLBBaseURL = auth.CodexLBBaseURL
-	cfg.CodexLBModel = auth.CodexLBModel
-	cfg.CodexLBReasoningEffort = auth.CodexLBReasoningEffort
 }

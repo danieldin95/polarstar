@@ -178,12 +178,12 @@ starctl --url "$LS" --token "$TOKEN" environment wait app-env --timeout 300
 默认 postCreate 在执行项目的 `.star/auto` 阶段脚本之前，会尽力运行官方安装脚本
 `curl -fsSL https://chatgpt.com/codex/install.sh | sh` 安装 `codex`（Codex CLI，
 写入登录用户的 `~/.local/bin/codex`，不再依赖 Node.js/npm）；任何失败只写告警、
-不改变引导结果；设置 `LIGHTSTAR_HARNESS_INSTALL=0` 可跳过。DeepSeek 与 codex-lb
+不改变引导结果；设置 `LIGHTSTAR_HARNESS_INSTALL=0` 可跳过。DeepSeek
 不单独安装 CLI，而是作为 Codex 的模型后端。自定义 `postCreate` 会取代默认 runner，
 因此不会自动执行这一步。
 
 引导脚本在 clone 与 postCreate 之前，会把 **环境 owner 账号** 在 catalog 中当前默认
-（`active`）的 Agent 认证写入登录用户 home。Codex、DeepSeek、codex-lb 三个提供方可以同时
+（`active`）的 Agent 认证写入登录用户 home。Codex 和 DeepSeek可以同时
 保存凭据，但一次引导只安装该账号默认提供方的文件；owner 未配置认证时不注入，也不会回退到
 admin 或其他账号或节点 catalog。写出的内容可以是：
 
@@ -197,21 +197,15 @@ admin 或其他账号或节点 catalog。写出的内容可以是：
   `deepseek-flash`/`high`），`[model_providers.deepseek]` 的 `base_url` 可自定义（默认
   `https://api.deepseek.com/`）、`wire_api = "responses"`、`experimental_bearer_token`
   为 API Key，并附带 `deepseek-flash`/`deepseek-v4-pro` 模型目录；
-- **codex-lb 后端**：`model`/`model_reasoning_effort` 来自 catalog（默认
-  `gpt-6.3-astra`/`high`），`[model_providers.codex-lb]`（`name = "openai"`、
-  `wire_api = "responses"`、`supports_websockets = true`、
-  `supports_standalone_web_search = true`、`requires_openai_auth = false`、`base_url`
-  默认 `http://codex.easystack.cn:2455/backend-api/codex`），`experimental_bearer_token`
-  为 Token。
 
 每个账号的默认认证方式（`active`）保存在 catalog 中：首次保存且无默认时自动选中该提供方；
 之后保存其他提供方保持默认不变。清除默认项时自动回退到该账号另一个已配置提供方，全部
-清除后默认才为空。用 `starctl catalog auth set-codex|set-deepseek|set-codex-lb` 保存设置
+清除后默认才为空。用 `starctl catalog auth set-codex|set-deepseek` 保存设置
 （操作调用者自己的记录），`starctl catalog auth use <provider>` 切换默认，`show` 查看
 配置/更新时间/模型/思考模式/服务器地址，`clear` 清除指定项但保留其他项。管理员可在
 Dashboard 的 Codex 认证页选择所属账号代管其他账号，或通过 API 的 `?user=<账号>` 操作。`set-codex --auth-mode apikey` 使用 API Key，
-`--auth-mode authjson`（默认）读取 `--file` 或 `~/.codex/auth.json`；三个提供方都支持
-`--model` 和 `--reasoning-effort`，DeepSeek/codex-lb 还支持 `--base-url` 及环境变量。
+`--auth-mode authjson`（默认）读取 `--file` 或 `~/.codex/auth.json`；两个提供方都支持
+`--model` 和 `--reasoning-effort`，DeepSeek 还支持 `--base-url` 及环境变量。
 API Key/服务器地址/模型/思考模式留空时使用后端的默认值；对已配置提供方省略凭据但修改
 其他设置时保留原凭据。
 
@@ -236,7 +230,7 @@ Dashboard 的 **Codex 认证** 卡片可按提供方 **下载配置**：把该�
 默认 postCreate 在 `case` 阶段结束、`post` 收尾执行后，会用 `codex exec` 复核引导和
 测试日志，并把 Markdown 报告写到项目仓库的 `.star/ai-report.md`。脚本单独接收 Codex
 的最终回复，优先保留已写入的报告正文。仅在分析成功且报告文件为空或不存在时，才用最终回复作为报告。
-默认认证为 Codex（API Key/auth.json）、DeepSeek 或 codex-lb 时，Codex 自动使用对应配置的模型和思考模式。Codex 以最高权限
+默认认证为 Codex（API Key/auth.json）或 DeepSeek 时，Codex 自动使用对应配置的模型和思考模式。Codex 以最高权限
 运行（`--dangerously-bypass-approvals-and-sandbox`），但 prompt 限定它只验证测试结论和
 分析失败原因，不得修改源码、测试、日志或产物；报告给出 `AGREE`/`DISAGREE`/
 `UNCONFIRMED` 并引用证据，测试失败时必须先列出具体的失败 case/测试名称清单，再逐个
@@ -426,7 +420,7 @@ API/CLI 稳定，Dashboard 用实际能力名称展示：
 PolarStar 管理面另有 `cluster-read`（`cluster:r`）、`cluster-write`（`cluster:r` + `cluster:rw`）、
 `env-automation`（`catalog:r` + `env:rw`）与 `owner-admin`（`catalog:rw` + `image:rw` +
 `guest:rw` + `network:rw`）。`owner-admin` 对齐管理员的资源操作，但只能管理 owner
-为令牌所属账号的资源，公开资源只读；同时可管理**本人账号**的 Codex/DeepSeek/codex-lb
+为令牌所属账号的资源，公开资源只读；同时可管理**本人账号**的 Codex/DeepSeek
 认证（`env-automation` 同样可以管理本人账号的认证）；管理其他账号的认证需要管理员会话或
 带 `admin` scope 的 admin 角色 token。PolarStar 管理面上
 guest 所属账号的 token 只能使用 `cluster-read`、`env-automation`、`owner-admin` 三组及其

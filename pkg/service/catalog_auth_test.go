@@ -33,10 +33,10 @@ func catalogAuthFixtureAt(t *testing.T, dir string) (*CatalogAuths, string) {
 
 func TestCatalogAuthsSealAndReload(t *testing.T) {
 	store, dir := catalogAuthFixture(t)
-	if status := store.Status(); status.Codex.Configured || status.DeepSeek.Configured || status.CodexLB.Configured || status.Active != "" {
+	if status := store.Status(); status.Codex.Configured || status.DeepSeek.Configured || status.Active != "" {
 		t.Fatalf("empty catalog status = %+v", status)
 	}
-	// All three providers stay configured; only the active provider is used.
+	// Both providers stay configured; only the active provider is used.
 	if err := store.SetCodex(testCodexAuth); err != nil {
 		t.Fatal(err)
 	}
@@ -65,24 +65,10 @@ func TestCatalogAuthsSealAndReload(t *testing.T) {
 		status.DeepSeek.ReasoningEffort != "max" {
 		t.Fatalf("status after deepseek = %+v", status)
 	}
-	if err := store.SetCodexLBConfig("  sk-clb-test  ", CatalogAuthOptions{
-		BaseURL: "  http://clb.example/backend-api/codex  ", Model: "gpt-6.2-sol", ReasoningEffort: "xhigh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := store.Codex(); err != nil || !ok {
-		t.Fatalf("codex after codex-lb = %v, %v", ok, err)
-	}
-	if _, ok, err := store.DeepSeek(); err != nil || !ok {
-		t.Fatalf("deepseek after codex-lb = %v, %v", ok, err)
-	}
-	if codexLB, ok, err := store.CodexLB(); err != nil || !ok || codexLB != "sk-clb-test" {
-		t.Fatalf("codex-lb = %q, %v, %v", codexLB, ok, err)
-	}
 	if status := store.Status(); status.Active != schema.AuthProviderCodex {
 		t.Fatalf("active changed while adding another provider: %+v", status)
 	}
-	if err := store.SetActive(schema.AuthProviderCodexLB); err != nil {
+	if err := store.SetActive(schema.AuthProviderDeepSeek); err != nil {
 		t.Fatal(err)
 	}
 	// catalog.json is owner-only and never holds the plaintext credentials.
@@ -97,20 +83,16 @@ func TestCatalogAuthsSealAndReload(t *testing.T) {
 	// A fresh store loads all values, settings and the chosen default.
 	reloaded, _ := catalogAuthFixtureAt(t, dir)
 	auth, err := reloaded.Snapshot()
-	if err != nil || auth.Active != schema.AuthProviderCodexLB ||
+	if err != nil || auth.Active != schema.AuthProviderDeepSeek ||
 		auth.CodexAuth != testCodexAuth || auth.CodexAuthMode != schema.CodexAuthModeAuthJSON ||
 		!auth.HasCredentials() || auth.DeepSeekAPIKey != "sk-deepseek-test" ||
 		auth.DeepSeekBaseURL != "https://ds.example/v1" ||
 		auth.DeepSeekModel != "deepseek-v4-pro" ||
-		auth.DeepSeekReasoningEffort != "max" ||
-		auth.CodexLBToken != "sk-clb-test" ||
-		auth.CodexLBBaseURL != "http://clb.example/backend-api/codex" ||
-		auth.CodexLBModel != "gpt-6.2-sol" ||
-		auth.CodexLBReasoningEffort != "xhigh" {
+		auth.DeepSeekReasoningEffort != "max" {
 		t.Fatalf("snapshot = %+v, %v", auth, err)
 	}
-	if status := reloaded.Status(); status.Active != schema.AuthProviderCodexLB ||
-		!status.Codex.Configured || !status.DeepSeek.Configured || !status.CodexLB.Configured {
+	if status := reloaded.Status(); status.Active != schema.AuthProviderDeepSeek ||
+		!status.Codex.Configured || !status.DeepSeek.Configured {
 		t.Fatalf("status after reload = %+v", status)
 	}
 	// The persisted document never contains any plaintext credential.
@@ -118,33 +100,64 @@ func TestCatalogAuthsSealAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{testCodexAuth, "sk-codex-test", "sk-deepseek-test", "sk-clb-test"} {
+	for _, secret := range []string{testCodexAuth, "sk-codex-test", "sk-deepseek-test"} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("catalog.json stores %q in plaintext", secret)
 		}
 	}
-	// Clearing the active provider falls back to another configured provider
+	// Clearing an inactive provider preserves the selected default
 	// and leaves the other credentials intact.
-	if err := reloaded.ClearCodexLB(); err != nil {
-		t.Fatal(err)
-	}
-	if status := reloaded.Status(); status.Active != schema.AuthProviderCodex ||
-		!status.Codex.Configured || !status.DeepSeek.Configured || status.CodexLB.Configured {
-		t.Fatalf("status after clearing active codex-lb = %+v", status)
-	}
 	if err := reloaded.ClearCodex(); err != nil {
 		t.Fatal(err)
 	}
 	if status := reloaded.Status(); status.Active != schema.AuthProviderDeepSeek ||
 		status.Codex.Configured || !status.DeepSeek.Configured {
-		t.Fatalf("status after clearing active codex = %+v", status)
+		t.Fatalf("status after clearing inactive codex = %+v", status)
 	}
 	if err := reloaded.ClearDeepSeek(); err != nil {
 		t.Fatal(err)
 	}
 	if status := reloaded.Status(); status.Active != "" || status.Codex.Configured ||
-		status.DeepSeek.Configured || status.CodexLB.Configured {
+		status.DeepSeek.Configured {
 		t.Fatalf("status after clearing all = %+v", status)
+	}
+}
+
+func TestCatalogAuthsRetiredProvider(t *testing.T) {
+	store, dir := catalogAuthFixture(t)
+	if err := store.SetDeepSeek("sk-ds-test", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately unreadable old payloads must not block supported credentials.
+	store.owners[catalogAuthDefaultOwner].Active = "codex-lb"
+	store.owners[catalogAuthDefaultOwner].LegacyLB = &catalogAuthValue{Payload: "retired-sealed-data"}
+	store.owners["retired-only"] = &catalogAuthRecord{
+		Active: "codex-lb", LegacyLB: &catalogAuthValue{Payload: "retired-only-data"},
+	}
+	if err := store.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _ := catalogAuthFixtureAt(t, dir)
+	snapshot, err := reloaded.Snapshot()
+	if err != nil || snapshot.Active != schema.AuthProviderDeepSeek || snapshot.DeepSeekAPIKey != "sk-ds-test" {
+		t.Fatalf("supported provider not restored: %v", err)
+	}
+	empty, err := reloaded.SnapshotFor("retired-only")
+	if err != nil || empty.Active != "" || empty.HasCredentials() {
+		t.Fatalf("retired-only account received credentials: %v", err)
+	}
+	if err := reloaded.SetActive("codex-lb"); err == nil {
+		t.Fatal("retired provider was selected")
+	}
+	if _, err := reloaded.ResolveForTest("codex-lb", "override", "", "", ""); err == nil {
+		t.Fatal("retired provider was available for testing")
+	}
+	if err := reloaded.ClearDeepSeek(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "catalog.json"))
+	if err != nil || !strings.Contains(string(raw), "retired-sealed-data") || !strings.Contains(string(raw), "retired-only-data") {
+		t.Fatal("an unrelated save discarded old sealed settings")
 	}
 }
 
@@ -174,9 +187,6 @@ func TestCatalogAuthsValidation(t *testing.T) {
 		if err := store.SetDeepSeek(key, ""); err == nil {
 			t.Fatalf("deepseek %s was accepted", name)
 		}
-		if err := store.SetCodexLB(key, ""); err == nil {
-			t.Fatalf("codex-lb %s was accepted", name)
-		}
 		if err := store.SetCodexAPIKey(key, CatalogAuthOptions{}); err == nil {
 			t.Fatalf("codex api key %s was accepted", name)
 		}
@@ -191,60 +201,57 @@ func TestCatalogAuthsValidation(t *testing.T) {
 		if err := store.SetDeepSeekConfig("sk-deepseek-test", opts); err == nil {
 			t.Fatalf("deepseek %s was accepted", name)
 		}
-		if err := store.SetCodexLBConfig("sk-clb-test", opts); err == nil {
-			t.Fatalf("codex-lb %s was accepted", name)
-		}
 		if err := store.SetCodexAPIKey("sk-codex-test", opts); err == nil {
 			t.Fatalf("codex %s was accepted", name)
 		}
 	}
 	if status := store.Status(); status.Active != "" || status.Codex.Configured ||
-		status.DeepSeek.Configured || status.CodexLB.Configured {
+		status.DeepSeek.Configured {
 		t.Fatalf("invalid writes changed status: %+v", status)
 	}
 }
 
 func TestCatalogAuthsBaseURLsAndSettings(t *testing.T) {
 	store, _ := catalogAuthFixture(t)
-	if err := store.SetCodexLB("sk-clb-test", ""); err != nil {
+	if err := store.SetDeepSeek("sk-ds-test", ""); err != nil {
 		t.Fatal(err)
 	}
-	if status := store.Status(); status.CodexLB.BaseURL != schema.DefaultCodexLBBaseURL ||
-		status.CodexLB.Model != schema.DefaultCodexLBModel ||
-		status.CodexLB.ReasoningEffort != schema.DefaultReasoningEffort {
-		t.Fatalf("default codex-lb settings = %+v", status.CodexLB)
+	if status := store.Status(); status.DeepSeek.BaseURL != schema.DefaultDeepSeekBaseURL ||
+		status.DeepSeek.Model != schema.DefaultDeepSeekModel ||
+		status.DeepSeek.ReasoningEffort != schema.DefaultReasoningEffort {
+		t.Fatalf("default deepseek settings = %+v", status.DeepSeek)
 	}
 	// Changing only the server URL keeps the write-only token.
-	if err := store.SetCodexLB("", "http://clb.example/backend-api/codex"); err != nil {
+	if err := store.SetDeepSeek("", "http://ds.example/backend-api/codex"); err != nil {
 		t.Fatal(err)
 	}
-	if token, ok, err := store.CodexLB(); err != nil || !ok || token != "sk-clb-test" {
-		t.Fatalf("codex-lb token after URL update = %q, %v, %v", token, ok, err)
+	if token, ok, err := store.DeepSeek(); err != nil || !ok || token != "sk-ds-test" {
+		t.Fatalf("deepseek token after URL update = %q, %v, %v", token, ok, err)
 	}
-	if status := store.Status(); status.CodexLB.BaseURL != "http://clb.example/backend-api/codex" {
-		t.Fatalf("custom codex-lb base url = %+v", status.CodexLB)
+	if status := store.Status(); status.DeepSeek.BaseURL != "http://ds.example/backend-api/codex" {
+		t.Fatalf("custom deepseek base url = %+v", status.DeepSeek)
 	}
-	if err := store.SetCodexLBConfig("", CatalogAuthOptions{
-		BaseURL: "http://clb2.example/backend-api/codex", Model: "gpt-5.5", ReasoningEffort: "max",
+	if err := store.SetDeepSeekConfig("", CatalogAuthOptions{
+		BaseURL: "http://ds2.example/backend-api/codex", Model: "gpt-5.5", ReasoningEffort: "max",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if status := store.Status(); status.CodexLB.BaseURL != "http://clb2.example/backend-api/codex" ||
-		status.CodexLB.Model != "gpt-5.5" || status.CodexLB.ReasoningEffort != "max" {
-		t.Fatalf("updated codex-lb settings = %+v", status.CodexLB)
+	if status := store.Status(); status.DeepSeek.BaseURL != "http://ds2.example/backend-api/codex" ||
+		status.DeepSeek.Model != "gpt-5.5" || status.DeepSeek.ReasoningEffort != "max" {
+		t.Fatalf("updated deepseek settings = %+v", status.DeepSeek)
 	}
 	for name, baseURL := range map[string]string{
 		"relative":    "/backend-api/codex",
-		"ftp":         "ftp://clb.example/backend-api/codex",
+		"ftp":         "ftp://ds.example/backend-api/codex",
 		"no host":     "https:///backend-api/codex",
-		"credentials": "https://user:pass@clb.example/backend-api/codex",
-		"whitespace":  "https://clb.example/a b",
+		"credentials": "https://user:pass@ds.example/backend-api/codex",
+		"whitespace":  "https://ds.example/a b",
 	} {
 		if err := store.SetDeepSeek("sk-deepseek-test", baseURL); err == nil {
 			t.Fatalf("%s base url was accepted", name)
 		}
 	}
-	if status := store.Status(); !status.CodexLB.Configured || status.DeepSeek.Configured {
+	if status := store.Status(); !status.DeepSeek.Configured || status.Codex.Configured {
 		t.Fatalf("invalid base URL changed the catalog: %+v", status)
 	}
 }
@@ -279,14 +286,6 @@ func TestCatalogAuthsResolveForTest(t *testing.T) {
 	}
 	if _, err := store.ResolveForTest("deepseek", "", "ftp://bad.example/v1", "", ""); err == nil {
 		t.Fatal("invalid test base URL was accepted")
-	}
-	if err := store.SetCodexLB("sk-clb-test", ""); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err = store.ResolveForTest("codex-lb", "", "", "", "")
-	if err != nil || cfg.APIKey != "sk-clb-test" || cfg.BaseURL != schema.DefaultCodexLBBaseURL ||
-		cfg.Model != schema.DefaultCodexLBModel || cfg.ReasoningEffort != schema.DefaultReasoningEffort {
-		t.Fatalf("stored codex-lb test config = %+v, %v", cfg, err)
 	}
 	if err := store.SetCodexAPIKey("sk-codex-api", CatalogAuthOptions{
 		BaseURL: "https://api.example/v1", Model: "gpt-6.2-sol", ReasoningEffort: "xhigh",
@@ -425,12 +424,12 @@ func TestCatalogAuthsPerOwnerIsolationAndLegacyMigration(t *testing.T) {
 	}
 	admin := store.StatusFor("admin")
 	if admin.Active != schema.AuthProviderCodex || !admin.Codex.Configured ||
-		admin.DeepSeek.Configured || admin.CodexLB.Configured {
+		admin.DeepSeek.Configured {
 		t.Fatalf("admin status = %+v", admin)
 	}
 	bob := store.StatusFor("bob")
 	if bob.Active != schema.AuthProviderDeepSeek || bob.Codex.Configured ||
-		!bob.DeepSeek.Configured || bob.CodexLB.Configured {
+		!bob.DeepSeek.Configured {
 		t.Fatalf("bob status = %+v", bob)
 	}
 	adminSnap, err := store.SnapshotFor("admin")

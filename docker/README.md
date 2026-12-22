@@ -69,6 +69,31 @@ The build stage uses the vendored dependencies (`-mod=vendor`) with
 to see the available commands. The [starctl CLI guide (中文)](../docs/cli.md)
 covers credentials, container execution, resource management, and troubleshooting.
 
+### Troubleshooting inside the container
+
+PolarStar and LightStar share one runtime image. Run checks where the request
+originates. For Git access, use the `lightstar` container on the selected test
+node. For model access, use `polarstar` on the manager. Substitute your own
+hostnames and port in these examples.
+
+```bash
+addr=$(docker exec lightstar getent ahostsv4 git.example.org | awk 'NR == 1 {print $1}')
+[ -n "$addr" ] && docker exec lightstar ip route get "$addr"
+docker exec lightstar nc -vz -w 5 git.example.org 29418
+
+docker exec polarstar dig +short api.example.org
+docker exec polarstar curl -IsS --max-time 10 https://api.example.org/
+docker exec polarstar ss -lnt
+```
+
+The image also includes `host`, `nslookup`, `ping`, `tracepath`, `traceroute`,
+`mtr`, `telnet`, `wget`, `openssl`, `netstat`, `ifconfig`, `ethtool`, `tcpdump`,
+`jq`, `ps`, `top`, `lsof` and `strace`. Packet capture and process tracing
+depend on existing container permissions. The default deployment grants no
+extra capabilities.
+
+### Directory datastores
+
 LightStar records directory datastores in `datastores.json` under its
 configuration directory. On first startup it imports standard numbered libvirt
 directory pools in place, preserving their UUIDs and disk paths. Existing
@@ -393,7 +418,7 @@ Keep `POLARSTAR_DNS` in `.env` and omit the extra `-f` flag in this setup.
 ```
 
 The image `HEALTHCHECK` probes `LIGHTSTAR_LISTEN` through bash `/dev/tcp`, so it
-follows the port above without a curl dependency. The manager needs no
+follows the port above. The manager needs no
 `--cap-add`, no privileges and no libvirt socket.
 
 First start and registration:

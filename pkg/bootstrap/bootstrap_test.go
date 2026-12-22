@@ -1423,7 +1423,6 @@ func TestUserDataCatalogAuth(t *testing.T) {
 		DeepSeekBaseURL:         "https://ds.example/v1",
 		DeepSeekModel:           "deepseek-v4-pro",
 		DeepSeekReasoningEffort: "max",
-		CodexLBToken:            "sk-clb-test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1453,8 +1452,7 @@ func TestUserDataCatalogAuth(t *testing.T) {
 		}
 	}
 	if strings.Contains(flat, "codex_auth.json") ||
-		strings.Contains(flat, "sk-codex-test") ||
-		strings.Contains(flat, "sk-clb-test") {
+		strings.Contains(flat, "sk-codex-test") {
 		t.Fatalf("user-data staged an inactive provider:\n%s", flat)
 	}
 	if strings.Contains(flat, ".dsh") {
@@ -1472,7 +1470,7 @@ func TestUserDataCatalogAuth(t *testing.T) {
 	script := config.Commands[0][2]
 	// The bootstrap script only moves the staged files into home; it must not
 	// embed the credentials themselves (the script is kept on disk in the guest).
-	for _, secret := range []string{"sk-codex-test", "sk-deepseek-test", "sk-clb-test"} {
+	for _, secret := range []string{"sk-codex-test", "sk-deepseek-test"} {
 		if strings.Contains(script, secret) {
 			t.Fatalf("bootstrap script embeds secret %q:\n%s", secret, script)
 		}
@@ -1502,7 +1500,6 @@ func TestRerunCommandStagesCatalogAuth(t *testing.T) {
 		DeepSeekBaseURL:         "https://ds.example/v1",
 		DeepSeekModel:           "deepseek-v4-pro",
 		DeepSeekReasoningEffort: "max",
-		CodexLBToken:            "sk-clb-test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1521,7 +1518,7 @@ func TestRerunCommandStagesCatalogAuth(t *testing.T) {
 			t.Fatalf("rerun command missing %q:\n%s", want, command)
 		}
 	}
-	for _, unwanted := range []string{"codex_auth.json", "sk-codex-test", "sk-clb-test"} {
+	for _, unwanted := range []string{"codex_auth.json", "sk-codex-test"} {
 		if strings.Contains(command, unwanted) {
 			t.Fatalf("rerun command staged inactive provider %q:\n%s", unwanted, command)
 		}
@@ -1729,38 +1726,6 @@ func TestCodexDeepSeekConfig(t *testing.T) {
 	}
 }
 
-func TestCodexLBConfig(t *testing.T) {
-	config := codexLBConfig("sk-clb-test", schema.DefaultCodexLBBaseURL, schema.DefaultCodexLBModel, schema.DefaultReasoningEffort)
-	for _, want := range []string{
-		`model = "gpt-6.3-astra"`,
-		`model_reasoning_effort = "high"`,
-		`model_provider = "codex-lb"`,
-		`[model_providers.codex-lb]`,
-		`name = "openai"`,
-		`base_url = "http://codex.easystack.cn:2455/backend-api/codex"`,
-		`wire_api = "responses"`,
-		`supports_websockets = true`,
-		`supports_standalone_web_search = true`,
-		`requires_openai_auth = false`,
-		`experimental_bearer_token = "sk-clb-test"`,
-		codexConfigMarker,
-	} {
-		if !strings.Contains(config, want) {
-			t.Fatalf("config missing %q:\n%s", want, config)
-		}
-	}
-	custom := codexLBConfig("sk-clb-test", "http://clb.example/backend-api/codex", "gpt-6.2-sol", "xhigh")
-	for _, want := range []string{
-		`base_url = "http://clb.example/backend-api/codex"`,
-		`model = "gpt-6.2-sol"`,
-		`model_reasoning_effort = "xhigh"`,
-	} {
-		if !strings.Contains(custom, want) {
-			t.Fatalf("custom codex-lb setting %q was not used:\n%s", want, custom)
-		}
-	}
-}
-
 func TestCodexAuthFiles(t *testing.T) {
 	repoPath := "/home/dev/repo"
 	codexAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"sk-codex-test"}}`
@@ -1783,7 +1748,6 @@ func TestCodexAuthFiles(t *testing.T) {
 				RepoPath:             repoPath,
 				CodexAuth:            "inactive raw auth must be ignored",
 				DeepSeekKey:          "sk-deepseek-inactive",
-				CodexLBToken:         "sk-clb-inactive",
 			},
 			wantAuth:   codexAPIKeyAuthJSON("sk-codex-api"),
 			wantConfig: codexAPIKeyConfig("https://api.example/v1", "gpt-6.2-sol", "xhigh"),
@@ -1799,7 +1763,6 @@ func TestCodexAuthFiles(t *testing.T) {
 				RepoPath:             repoPath,
 				CodexAPIKey:          "sk-codex-api-inactive",
 				DeepSeekKey:          "sk-deepseek-inactive",
-				CodexLBToken:         "sk-clb-inactive",
 			},
 			wantAuth:   codexAuth,
 			wantConfig: codexAuthJSONConfig("gpt-6.1-sol", "low"),
@@ -1815,23 +1778,9 @@ func TestCodexAuthFiles(t *testing.T) {
 				RepoPath:                repoPath,
 				CodexAPIKey:             "sk-codex-api-inactive",
 				CodexAuth:               "inactive raw auth must be ignored",
-				CodexLBToken:            "sk-clb-inactive",
 			},
 			wantConfig: codexDeepSeekConfig("sk-deepseek-test", "https://ds.example/v1", "deepseek-v4-pro", "max"),
 			wantModels: codexDeepSeekModels,
-		},
-		{
-			name: "codex lb defaults",
-			cfg: Config{
-				ActiveAuth:   schema.AuthProviderCodexLB,
-				CodexLBToken: "sk-clb-test",
-				RepoPath:     repoPath,
-				CodexAPIKey:  "sk-codex-api-inactive",
-				CodexAuth:    "inactive raw auth must be ignored",
-				DeepSeekKey:  "sk-deepseek-inactive",
-			},
-			wantConfig: codexLBConfig("sk-clb-test",
-				schema.DefaultCodexLBBaseURL, schema.DefaultCodexLBModel, schema.DefaultReasoningEffort),
 		},
 	}
 	for _, tc := range cases {
@@ -2045,75 +1994,6 @@ func TestUserDataCodexAuthJSONSettings(t *testing.T) {
 	}
 }
 
-func TestUserDataCodexLBBackendTakesPrecedence(t *testing.T) {
-	data, err := UserData(Config{
-		User: "dev", RepoURL: "https://example.com/repo.git",
-		CodexAuth:    `{"OPENAI_API_KEY":"sk-codex"}`,
-		DeepSeekKey:  "sk-deepseek-test",
-		CodexLBToken: "sk-clb-test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	flat := flatten(t, data)
-	for _, want := range []string{
-		"/home/dev/.codex/config.toml",
-		`model = "gpt-6.3-astra"`,
-		`model_provider = "codex-lb"`,
-		`[model_providers.codex-lb]`,
-		`experimental_bearer_token = "sk-clb-test"`,
-	} {
-		if !strings.Contains(flat, want) {
-			t.Fatalf("user-data missing %q:\n%s", want, flat)
-		}
-	}
-	if strings.Contains(flat, "codex_models.json") ||
-		strings.Contains(flat, "codex_auth.json") ||
-		strings.Contains(flat, "deepseek-flash") {
-		t.Fatalf("codex-lb did not take precedence over the other providers:\n%s", flat)
-	}
-	var config struct {
-		Commands [][]string `yaml:"runcmd"`
-	}
-	if err := yaml.Unmarshal([]byte(data), &config); err != nil {
-		t.Fatal(err)
-	}
-	script := config.Commands[0][2]
-	for _, secret := range []string{"sk-codex", "sk-deepseek-test", "sk-clb-test"} {
-		if strings.Contains(script, secret) {
-			t.Fatalf("bootstrap script embeds secret %q:\n%s", secret, script)
-		}
-	}
-}
-
-func TestRerunCommandStagesCodexLB(t *testing.T) {
-	command, err := RerunCommand(Config{
-		User: "dev", RepoURL: "https://example.com/repo.git", RepoPath: "/home/dev/repo",
-		PostCreate:      "echo done",
-		DeepSeekKey:     "sk-deepseek-test",
-		DeepSeekBaseURL: "https://ds.example/v1",
-		CodexLBToken:    "sk-clb-test",
-		CodexLBBaseURL:  "http://clb.example/backend-api/codex",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"cat > '/var/lib/lightstar-bootstrap/codex_config.toml' <<'LIGHTSTAR_CODEX_CONFIG'",
-		`model = "gpt-6.3-astra"`,
-		`[model_providers.codex-lb]`,
-		`experimental_bearer_token = "sk-clb-test"`,
-		`base_url = "http://clb.example/backend-api/codex"`,
-	} {
-		if !strings.Contains(command, want) {
-			t.Fatalf("rerun command missing %q:\n%s", want, command)
-		}
-	}
-	if strings.Contains(command, "codex_models.json") || strings.Contains(command, "deepseek-flash") {
-		t.Fatalf("codex-lb rerun staged DeepSeek models:\n%s", command)
-	}
-}
-
 func TestUserDataCustomBackendBaseURLs(t *testing.T) {
 	cases := []struct {
 		name string
@@ -2129,15 +2009,6 @@ func TestUserDataCustomBackendBaseURLs(t *testing.T) {
 			},
 			want: `base_url = "https://ds.example/v1"`,
 			old:  `base_url = "https://api.deepseek.com/"`,
-		},
-		{
-			name: "codex-lb",
-			cfg: Config{
-				User: "dev", RepoURL: "https://example.com/repo.git",
-				CodexLBToken: "sk-clb-test", CodexLBBaseURL: "http://clb.example/backend-api/codex",
-			},
-			want: `base_url = "http://clb.example/backend-api/codex"`,
-			old:  `base_url = "http://codex.easystack.cn:2455/backend-api/codex"`,
 		},
 		{
 			name: "Codex API key",

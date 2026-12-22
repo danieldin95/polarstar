@@ -65,6 +65,29 @@ docker build -f docker/Dockerfile -t lightstar:2.1.0 .
 `docker exec lightstar starctl --help` 可查看可用命令。
 [starctl CLI 指南](../docs/cli.md)涵盖凭据、容器内执行、资源管理和故障排查。
 
+### 容器内排障
+
+PolarStar 管理端和 LightStar 节点使用同一个运行镜像。在发起请求的主机上进入对应容器排查。
+仓库测试使用按钮上所选节点的 `lightstar` 容器，模型访问测试使用管理端的 `polarstar` 容器。
+
+```bash
+# 在执行仓库测试的节点上替换目标域名和端口
+addr=$(docker exec lightstar getent ahostsv4 git.example.org | awk 'NR == 1 {print $1}')
+[ -n "$addr" ] && docker exec lightstar ip route get "$addr"
+docker exec lightstar nc -vz -w 5 git.example.org 29418
+
+# 在管理端检查 DNS、HTTPS 连接和本地监听端口，无需提供 API 密钥
+docker exec polarstar dig +short api.example.org
+docker exec polarstar curl -IsS --max-time 10 https://api.example.org/
+docker exec polarstar ss -lnt
+```
+
+镜像还提供 `host`、`nslookup`、`ping`、`tracepath`、`traceroute`、`mtr`、`telnet`、
+`wget`、`openssl`、`netstat`、`ifconfig`、`ethtool`、`tcpdump`、`jq`、`ps`、`top`、
+`lsof` 和 `strace`。抓包和进程跟踪受现有容器权限限制。默认部署没有增加权限。
+
+### 目录数据存储
+
 LightStar 在其配置目录下的 `datastores.json` 中记录目录数据存储。首次启动时，
 它会就地导入标准的 libvirt 编号目录存储池，并保留其 UUID 和磁盘路径。已有的
 libvirt 存储池定义会保留以便回滚。NFS 及其他受支持的非目录存储池仍使用 libvirt。
@@ -356,7 +379,7 @@ Compose 文件旁，在部署用的 `docker-compose.polarstar.yml` 中给现有�
 ```
 
 镜像 `HEALTHCHECK` 通过 bash `/dev/tcp` 探测 `LIGHTSTAR_LISTEN`，会自动跟随上面的
-端口，不需要镜像里有 curl。管理面不需要 `--cap-add`、特权或 libvirt 套接字。
+端口。管理面不需要 `--cap-add`、特权或 libvirt 套接字。
 
 首次启动与节点登记：
 

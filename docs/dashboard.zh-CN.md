@@ -209,7 +209,7 @@ scope，因此 v1 接口执行与 Bearer 请求完全相同的 scope 校验；�
 [PolarStar 管理面](#用户与访问令牌)签发。`owner-admin` 展开为
 `catalog:rw`、`image:rw`、`guest:rw`、`network:rw`，对齐管理员的资源权限，
 但管理面按 owner 限制为令牌所属账号自己的资源（公开资源只读）。它还可以管理
-**本人账号**的 Codex/DeepSeek/codex-lb 认证和自己的访问令牌（`env-automation` 同样
+**本人账号**的 Codex/DeepSeek 认证和自己的访问令牌（`env-automation` 同样
 可以）；管理其他账号的认证或令牌需要管理员会话或带 `admin` scope 的 admin 角色
 token，节点管理、用户、审计不在范围内。节点不接受这些权限组及其 scope。PolarStar
 同样拒绝节点专用的权限组和 scope。
@@ -850,6 +850,13 @@ http(s) URL 会渲染成链接）、**实例**（每个实例都链接到对应�
 **创建环境** 向导用橙色星号标记必填步骤（**环境信息**、**Git 仓库**），用灰色空心圆
 标记可选步骤（**自动化仓库**、**客户机配置**）。悬停在图标上可查看说明。
 填写环境名称、选择模板并提供项目 URL 后即可创建。
+
+**测试访问** 在所选的 **测试节点** 上执行。项目仓库和自动化仓库共用这个选择。
+只有一个就绪节点时，向导会选中它。如果有多个就绪节点，向导优先选择注册地址与
+当前管理页面主机名相同的节点，端口可以不同。无法唯一匹配时，请手动选择。
+按钮和测试结果都会显示节点名。切换节点会清除两个仓库的测试结果和分支列表，保留已选的 Git ref。
+测试节点不会写入环境参数。
+
 部署时选择 **自动选择节点**，管理面会按模板或镜像匹配节点。**链接克隆** 和
 **完整克隆** 控制磁盘的克隆方式。还可以指定 Git ref、客户机路径、部署密钥、
 创建后命令和 SSH 公钥。管理面创建
@@ -982,22 +989,21 @@ owner、成员、放置、网络分配和项目定义，创建新的 `ct-` 任�
 | 实例模板 | 节点、名称、镜像、架构、版本、vCPU、内存、保护状态 |
 | 镜像库 | 节点、名称、架构、数据存储、文件、格式、大小、保护状态 |
 | 部署密钥 | 节点、名称、类型、指纹、创建时间 |
-| Codex 认证 | 管理员与来宾按账号分别保存；管理员身份可见 **Codex 认证账号** 选择器；三个可同时配置的提供方（Codex API Key/auth.json、DeepSeek、codex-lb）、默认认证单选、各提供方的服务器地址/模型/思考模式、只写表单、测试访问和下载配置按钮 |
+| Codex 认证 | 管理员与来宾按账号分别保存；管理员身份可见 **Codex 认证账号** 选择器；两个可同时配置的提供方（Codex API Key/auth.json、DeepSeek）、默认认证单选、各提供方的服务器地址/模型/思考模式、只写表单、测试访问和下载配置按钮 |
 | 任务中心 | 节点、ID、操作、目标、状态、进度、创建时间；点击 ID 打开完整任务详情（阶段、时间戳、错误与错误码、条目列表、进度条） |
 
 **Codex 认证** 管理面**按账号隔离**的加密 catalog 认证，引导前同步到客户机 `~/.codex`。
-管理员和每个来宾账号各有自己的三提供方记录；环境使用其 owner 的认证，未配置的 owner
+管理员和每个来宾账号各有自己的独立认证记录；环境使用其 owner 的认证，未配置的 owner
 不会获得认证（不回退到 admin 或节点 catalog）。管理员身份（管理员会话，或 admin 角色 +
 `admin` scope 的 token）在顶部看到 **Codex 认证账号** 选择器，可查看/保存/测试/下载/清除
 任意账号的认证；其他身份只能管理自己的记录，其中管理面的 guest 密码会话也可直接管理
-自己的认证（无账号选择器），节点 listener 的密码 guest 仍不允许管理 Codex 认证。每个账号的三个提供方可以同时配置；顶部
+自己的认证（无账号选择器），节点 listener 的密码 guest 仍不允许管理 Codex 认证。每个账号的两个提供方可以同时配置；顶部
 **默认认证方式** 单选决定该账号的 bootstrap 使用哪一个，只有已配置的提供方可选，点选后
 会立即保存默认。每个提供方都有独立的保存、清除（前弹确认）、**测试访问** 和
 **下载配置** 按钮。**下载配置** 只在提供方已配置时可用，下载所选账号该提供方当前已保存
 设置的 `~/.codex` 文件包 `lightstar-codex-auth-<provider>.zip`：根目录包含 bootstrap 会
 写入的 `auth.json`、`config.toml`、`models.json` 中该提供方生效的文件（Codex 为
-`auth.json` + `config.toml`，DeepSeek 为 `config.toml` + `models.json`，codex-lb 为
-`config.toml`），内容取自 bootstrap 对同一已保存设置的渲染结果，config.toml 不含项目
+`auth.json` + `config.toml`，DeepSeek 为 `config.toml` + `models.json`），内容取自 bootstrap 对同一已保存设置的渲染结果，config.toml 不含项目
 信任项、auth.json 为保存的原文；解压到本机 `~/.codex` 即可使用。
 下载的是已保存配置，不使用表单中尚未保存的修改，也不受默认认证方式影响。由于下载包含
 凭据明文，保存/清除/测试/下载对管理员会话、带 `admin` scope 的 admin 角色 token，以及
@@ -1006,7 +1012,7 @@ owner、成员、放置、网络分配和项目定义，创建新的 `ct-` 任�
 设置摘要与一个禁用的 **测试访问** 按钮（无操作权限），写/测试/导出/下载由 API 返回 403；
 节点 listener 的密码 guest 仍不显示/不能管理 Codex 认证。通过 `?user=<账号>` 管理其他账号需要管理员身份。
 Codex 可在 OpenAI API Key 模式（生成 `~/.codex/auth.json`，`auth_mode=apikey`）
-和 auth.json 模式（上传或粘贴原文）之间切换。三个提供方都提供服务器地址（Codex 仅
+和 auth.json 模式（上传或粘贴原文）之间切换。两个提供方都提供服务器地址（Codex 仅
 API Key 模式使用）、可输入自定义模型名的模型输入框和思考模式下拉框，默认值会预填；
 保存的模型和思考模式写入 `~/.codex/config.toml`。
 
@@ -1017,11 +1023,12 @@ API Key 模式使用）、可输入自定义模型名的模型输入框和思考
 `config.toml` 和 `models.json`，用户自行创建且无标记的文件不受影响。API 不回显凭据，
 只写输入；状态显示配置/更新时间、有效服务器地址、模型、思考模式以及 Codex 的
 `authMode`。**测试访问** 使用当前表单值发送最小流式 Responses API 请求，不修改已保存的配置。
+Codex 和 DeepSeek 的测试都由 PolarStar 管理端发起，按钮和结果显示当前管理端地址。
 凭据留空时使用所选账号已保存的凭据。API Key 模式下地址留空时使用已保存的地址或默认地址。
 Codex 的 auth.json 模式支持粘贴或上传文件，按凭据类型选择固定地址，不刷新会话令牌。
 节点 listener 在
 节点上以 `secret:r`/`secret:rw` 暴露同一 API，默认操作调用者自己的节点账号；管理员身份
-仍可用 `?user=` 指定其他账号（账号选择器仅在管理面）。等价 CLI 为 `starctl catalog auth show|set-codex|set-deepseek|set-codex-lb|use|clear`
+仍可用 `?user=` 指定其他账号（账号选择器仅在管理面）。等价 CLI 为 `starctl catalog auth show|set-codex|set-deepseek|use|clear`
 （见 [CLI](cli.md)），操作调用者自己的记录；管理员管理来宾认证请用 Dashboard 的账号
 选择器或 API 的 `?user=<账号>`。
 
@@ -1123,7 +1130,7 @@ ID、状态、结果和客户端地址。
 
 `owner-admin` 拥有与管理面管理员相同的目录、镜像、客户机和网络操作权限，
 但只能操作 owner 为令牌所属账号的资源（公开资源只读）。它还可以管理**本人账号**的
-Codex/DeepSeek/codex-lb 认证和自己的访问令牌（`env-automation` 同样可以）；节点管理、
+Codex/DeepSeek 认证和自己的访问令牌（`env-automation` 同样可以）；节点管理、
 用户、审计、其他账号的令牌以及其他账号的 Codex 认证不在范围内。
 
 所属账号为 **来宾** 时，创建对话框隐藏 **集群 · 读写**（`cluster-write`），并自动清除

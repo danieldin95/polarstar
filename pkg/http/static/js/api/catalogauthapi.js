@@ -8,8 +8,8 @@ function ownerQuery(owner) {
     return value ? `?user=${encodeURIComponent(value)}` : "";
 }
 
-// Catalog-backed agent credentials: Codex (API key or auth.json), DeepSeek and
-// codex-lb. All three can stay configured; active selects the one bootstrap
+// Catalog-backed agent credentials: Codex (API key or auth.json) and
+// DeepSeek. Both can stay configured; active selects the one bootstrap
 // uses for that account. Status reports configured/updatedAt and effective
 // non-secret setting; secrets stay write-only.
 export class CatalogAuthApi extends V1Api {
@@ -31,14 +31,6 @@ export class CatalogAuthApi extends V1Api {
 
     clearDeepSeek(owner, done, fail) {
         this.deleteJSON(`/catalog/auth/deepseek${ownerQuery(owner)}`, done, fail);
-    }
-
-    setCodexLB(owner, payload, done, fail) {
-        this.putJSON(`/catalog/auth/codex-lb${ownerQuery(owner)}`, payload, done, fail);
-    }
-
-    clearCodexLB(owner, done, fail) {
-        this.deleteJSON(`/catalog/auth/codex-lb${ownerQuery(owner)}`, done, fail);
     }
 
     setActive(owner, provider, done, fail) {

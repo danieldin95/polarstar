@@ -453,10 +453,9 @@ export class PolarStarPage extends Container {
             if (!this.alive || seq !== this.nodeSeq) {
                 return;
             }
-            const names = ((resp && Array.isArray(resp.items)) ? resp.items : [])
-                .filter((node) => node && node.status && node.status.state === "ready")
-                .map((node) => node.name ? String(node.name) : "")
-                .filter((name) => name !== "");
+            const ready = ((resp && Array.isArray(resp.items)) ? resp.items : [])
+                .filter(node => node?.name && node.status?.state === "ready");
+            const names = ready.map(node => String(node.name));
             select.empty();
             if (names.length === 0) {
                 select.append(new Option(I18N.i("no ready nodes"), ""));
@@ -468,7 +467,7 @@ export class PolarStarPage extends Container {
                 select.prop("disabled", false);
             }
             if (typeof done === "function") {
-                done(names);
+                done(names, ready);
             }
         }, (err) => {
             if (!this.alive || seq !== this.nodeSeq) {

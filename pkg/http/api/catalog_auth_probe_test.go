@@ -105,18 +105,6 @@ func TestCatalogAuthBackendTestEndpoint(t *testing.T) {
 		t.Fatalf("deepseek test request = %+v", got)
 	}
 
-	if err := service.SERVICE.CatalogAuths.SetCodexLBConfig("sk-clb-test", service.CatalogAuthOptions{
-		BaseURL: backend.URL + "/clb", Model: "gpt-6.2-sol", ReasoningEffort: "xhigh",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	w = call(writer.Token, "POST", "/api/v1/catalog/auth/codex-lb/test", "")
-	checkResult(w, "codex-lb", "gpt-6.2-sol", "xhigh", backend.URL+"/clb")
-	if got := last(); got.path != "/clb/responses" || got.auth != "Bearer sk-clb-test" ||
-		got.model != "gpt-6.2-sol" || got.reasoning != "xhigh" || !got.stream {
-		t.Fatalf("codex-lb test request = %+v", got)
-	}
-
 	// Overrides test the entered credential, URL, model and think mode without
 	// saving any of them.
 	before := service.SERVICE.CatalogAuths.Status()
@@ -168,16 +156,18 @@ func TestCatalogAuthBackendTestEndpoint(t *testing.T) {
 	if w = call(writer.Token, "POST", "/api/v1/catalog/auth/deepseek/test", ""); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("missing deepseek credential: %d %s", w.Code, w.Body.String())
 	}
-	w = call(writer.Token, "POST", "/api/v1/catalog/auth/codex-lb/test",
-		`{"baseUrl":"`+backend.URL+`/fail"}`)
+	w = call(writer.Token, "POST", "/api/v1/catalog/auth/deepseek/test",
+		`{"apiKey":"sk-override","baseUrl":"`+backend.URL+`/fail"}`)
 	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "backend returned HTTP 503") ||
 		!strings.Contains(w.Body.String(), "no accounts available") {
 		t.Fatalf("backend failure test: %d %s", w.Code, w.Body.String())
 	}
-	if w = call(writer.Token, "POST", "/api/v1/catalog/auth/codex-lb/test", `{"baseUrl":"ftp://bad"}`); w.Code != http.StatusUnprocessableEntity {
+	w = call(writer.Token, "POST", "/api/v1/catalog/auth/deepseek/test",
+		`{"apiKey":"sk-override","baseUrl":"ftp://bad"}`)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "absolute http(s) URL") {
 		t.Fatalf("invalid test base URL: %d %s", w.Code, w.Body.String())
 	}
-	if w = call(reader.Token, "POST", "/api/v1/catalog/auth/codex-lb/test", ""); w.Code != http.StatusForbidden {
+	if w = call(reader.Token, "POST", "/api/v1/catalog/auth/deepseek/test", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("read-only backend test: %d %s", w.Code, w.Body.String())
 	}
 }

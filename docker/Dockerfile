@@ -44,6 +44,7 @@ FROM debian:bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/danieldin95/lightstar"
 
 # virsh handles libvirt operations and qemu-img manages filesystem disk images.
+# Both roles need network and process diagnostics in their own namespaces.
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -53,10 +54,32 @@ RUN set -eu; \
         openssh-client \
         iproute2 \
         bridge-utils \
+        bind9-dnsutils \
+        bind9-host \
+        curl \
+        ethtool \
+        inetutils-telnet \
+        iputils-ping \
+        iputils-tracepath \
+        jq \
+        lsof \
+        mtr-tiny \
+        net-tools \
+        netcat-openbsd \
+        openssl \
+        procps \
+        strace \
+        tcpdump \
+        traceroute \
+        wget \
         qemu-utils \
         ca-certificates \
         tzdata; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    for tool in ip ss dig nslookup host curl ethtool telnet ping tracepath jq \
+        lsof mtr netstat nc openssl ps top strace tcpdump traceroute wget; do \
+        command -v "$tool" >/dev/null || exit 1; \
+    done
 
 COPY --from=build /out/lightstar /usr/bin/lightstar
 COPY --from=build /out/polarstar /usr/bin/polarstar
@@ -84,7 +107,7 @@ ENV LIGHTSTAR_LISTEN=0.0.0.0:10010 \
 VOLUME ["/etc/lightstar", "/var/lightstar/cert", "/lightstar"]
 EXPOSE 10010
 
-# bash's /dev/tcp keeps the image free of curl/wget.
+# TCP readiness works for both HTTP and HTTPS listeners.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${LIGHTSTAR_LISTEN##*:}"]
 

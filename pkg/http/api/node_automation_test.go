@@ -279,7 +279,7 @@ func TestNodeAutomationEnvironmentCatalogAuth(t *testing.T) {
 	rw := createToken(t, router, password, `{"name":"node-rw","scopes":["node:instances:rw"]}`)
 	body := `{"name":"cluster-auth","template":"ubuntu",
 		"project":{"url":"https://github.com/acme/app.git"},
-		"catalogAuth":{"active":"codex-lb","codexAuth":"{\"OPENAI_API_KEY\":\"sk-manager-codex\"}","deepseekApiKey":"sk-manager-deepseek","deepseekBaseUrl":"https://ds.example/v1","codexLbToken":"sk-manager-codex-lb","codexLbBaseUrl":"http://clb.example/backend-api/codex"}}`
+		"catalogAuth":{"active":"deepseek","codexAuth":"{\"OPENAI_API_KEY\":\"sk-manager-codex\"}","deepseekApiKey":"sk-manager-deepseek","deepseekBaseUrl":"https://ds.example/v1"}}`
 	w := serveAPI(router, nodeAutomationRequest("POST", nodeAutomationBase, rw.Token, body))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create = %d: %s", w.Code, w.Body.String())
@@ -290,21 +290,18 @@ func TestNodeAutomationEnvironmentCatalogAuth(t *testing.T) {
 	userData := created[0].CloudInit.UserData
 	for _, want := range []string{
 		"/home/ubuntu/.codex/config.toml",
-		`model = "gpt-6.3-astra"`,
-		`model_provider = "codex-lb"`,
-		`[model_providers.codex-lb]`,
-		`base_url = "http://clb.example/backend-api/codex"`,
-		`experimental_bearer_token = "sk-manager-codex-lb"`,
+		`model = "deepseek-flash"`,
+		`model_provider = "deepseek"`,
+		`[model_providers.deepseek]`,
+		`base_url = "https://ds.example/v1"`,
+		`experimental_bearer_token = "sk-manager-deepseek"`,
 	} {
 		if !strings.Contains(userData, want) {
 			t.Fatalf("user-data missing %q:\n%s", want, userData)
 		}
 	}
 	// Only the active catalogAuth provider is staged.
-	for _, unwanted := range []string{
-		"sk-manager-deepseek", "deepseek-flash", "codex_models.json",
-		".dsh", "https://ds.example/v1", `"codexAuth"`,
-	} {
+	for _, unwanted := range []string{"sk-manager-codex", "codex_auth.json", ".dsh", `"codexAuth"`} {
 		if strings.Contains(userData, unwanted) {
 			t.Fatalf("user-data unexpectedly contains %q:\n%s", unwanted, userData)
 		}

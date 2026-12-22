@@ -18,7 +18,7 @@ import (
 
 // CatalogAuth manages the per-account agent credentials the catalog syncs into
 // guest homes before bootstrap: the Codex ~/.codex/auth.json document and the
-// DeepSeek or codex-lb API key that becomes Codex's model backend. Every
+// DeepSeek API key that becomes Codex's model backend. Every
 // account has its own record; a request targets the caller's record by default
 // and an administrator may select another account with ?user=<name>. Values are
 // write-only; the read endpoints return only whether each credential is
@@ -36,16 +36,12 @@ func (t CatalogAuth) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/catalog/auth/codex", t.ClearCodex).Methods("DELETE")
 	router.HandleFunc("/api/v1/catalog/auth/deepseek", t.SetDeepSeek).Methods("PUT")
 	router.HandleFunc("/api/v1/catalog/auth/deepseek", t.ClearDeepSeek).Methods("DELETE")
-	router.HandleFunc("/api/v1/catalog/auth/codex-lb", t.SetCodexLB).Methods("PUT")
-	router.HandleFunc("/api/v1/catalog/auth/codex-lb", t.ClearCodexLB).Methods("DELETE")
 	router.HandleFunc("/api/v1/catalog/auth/codex/test", t.TestCodex).Methods("POST")
 	router.HandleFunc("/api/v1/catalog/auth/deepseek/test", t.TestDeepSeek).Methods("POST")
-	router.HandleFunc("/api/v1/catalog/auth/codex-lb/test", t.TestCodexLB).Methods("POST")
 	// Downloads expose the ~/.codex files bootstrap would install for one
 	// provider, so a user can configure Codex by hand or from a script.
 	router.HandleFunc("/api/v1/catalog/auth/codex/download", t.DownloadCodex).Methods("GET")
 	router.HandleFunc("/api/v1/catalog/auth/deepseek/download", t.DownloadDeepSeek).Methods("GET")
-	router.HandleFunc("/api/v1/catalog/auth/codex-lb/download", t.DownloadCodexLB).Methods("GET")
 	// Export returns the plaintext snapshot of one account for catalog sync and
 	// administrative inspection; the payload is sensitive, so it needs write
 	// permission on that account.
@@ -221,7 +217,7 @@ func (t CatalogAuth) SetCodex(w http.ResponseWriter, r *http.Request) {
 }
 
 // SetActive selects the provider bootstrap uses for the targeted account. The
-// provider must already be configured; all three credentials stay stored.
+// provider must already be configured; both credentials stay stored.
 func (t CatalogAuth) SetActive(w http.ResponseWriter, r *http.Request) {
 	user, ok := requireCatalogAuthWrite(w, r, t.Manager)
 	if !ok {
@@ -318,56 +314,6 @@ func (t CatalogAuth) ClearDeepSeek(w http.ResponseWriter, r *http.Request) {
 	ResponseJson(w, store.StatusFor(owner))
 }
 
-// SetCodexLB stores the bearer token used by the targeted account's codex-lb
-// backend.
-func (t CatalogAuth) SetCodexLB(w http.ResponseWriter, r *http.Request) {
-	user, ok := requireCatalogAuthWrite(w, r, t.Manager)
-	if !ok {
-		return
-	}
-	owner, ok := catalogAuthOwner(w, r, user)
-	if !ok {
-		return
-	}
-	req := catalogProviderKeyRequest{}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
-		return
-	}
-	store := catalogAuthStore(w)
-	if store == nil {
-		return
-	}
-	if err := store.SetCodexLBConfigFor(owner, req.APIKey, service.CatalogAuthOptions{
-		BaseURL: req.BaseURL, Model: req.Model, ReasoningEffort: req.ReasoningEffort,
-	}); err != nil {
-		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_codex_lb_auth", err.Error())
-		return
-	}
-	ResponseJson(w, store.StatusFor(owner))
-}
-
-// ClearCodexLB removes the targeted account's stored codex-lb bearer token.
-func (t CatalogAuth) ClearCodexLB(w http.ResponseWriter, r *http.Request) {
-	user, ok := requireCatalogAuthWrite(w, r, t.Manager)
-	if !ok {
-		return
-	}
-	owner, ok := catalogAuthOwner(w, r, user)
-	if !ok {
-		return
-	}
-	store := catalogAuthStore(w)
-	if store == nil {
-		return
-	}
-	if err := store.ClearCodexLBFor(owner); err != nil {
-		ErrorJson(w, http.StatusInternalServerError, "catalog_store", err.Error())
-		return
-	}
-	ResponseJson(w, store.StatusFor(owner))
-}
-
 // Export returns one account's plaintext credentials for the manager's catalog
 // sync and administrative inspection. Selecting another account requires an
 // administrator identity (catalogAuthOwner).
@@ -405,12 +351,6 @@ func (t CatalogAuth) DownloadDeepSeek(w http.ResponseWriter, r *http.Request) {
 	catalogAuthDownload(w, r, schema.AuthProviderDeepSeek, t.Manager)
 }
 
-// DownloadCodexLB returns the ~/.codex bundle bootstrap would install for the
-// targeted account's stored codex-lb credential.
-func (t CatalogAuth) DownloadCodexLB(w http.ResponseWriter, r *http.Request) {
-	catalogAuthDownload(w, r, schema.AuthProviderCodexLB, t.Manager)
-}
-
 // catalogAuthProviderConfigured reports whether the snapshot carries a usable
 // credential for one provider. A snapshot only fills CodexAPIKey or CodexAuth
 // depending on the stored Codex auth mode.
@@ -420,8 +360,6 @@ func catalogAuthProviderConfigured(provider string, auth schema.CatalogAuthExpor
 		return strings.TrimSpace(auth.CodexAPIKey) != "" || strings.TrimSpace(auth.CodexAuth) != ""
 	case schema.AuthProviderDeepSeek:
 		return strings.TrimSpace(auth.DeepSeekAPIKey) != ""
-	case schema.AuthProviderCodexLB:
-		return strings.TrimSpace(auth.CodexLBToken) != ""
 	default:
 		return false
 	}

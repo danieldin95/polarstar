@@ -39,9 +39,7 @@ type Config struct {
 	// LogPath overrides the guest-side copy of the transcript; the zero value
 	// keeps the default below. Tests use this to stay off /var/log.
 	LogPath string
-	// ActiveAuth selects the one provider bootstrap applies: codex, deepseek or
-	// codex-lb. Empty falls back to codex-lb > deepseek > codex for direct
-	// callers and older payloads.
+	// ActiveAuth selects Codex or DeepSeek for bootstrap.
 	ActiveAuth string
 	// CodexAuth is a raw ~/.codex/auth.json document (authjson mode).
 	CodexAuth string
@@ -65,14 +63,6 @@ type Config struct {
 	DeepSeekBaseURL         string
 	DeepSeekModel           string
 	DeepSeekReasoningEffort string
-	// CodexLBToken is the codex-lb bearer token from the catalog. When active,
-	// Codex uses codex-lb through config.toml.
-	CodexLBToken string
-	// CodexLBBaseURL, CodexLBModel and CodexLBReasoningEffort override the
-	// codex-lb defaults when non-empty.
-	CodexLBBaseURL         string
-	CodexLBModel           string
-	CodexLBReasoningEffort string
 }
 
 // AutoRepo describes the separate automation repository cloned next to the
@@ -373,19 +363,16 @@ type codexAuthPlan struct {
 }
 
 // planCodexAuth resolves the active provider and renders its files. A missing
-// ActiveAuth keeps the legacy precedence (codex-lb, then DeepSeek, then Codex)
+// ActiveAuth keeps the legacy precedence (DeepSeek, then Codex)
 // for direct callers and older payloads.
 func planCodexAuth(cfg Config) (codexAuthPlan, error) {
 	codexAuth := cfg.CodexAuth
 	codexAPIKey := strings.TrimSpace(cfg.CodexAPIKey)
 	deepSeekKey := strings.TrimSpace(cfg.DeepSeekKey)
-	codexLBToken := strings.TrimSpace(cfg.CodexLBToken)
 	hasCodexAuth := strings.TrimSpace(codexAuth) != ""
 	active := strings.TrimSpace(cfg.ActiveAuth)
 	if active == "" {
 		switch {
-		case codexLBToken != "":
-			active = schema.AuthProviderCodexLB
 		case deepSeekKey != "":
 			active = schema.AuthProviderDeepSeek
 		case hasCodexAuth || codexAPIKey != "":
@@ -437,15 +424,6 @@ func planCodexAuth(cfg Config) (codexAuthPlan, error) {
 			config: codexDeepSeekConfig(deepSeekKey, deepSeekBackendBaseURL(cfg.DeepSeekBaseURL),
 				deepSeekModel(cfg.DeepSeekModel), deepSeekReasoningEffort(cfg.DeepSeekReasoningEffort)),
 			models: codexDeepSeekModels,
-		}, nil
-	case schema.AuthProviderCodexLB:
-		if codexLBToken == "" {
-			return codexAuthPlan{}, fmt.Errorf("codex-lb auth is not configured")
-		}
-		return codexAuthPlan{
-			provider: schema.AuthProviderCodexLB,
-			config: codexLBConfig(codexLBToken, codexLBBackendBaseURL(cfg.CodexLBBaseURL),
-				codexLBModel(cfg.CodexLBModel), codexLBReasoningEffort(cfg.CodexLBReasoningEffort)),
 		}, nil
 	default:
 		return codexAuthPlan{}, fmt.Errorf("unknown active auth provider %q", active)
@@ -521,27 +499,6 @@ experimental_bearer_token = %s
 		strconv.Quote(baseURL), strconv.Quote(apiKey))
 }
 
-// codexLBConfig renders ~/.codex/config.toml for the codex-lb backend: the
-// model and provider the relay serves, with the catalog-held token as the
-// provider's bearer credential.
-func codexLBConfig(token, baseURL, model, reasoningEffort string) string {
-	return fmt.Sprintf(`%s
-model = %s
-model_reasoning_effort = %s
-model_provider = "codex-lb"
-
-[model_providers.codex-lb]
-name = "openai"
-base_url = %s
-wire_api = "responses"
-supports_websockets = true
-supports_standalone_web_search = true
-requires_openai_auth = false
-experimental_bearer_token = %s
-`, codexConfigMarker, strconv.Quote(model), strconv.Quote(reasoningEffort),
-		strconv.Quote(baseURL), strconv.Quote(token))
-}
-
 // codexAPIKeyConfig renders ~/.codex/config.toml for an OpenAI-compatible
 // API-key backend. Codex reads the key from auth.json because
 // requires_openai_auth is true.
@@ -588,13 +545,6 @@ func deepSeekBackendBaseURL(value string) string {
 	return schema.DefaultDeepSeekBaseURL
 }
 
-func codexLBBackendBaseURL(value string) string {
-	if value = strings.TrimSpace(value); value != "" {
-		return value
-	}
-	return schema.DefaultCodexLBBaseURL
-}
-
 func codexModel(value string) string {
 	if value = strings.TrimSpace(value); value != "" {
 		return value
@@ -609,13 +559,6 @@ func deepSeekModel(value string) string {
 	return schema.DefaultDeepSeekModel
 }
 
-func codexLBModel(value string) string {
-	if value = strings.TrimSpace(value); value != "" {
-		return value
-	}
-	return schema.DefaultCodexLBModel
-}
-
 func codexReasoningEffort(value string) string {
 	if value = strings.TrimSpace(value); value != "" {
 		return value
@@ -624,13 +567,6 @@ func codexReasoningEffort(value string) string {
 }
 
 func deepSeekReasoningEffort(value string) string {
-	if value = strings.TrimSpace(value); value != "" {
-		return value
-	}
-	return schema.DefaultReasoningEffort
-}
-
-func codexLBReasoningEffort(value string) string {
 	if value = strings.TrimSpace(value); value != "" {
 		return value
 	}
@@ -650,7 +586,7 @@ func codexAuthCleanupCommand(authPath, markerPath string) string {
 // config created by an older build (before codexConfigMarker existed) is
 // recognized by its generated provider signature only when a Codex credential
 // is selected, so switching back to the Codex login removes the stale
-// DeepSeek/codex-lb provider. A user-managed config is left alone when no
+// DeepSeek provider. A user-managed config is left alone when no
 // method is selected.
 func codexManagedCleanupCommand(configPath, modelsPath string, matchLegacy bool) string {
 	config := shellQuote(configPath)

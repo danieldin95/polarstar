@@ -4,7 +4,6 @@ package schema
 const (
 	AuthProviderCodex    = "codex"
 	AuthProviderDeepSeek = "deepseek"
-	AuthProviderCodexLB  = "codex-lb"
 
 	CodexAuthModeAPIKey   = "apikey"
 	CodexAuthModeAuthJSON = "authjson"
@@ -16,11 +15,9 @@ const (
 const (
 	DefaultCodexBaseURL    = "https://api.openai.com/v1"
 	DefaultDeepSeekBaseURL = "https://api.deepseek.com/"
-	DefaultCodexLBBaseURL  = "http://codex.easystack.cn:2455/backend-api/codex"
 
 	DefaultCodexModel      = "gpt-6.3-astra"
 	DefaultDeepSeekModel   = "deepseek-flash"
-	DefaultCodexLBModel    = "gpt-6.3-astra"
 	DefaultReasoningEffort = "high"
 )
 
@@ -37,13 +34,12 @@ type CatalogAuthEntry struct {
 }
 
 // CatalogAuthStatus is the public view of the agent credentials the catalog
-// syncs into every guest home before bootstrap. All three providers may be
+// syncs into every guest home before bootstrap. Both providers may be
 // configured at the same time; Active names the one used by bootstrap.
 type CatalogAuthStatus struct {
 	Active   string           `json:"active,omitempty"`
 	Codex    CatalogAuthEntry `json:"codex"`
 	DeepSeek CatalogAuthEntry `json:"deepseek"`
-	CodexLB  CatalogAuthEntry `json:"codexLb"`
 }
 
 // CatalogAuthExport is the secret-bearing catalog-sync body: the manager reads
@@ -63,14 +59,9 @@ type CatalogAuthExport struct {
 	DeepSeekBaseURL         string `json:"deepseekBaseUrl,omitempty"`
 	DeepSeekModel           string `json:"deepseekModel,omitempty"`
 	DeepSeekReasoningEffort string `json:"deepseekReasoningEffort,omitempty"`
-
-	CodexLBToken           string `json:"codexLbToken,omitempty"`
-	CodexLBBaseURL         string `json:"codexLbBaseUrl,omitempty"`
-	CodexLBModel           string `json:"codexLbModel,omitempty"`
-	CodexLBReasoningEffort string `json:"codexLbReasoningEffort,omitempty"`
 }
 
 // HasCredentials reports whether any provider has a stored secret.
 func (a CatalogAuthExport) HasCredentials() bool {
-	return a.CodexAuth != "" || a.CodexAPIKey != "" || a.DeepSeekAPIKey != "" || a.CodexLBToken != ""
+	return a.CodexAuth != "" || a.CodexAPIKey != "" || a.DeepSeekAPIKey != ""
 }

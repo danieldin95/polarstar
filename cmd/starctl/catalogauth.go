@@ -14,13 +14,13 @@ import (
 // bootstrap syncs into the login user's home directory.
 func (c *commands) catalog(args []string) int {
 	if len(args) == 0 {
-		return c.missing("catalog auth [show|set-codex|set-deepseek|set-codex-lb|use|clear]")
+		return c.missing("catalog auth [show|set-codex|set-deepseek|use|clear]")
 	}
 	switch args[0] {
 	case "auth":
 		return c.catalogAuth(args[1:])
 	default:
-		return c.missing("catalog auth [show|set-codex|set-deepseek|set-codex-lb|use|clear]")
+		return c.missing("catalog auth [show|set-codex|set-deepseek|use|clear]")
 	}
 }
 
@@ -37,16 +37,12 @@ func (c *commands) catalogAuth(args []string) int {
 		return c.catalogAuthSetKey(args[1:], "deepseek",
 			"DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL", "DEEPSEEK_REASONING_EFFORT",
 			"/api/v1/catalog/auth/deepseek")
-	case "set-codex-lb":
-		return c.catalogAuthSetKey(args[1:], "codex-lb",
-			"CODEX_LB_TOKEN", "CODEX_LB_BASE_URL", "CODEX_LB_MODEL", "CODEX_LB_REASONING_EFFORT",
-			"/api/v1/catalog/auth/codex-lb")
 	case "use":
 		return c.catalogAuthUse(args[1:])
 	case "clear":
 		return c.catalogAuthClear(args[1:])
 	default:
-		return c.missing("catalog auth [show|set-codex|set-deepseek|set-codex-lb|use|clear]")
+		return c.missing("catalog auth [show|set-codex|set-deepseek|use|clear]")
 	}
 }
 
@@ -75,13 +71,6 @@ type catalogAuthStatusView struct {
 		Model           string `json:"model"`
 		ReasoningEffort string `json:"reasoningEffort"`
 	} `json:"deepseek"`
-	CodexLB struct {
-		Configured      bool   `json:"configured"`
-		UpdatedAt       string `json:"updatedAt"`
-		BaseURL         string `json:"baseUrl"`
-		Model           string `json:"model"`
-		ReasoningEffort string `json:"reasoningEffort"`
-	} `json:"codexLb"`
 }
 
 // printCatalogAuth renders the public catalog-auth status. Secret values are
@@ -104,9 +93,6 @@ func (c *commands) printCatalogAuth(raw []byte) int {
 	fmt.Fprintf(w, "deepseek\t%t\t%s\t%s\t%s\t%s\t%s\n",
 		status.DeepSeek.Configured, dash(status.DeepSeek.UpdatedAt), dash(status.DeepSeek.Model),
 		dash(status.DeepSeek.ReasoningEffort), dash(""), dash(status.DeepSeek.BaseURL))
-	fmt.Fprintf(w, "codex-lb\t%t\t%s\t%s\t%s\t%s\t%s\n",
-		status.CodexLB.Configured, dash(status.CodexLB.UpdatedAt), dash(status.CodexLB.Model),
-		dash(status.CodexLB.ReasoningEffort), dash(""), dash(status.CodexLB.BaseURL))
 	_ = w.Flush()
 	return 0
 }
@@ -257,13 +243,13 @@ func (c *commands) catalogAuthSetKey(args []string, name, envKey, envBaseURL, en
 
 func (c *commands) catalogAuthUse(args []string) int {
 	if len(args) != 1 {
-		return c.missing("catalog auth use <codex|deepseek|codex-lb>")
+		return c.missing("catalog auth use <codex|deepseek>")
 	}
 	provider := strings.TrimSpace(args[0])
 	switch provider {
-	case "codex", "deepseek", "codex-lb":
+	case "codex", "deepseek":
 	default:
-		return c.missing("catalog auth use <codex|deepseek|codex-lb>")
+		return c.missing("catalog auth use <codex|deepseek>")
 	}
 	raw, err := c.client.PutJSON("/api/v1/catalog/auth/active", map[string]string{"provider": provider})
 	if err != nil {
@@ -274,13 +260,13 @@ func (c *commands) catalogAuthUse(args []string) int {
 
 func (c *commands) catalogAuthClear(args []string) int {
 	if len(args) != 1 {
-		return c.missing("catalog auth clear <codex|deepseek|codex-lb>")
+		return c.missing("catalog auth clear <codex|deepseek>")
 	}
 	provider := strings.TrimSpace(args[0])
 	switch provider {
-	case "codex", "deepseek", "codex-lb":
+	case "codex", "deepseek":
 	default:
-		return c.missing("catalog auth clear <codex|deepseek|codex-lb>")
+		return c.missing("catalog auth clear <codex|deepseek>")
 	}
 	raw, err := c.client.Delete("/api/v1/catalog/auth/" + provider)
 	if err != nil {

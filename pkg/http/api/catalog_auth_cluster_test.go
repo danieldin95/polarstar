@@ -32,12 +32,7 @@ func TestClusterEnvironmentCreatePassesCatalogAuth(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SERVICE.CatalogAuths.SetCodexLBConfig("sk-cluster-codex-lb", service.CatalogAuthOptions{
-		BaseURL: "http://clb.example/backend-api/codex", Model: "gpt-6.2-sol", ReasoningEffort: "max",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.SERVICE.CatalogAuths.SetActive(schema.AuthProviderCodexLB); err != nil {
+	if err := service.SERVICE.CatalogAuths.SetActive(schema.AuthProviderDeepSeek); err != nil {
 		t.Fatal(err)
 	}
 	oldEnvs := service.SERVICE.ClusterEnvs
@@ -95,17 +90,13 @@ func TestClusterEnvironmentCreatePassesCatalogAuth(t *testing.T) {
 	if received == nil || received.CatalogAuth == nil {
 		t.Fatalf("node did not receive catalog auth: %+v", received)
 	}
-	if received.CatalogAuth.Active != schema.AuthProviderCodexLB ||
+	if received.CatalogAuth.Active != schema.AuthProviderDeepSeek ||
 		received.CatalogAuth.CodexAPIKey != "sk-cluster-codex" ||
 		received.CatalogAuth.CodexModel != "gpt-6.2-sol" ||
 		received.CatalogAuth.CodexReasoningEffort != "xhigh" ||
 		received.CatalogAuth.DeepSeekAPIKey != "sk-cluster-deepseek" ||
 		received.CatalogAuth.DeepSeekModel != "deepseek-v4-pro" ||
-		received.CatalogAuth.DeepSeekReasoningEffort != "max" ||
-		received.CatalogAuth.CodexLBToken != "sk-cluster-codex-lb" ||
-		received.CatalogAuth.CodexLBBaseURL != "http://clb.example/backend-api/codex" ||
-		received.CatalogAuth.CodexLBModel != "gpt-6.2-sol" ||
-		received.CatalogAuth.CodexLBReasoningEffort != "max" {
+		received.CatalogAuth.DeepSeekReasoningEffort != "max" {
 		t.Fatalf("catalog auth = %+v", received.CatalogAuth)
 	}
 }

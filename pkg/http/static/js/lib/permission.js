@@ -242,8 +242,8 @@ export class Permission {
             this.has("guest:rw") || this.has("network:rw");
     }
 
-    // Catalog-backed Codex credentials (Codex auth.json plus the DeepSeek and
-    // codex-lb backend API keys). Auth is per account. On the manager any
+    // Catalog-backed Codex credentials (Codex auth.json or API key, and
+    // a DeepSeek API key). Auth is per account. On the manager any
     // password session (administrator or guest) manages its own record; a
     // token needs the backend's read scopes (catalog:*, cluster:*, env:rw or
     // admin), and image:rw alone is not a read scope even though

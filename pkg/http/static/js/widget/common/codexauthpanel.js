@@ -8,9 +8,13 @@ import {V1Api} from "../../api/v1api.js";
 const escapeHtml = (value) => $("<div>").text(value == null ? "" : String(value)).html();
 const escapeAttr = (value) => escapeHtml(value).replace(/"/g, "&quot;");
 
+// Catalog probes run on the manager serving this page, regardless of the
+// credential owner or the provider's configured destination.
+const testSource = `PolarStar · ${location.host}`;
+
 // Catalog-backed agent credentials shown in the PolarStar Catalog page. Auth is
 // stored per account: the panel manages one owner at a time (the signed-in
-// caller, or the account an administrator selects). All three providers can
+// caller, or the account an administrator selects). Both providers can
 // stay configured; the default radio selects the one bootstrap uses for that
 // account. Secrets are write-only and never read back.
 const MODEL_SUGGESTIONS = [
@@ -33,11 +37,6 @@ const PROVIDERS = [
         label: "deepseek backend", hint: "deepseek backend hint",
         modelOptions: ["deepseek-flash", "deepseek-v4-pro"],
         reasoningOptions: ["low", "high", "max"],
-    },
-    {
-        id: "codex-lb", statusKey: "codexLb", kind: "key",
-        label: "codex-lb backend", hint: "codex-lb backend hint",
-        modelOptions: MODEL_SUGGESTIONS, reasoningOptions: THINK_OPTIONS,
     },
 ];
 
@@ -215,7 +214,7 @@ export class CodexAuthPanel {
 
     cardHTML(item) {
         return `
-            <div class="col-12 col-md-6 col-xl-4">
+            <div class="col-12 col-md-6">
                 <div class="card border mb-3 h-100" data-auth-card="${item.id}">
                     <div class="card-body p-3">
                         <div class="d-flex justify-content-between align-items-start mb-1">
@@ -248,13 +247,7 @@ export class CodexAuthPanel {
                 ${I18N.i("codex auth read only")}
             </p>
             <p class="small text-muted mb-0 mt-1" data-auth-summary="${item.id}"></p>
-            <div class="d-flex flex-wrap align-items-center mt-2">
-                <button type="button" class="btn btn-outline-info btn-sm mr-2"
-                        data-auth-test="${item.id}" disabled
-                        title="${I18N.i("codex auth read only")}">
-                    <i class="bi bi-speedometer2" aria-hidden="true"></i>${I18N.i("codex test access")}
-                </button>
-            </div>`;
+            ${this.testButtonHTML(item)}`;
     }
 
     codexFieldsHTML(item) {
@@ -344,21 +337,27 @@ export class CodexAuthPanel {
             </div>`;
     }
 
+    testButtonHTML(item) {
+        return `
+            <button type="button" class="btn btn-outline-info btn-sm d-flex flex-wrap align-items-center justify-content-between w-100 mt-2"
+                    data-auth-test="${item.id}"
+                    ${this.writer ? "" : `disabled title="${escapeAttr(I18N.i("codex auth read only"))}"`}>
+                <span class="mr-2"><i class="bi bi-speedometer2 mr-1" aria-hidden="true"></i>${I18N.i("codex test access")}</span>
+                <span class="small text-wrap text-break" data-test-source>${escapeHtml(testSource)}</span>
+            </button>`;
+    }
+
     actionsHTML(item) {
         return `
-            <div class="d-flex flex-wrap align-items-center mt-2">
-                <button type="button" class="btn btn-outline-success btn-sm mr-2" data-auth-save="${item.id}">
+            <div class="d-flex flex-wrap align-items-center mt-1">
+                <button type="button" class="btn btn-outline-success btn-sm mr-2 mt-1" data-auth-save="${item.id}">
                     <i class="bi bi-check-lg" aria-hidden="true"></i>${I18N.i("save")}
                 </button>
-                <button type="button" class="btn btn-outline-danger btn-sm mr-2"
+                <button type="button" class="btn btn-outline-danger btn-sm mr-2 mt-1"
                         data-auth-clear="${item.id}" disabled>
                     <i class="bi bi-trash" aria-hidden="true"></i>${I18N.i("clear")}
                 </button>
-                <button type="button" class="btn btn-outline-info btn-sm mr-2"
-                        data-auth-test="${item.id}">
-                    <i class="bi bi-speedometer2" aria-hidden="true"></i>${I18N.i("codex test access")}
-                </button>
-                <a class="btn btn-outline-secondary btn-sm mr-2 disabled"
+                <a class="btn btn-outline-secondary btn-sm mt-1 disabled"
                    data-auth-download="${item.id}" data-auth-download-owner="${escapeAttr(this.owner)}"
                    download="lightstar-codex-auth-${item.id}.zip"
                    href="${escapeAttr(this.api.downloadURL(this.owner, item.id))}"
@@ -367,7 +366,8 @@ export class CodexAuthPanel {
                     <i class="bi bi-download" aria-hidden="true"></i>${I18N.i("codex auth download")}
                 </a>
             </div>
-            <div data-auth-test-result="${item.id}" class="alert d-none mt-2 mb-0 py-2"
+            ${this.testButtonHTML(item)}
+            <div data-auth-test-result="${item.id}" class="alert text-break d-none mt-2 mb-0 py-2"
                  role="status"></div>`;
     }
 
@@ -657,9 +657,6 @@ export class CodexAuthPanel {
         case "deepseek":
             this.api.setDeepSeek(owner, payload, done, fail);
             break;
-        case "codex-lb":
-            this.api.setCodexLB(owner, payload, done, fail);
-            break;
         }
     }
 
@@ -715,7 +712,7 @@ export class CodexAuthPanel {
         this.q(`[data-auth-test-result="${id}"]`)
             .removeClass("d-none alert-success alert-danger alert-info alert-warning")
             .addClass(`alert-${level}`)
-            .text(text);
+            .text(`${testSource} · ${text}`);
     }
 
     clearTestResult(id) {
@@ -799,9 +796,6 @@ export class CodexAuthPanel {
             break;
         case "deepseek":
             this.api.clearDeepSeek(owner, done, fail);
-            break;
-        case "codex-lb":
-            this.api.clearCodexLB(owner, done, fail);
             break;
         }
     }

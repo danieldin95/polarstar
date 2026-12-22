@@ -18,7 +18,7 @@ func TestRunCatalogAuth(t *testing.T) {
 	if err := os.WriteFile(authFile, []byte(codexAuth), 0600); err != nil {
 		t.Fatal(err)
 	}
-	status := `{"active":"deepseek","codex":{"configured":true,"updatedAt":"2026-01-01T00:00:00Z","baseUrl":"https://api.openai.com/v1","model":"gpt-6.2-sol","reasoningEffort":"xhigh","authMode":"apikey"},"deepseek":{"configured":true,"updatedAt":"2026-01-01T00:00:00Z","baseUrl":"https://api.deepseek.com/","model":"deepseek-v4-pro","reasoningEffort":"max"},"codexLb":{"configured":true,"updatedAt":"2026-01-01T00:00:00Z","baseUrl":"http://codex.easystack.cn:2455/backend-api/codex","model":"gpt-6.2-sol","reasoningEffort":"xhigh"}}`
+	status := `{"active":"deepseek","codex":{"configured":true,"updatedAt":"2026-01-01T00:00:00Z","baseUrl":"https://api.openai.com/v1","model":"gpt-6.2-sol","reasoningEffort":"xhigh","authMode":"apikey"},"deepseek":{"configured":true,"updatedAt":"2026-01-01T00:00:00Z","baseUrl":"https://api.deepseek.com/","model":"deepseek-v4-pro","reasoningEffort":"max"}}`
 	type codexRequest struct {
 		Content         string `json:"content"`
 		APIKey          string `json:"apiKey"`
@@ -35,7 +35,6 @@ func TestRunCatalogAuth(t *testing.T) {
 	}
 	var codexRequests []codexRequest
 	var deepseekSet keyRequest
-	var codexLBSet keyRequest
 	activeSet := ""
 	var deleted []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,10 +55,6 @@ func TestRunCatalogAuth(t *testing.T) {
 		case r.Method == "PUT" && r.URL.Path == "/api/v1/catalog/auth/deepseek":
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &deepseekSet)
-			_, _ = w.Write([]byte(status))
-		case r.Method == "PUT" && r.URL.Path == "/api/v1/catalog/auth/codex-lb":
-			body, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(body, &codexLBSet)
 			_, _ = w.Write([]byte(status))
 		case r.Method == "PUT" && r.URL.Path == "/api/v1/catalog/auth/active":
 			body, _ := io.ReadAll(r.Body)
@@ -87,12 +82,8 @@ func TestRunCatalogAuth(t *testing.T) {
 		{"--url", srv.URL, "--token", "lst_test", "catalog", "auth", "set-deepseek",
 			"--api-key", "sk-deepseek-test", "--base-url", "https://ds.example/v1",
 			"--model", "deepseek-v4-pro", "--reasoning-effort", "max"},
-		{"--url", srv.URL, "--token", "lst_test", "catalog", "auth", "set-codex-lb",
-			"--api-key", "sk-clb-test", "--base-url", "http://clb.example/backend-api/codex",
-			"--model", "gpt-6.2-sol", "--reasoning-effort", "xhigh"},
 		{"--url", srv.URL, "--token", "lst_test", "catalog", "auth", "use", "deepseek"},
 		{"--url", srv.URL, "--token", "lst_test", "catalog", "auth", "clear", "codex"},
-		{"--url", srv.URL, "--token", "lst_test", "catalog", "auth", "clear", "codex-lb"},
 	}
 	for _, args := range cases {
 		if code := run(args); code != 0 {
@@ -114,14 +105,10 @@ func TestRunCatalogAuth(t *testing.T) {
 		deepseekSet.Model != "deepseek-v4-pro" || deepseekSet.ReasoningEffort != "max" {
 		t.Fatalf("set deepseek = %+v", deepseekSet)
 	}
-	if codexLBSet.APIKey != "sk-clb-test" || codexLBSet.BaseURL != "http://clb.example/backend-api/codex" ||
-		codexLBSet.Model != "gpt-6.2-sol" || codexLBSet.ReasoningEffort != "xhigh" {
-		t.Fatalf("set codex-lb = %+v", codexLBSet)
-	}
 	if activeSet != "deepseek" {
 		t.Fatalf("active provider = %q", activeSet)
 	}
-	if len(deleted) != 2 || deleted[0] != "codex" || deleted[1] != "codex-lb" {
+	if len(deleted) != 1 || deleted[0] != "codex" {
 		t.Fatalf("deleted = %v", deleted)
 	}
 }
