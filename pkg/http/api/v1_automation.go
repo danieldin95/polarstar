@@ -123,6 +123,10 @@ func deleteTaskGuests(names []string) (int, string, error) {
 			continue
 		}
 		seen[name] = true
+		if !guestOps.try(name) {
+			return http.StatusConflict, "guest_busy", errResourceBusy
+		}
+		defer guestOps.release(name)
 		dom, err := lookupGuest(name)
 		if err != nil || dom == nil {
 			continue
@@ -147,7 +151,9 @@ func deleteTaskGuests(names []string) (int, string, error) {
 			return status, "delete_failed", fmt.Errorf("delete %s: %w", name, err)
 		}
 		if service.SERVICE.Meta != nil {
-			_ = service.SERVICE.Meta.Del(name)
+			if err := service.SERVICE.Meta.Del(name); err != nil {
+				return http.StatusInternalServerError, "metadata_error", err
+			}
 		}
 	}
 	return 0, "", nil

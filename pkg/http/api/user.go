@@ -76,7 +76,7 @@ func (u User) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	users := schema.ListUser{Items: make([]schema.User, 0)}
-	for user := range service.SERVICE.Users.List() {
+	for user := range RequestService(r).Users.List() {
 		users.Items = append(users.Items, *user)
 	}
 	sort.Slice(users.Items, func(i, j int) bool {
@@ -101,7 +101,7 @@ func (u User) Post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "role must be admin or guest", http.StatusBadRequest)
 		return
 	}
-	if err := service.SERVICE.Users.Add(data); err != nil {
+	if err := RequestService(r).Users.Add(data); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -132,7 +132,7 @@ func (u User) Edit(w http.ResponseWriter, r *http.Request) {
 	if data.Instances != nil {
 		instances = *data.Instances
 	}
-	if err := service.SERVICE.Users.Update(name, data.Type, instances, data.Password); err != nil {
+	if err := RequestService(r).Users.Update(name, data.Type, instances, data.Password); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -146,6 +146,10 @@ func (u User) Put(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "can only change your own password", http.StatusForbidden)
 		return
 	}
+	if u.Manager && actor.Token != "" {
+		http.Error(w, "sign in with your password to change it", http.StatusForbidden)
+		return
+	}
 	data := &Password{}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := GetData(r, data); err != nil {
@@ -156,9 +160,15 @@ func (u User) Put(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "password is required", http.StatusBadRequest)
 		return
 	}
-	if err := service.SERVICE.Users.SetPass(name, data.Old, data.New); err != nil {
+	if err := RequestService(r).Users.SetPass(name, data.Old, data.New); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if u.Manager && actor.Session != "" {
+		// SetPass already invalidated every session via AuthVersion.
+		if err := ClearSession(w, r); err != nil {
+			libstar.Warn("User.Put clear expired session: %v", err)
+		}
 	}
 	ResponseMsg(w, 0, "success")
 }
@@ -173,13 +183,13 @@ func (u User) Delete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot delete your own account", http.StatusConflict)
 		return
 	}
-	if err := service.SERVICE.Users.Del(name); err != nil {
+	if err := RequestService(r).Users.Del(name); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	// Remove every credential a deleted account may still hold; the user is
 	// already gone, so a token store failure must not undo the deletion.
-	if tokens := service.SERVICE.Tokens; tokens != nil {
+	if tokens := RequestService(r).Tokens; tokens != nil {
 		if count, err := tokens.DelByUser(name); err != nil {
 			libstar.Warn("User.Delete tokens for %s: %s", name, err)
 		} else if count > 0 {
@@ -188,7 +198,7 @@ func (u User) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	// A deleted account's per-account Codex auth must not linger and be reused
 	// if the name is later recreated.
-	if auths := service.SERVICE.CatalogAuths; auths != nil {
+	if auths := RequestService(r).CatalogAuths; auths != nil {
 		if err := auths.DeleteOwner(name); err != nil {
 			libstar.Warn("User.Delete catalog auth for %s: %s", name, err)
 		}
@@ -202,14 +212,14 @@ func (u User) TokenList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := GetArg(r, "name")
-	if _, ok := service.SERVICE.Users.Get(name); !ok {
+	if _, ok := RequestService(r).Users.Get(name); !ok {
 		ErrorJson(w, http.StatusNotFound, "not_found", "user not found")
 		return
 	}
-	if !tokenStoreReady(w) {
+	if !tokenStoreReady(w, r) {
 		return
 	}
-	writeTokenList(w, service.SERVICE.Tokens.List(name))
+	writeTokenList(w, RequestService(r).Tokens.List(name))
 }
 
 // TokenPost creates a token for one user. The plaintext value is returned once.
@@ -218,7 +228,7 @@ func (u User) TokenPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := GetArg(r, "name")
-	target, ok := service.SERVICE.Users.Get(name)
+	target, ok := RequestService(r).Users.Get(name)
 	if !ok {
 		ErrorJson(w, http.StatusNotFound, "not_found", "user not found")
 		return
@@ -231,7 +241,7 @@ func (u User) TokenPost(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_token", err.Error())
 		return
 	}
-	_ = createAPIToken(w, body, name, expires)
+	_ = createAPIToken(w, r, body, name, expires)
 }
 
 // TokenDelete revokes one token owned by the named user.
@@ -245,11 +255,11 @@ func (u User) TokenDelete(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_id", "token id is required")
 		return
 	}
-	if !tokenStoreReady(w) {
+	if !tokenStoreReady(w, r) {
 		return
 	}
 	owned := false
-	for _, item := range service.SERVICE.Tokens.List(name) {
+	for _, item := range RequestService(r).Tokens.List(name) {
 		if item.Id == id {
 			owned = true
 			break
@@ -259,7 +269,7 @@ func (u User) TokenDelete(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "token not found")
 		return
 	}
-	deleted, err := service.SERVICE.Tokens.Del(id)
+	deleted, err := RequestService(r).Tokens.Del(id)
 	if err != nil {
 		ErrorJson(w, http.StatusInternalServerError, "token_store", err.Error())
 		return

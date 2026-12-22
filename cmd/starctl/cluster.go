@@ -308,10 +308,8 @@ func (c *commands) clusterNodeAdd(args []string) int {
 	fs.SetOutput(os.Stderr)
 	name := fs.String("name", "", "node name")
 	nodeURL := fs.String("url", "", "node API URL")
-	token := fs.String("token", "", "node service token (service_token auth)")
-	auth := fs.String("auth", "", "credential type: service_token (default) or legacy_basic")
-	username := fs.String("username", "", "legacy_basic user name")
-	password := fs.String("password", "", "legacy_basic password")
+	token := fs.String("token", "", "node admin token (service_token auth)")
+	auth := fs.String("auth", "", "credential type: service_token (default)")
 	insecure := fs.Bool("insecure", false, "skip TLS verification for this node")
 	labels := map[string]string{}
 	fs.Func("label", "node label key=value (repeatable)", func(value string) error {
@@ -326,33 +324,17 @@ func (c *commands) clusterNodeAdd(args []string) int {
 		return 2
 	}
 	if *name == "" || *nodeURL == "" {
-		return c.missing("cluster node add --name <name> --url <url> (--token <token> | --auth legacy_basic --username <user> --password <pass>)")
+		return c.missing("cluster node add --name <name> --url <url> --token <token>")
 	}
 	if err := validateNodeAuth(*auth); err != nil {
 		return c.invalid(err)
 	}
 	body := schema.ClusterNode{Name: *name, URL: *nodeURL, Insecure: *insecure}
-	if nodeAuthIsLegacy(*auth) {
-		// Legacy 2.0.1 nodes use HTTP Basic and are read-only; there is no
-		// service token to store.
-		if *token != "" {
-			return c.invalid(fmt.Errorf("--token cannot be combined with --auth legacy_basic"))
-		}
-		if *username == "" || *password == "" {
-			return c.missing("cluster node add --auth legacy_basic --username <user> --password <pass>")
-		}
-		body.AuthType = schema.NodeAuthLegacyBasic
-		body.Username = *username
-		body.Password = *password
-	} else {
-		if *token == "" {
-			return c.missing("cluster node add --token <token> (or --auth legacy_basic with --username/--password)")
-		}
-		if *auth != "" {
-			body.AuthType = schema.NodeAuthServiceToken
-		}
-		body.Token = *token
+	if strings.TrimSpace(*token) == "" {
+		return c.missing("cluster node add --token <token>")
 	}
+	body.AuthType = strings.TrimSpace(*auth)
+	body.Token = strings.TrimSpace(*token)
 	if len(labels) > 0 {
 		body.Labels = labels
 	}
@@ -368,10 +350,8 @@ func (c *commands) clusterNodeUpdate(name string, args []string) int {
 	fs := flag.NewFlagSet("cluster node update", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	nodeURL := fs.String("url", "", "new node API URL")
-	token := fs.String("token", "", "new node service token")
-	auth := fs.String("auth", "", "credential type: service_token or legacy_basic")
-	username := fs.String("username", "", "legacy_basic user name")
-	password := fs.String("password", "", "legacy_basic password (empty keeps the stored one)")
+	token := fs.String("token", "", "new node admin token")
+	auth := fs.String("auth", "", "credential type: service_token")
 	insecure := fs.Bool("insecure", false, "skip TLS verification for this node (--insecure=false verifies)")
 	role := fs.String("role", "", "node role advisory")
 	tenant := fs.String("tenant", "", "node tenant advisory")
@@ -419,12 +399,6 @@ func (c *commands) clusterNodeUpdate(name string, args []string) int {
 	}
 	if changed["auth"] {
 		body["authType"] = strings.TrimSpace(*auth)
-	}
-	if changed["username"] && *username != "" {
-		body["username"] = *username
-	}
-	if changed["password"] && *password != "" {
-		body["password"] = *password
 	}
 	if changed["insecure"] {
 		body["insecure"] = *insecure
@@ -1358,14 +1332,10 @@ func (c *commands) invalid(err error) int {
 
 func validateNodeAuth(auth string) error {
 	switch strings.TrimSpace(auth) {
-	case "", schema.NodeAuthServiceToken, schema.NodeAuthLegacyBasic:
+	case "", schema.NodeAuthServiceToken:
 		return nil
 	}
-	return fmt.Errorf("--auth must be %q or %q", schema.NodeAuthServiceToken, schema.NodeAuthLegacyBasic)
-}
-
-func nodeAuthIsLegacy(auth string) bool {
-	return strings.TrimSpace(auth) == schema.NodeAuthLegacyBasic
+	return fmt.Errorf("--auth must be %q with a node admin token", schema.NodeAuthServiceToken)
 }
 
 // nodeAuthLabel is the compact table form: "service" or "legacy". The manager

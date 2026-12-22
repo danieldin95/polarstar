@@ -15,9 +15,12 @@ type EnvironmentDeploymentSource struct {
 // definition never creates guests or reserves network resources. Deployments
 // take an immutable snapshot of one revision when they are started.
 type ClusterEnvironmentDefinition struct {
+	Version         string                       `json:"version,omitempty"`
 	ID              string                       `json:"id,omitempty"`
 	Name            string                       `json:"name"`
 	Owner           string                       `json:"owner"`
+	Public          bool                         `json:"public"`
+	SharedTo        string                       `json:"sharedTo,omitempty"`
 	Revision        int                          `json:"revision"`
 	Source          *EnvironmentDeploymentSource `json:"source,omitempty"`
 	Parameters      json.RawMessage              `json:"parameters"`
@@ -35,7 +38,10 @@ type ListClusterEnvironmentDefinition struct {
 // Parameters intentionally allow a partial deployment spec: fields supplied by
 // a repository manifest are merged first when a Deployment is created.
 type ClusterEnvironmentDefinitionRequest struct {
+	Version    string                       `json:"version,omitempty"`
 	Name       string                       `json:"name"`
+	Public     *bool                        `json:"public,omitempty"`
+	SharedTo   string                       `json:"sharedTo,omitempty"`
 	Source     *EnvironmentDeploymentSource `json:"source,omitempty"`
 	Parameters json.RawMessage              `json:"parameters"`
 }
@@ -44,7 +50,9 @@ type ClusterEnvironmentDefinitionRequest struct {
 // Source overrides the Env's default source. Overrides uses JSON Merge Patch
 // semantics; objects merge recursively and arrays replace the base value.
 type ClusterEnvironmentDeploymentCreate struct {
-	Node string `json:"node,omitempty"`
+	Node     string `json:"node,omitempty"`
+	Public   bool   `json:"public,omitempty"`
+	SharedTo string `json:"sharedTo,omitempty"`
 	// Parameters is a complete editable snapshot. When present it replaces
 	// both the stored parameters and repository source for this deployment.
 	Parameters  json.RawMessage              `json:"parameters,omitempty"`
@@ -84,12 +92,15 @@ type ClusterEnvironmentMember struct {
 // environment. The node remains the source of truth for the guest; this record
 // is the cluster metadata (owner, state, task and member placement).
 type ClusterEnvironmentRecord struct {
+	Version       string                       `json:"version,omitempty"`
 	EnvID         string                       `json:"envId,omitempty"`
 	Name          string                       `json:"name"`
 	Environment   string                       `json:"environment,omitempty"`
 	EnvRevision   int                          `json:"envRevision,omitempty"`
 	Source        *EnvironmentDeploymentSource `json:"source,omitempty"`
 	Owner         string                       `json:"owner"`
+	Public        bool                         `json:"public"`
+	SharedTo      string                       `json:"sharedTo,omitempty"`
 	State         string                       `json:"state"`
 	TaskID        string                       `json:"taskId,omitempty"`
 	Error         string                       `json:"error,omitempty"`

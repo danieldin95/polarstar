@@ -424,14 +424,13 @@ follows the port above. The manager needs no
 First start and registration:
 
 ```bash
-# On the first start the entrypoint seeds /etc/polarstar/auth.json from the
-# packaged example, so the shipped admin password works: change it right after
-# the first login. To share the node's login, copy its conf/auth.json in before
-# the first start instead.
+# Standalone PolarStar uses /etc/polarstar/auth.json. Set a separate password.
+# For the embedded manager, initialize its password after first startup with
+# docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 
-# 1. On the node: one service token with the federation scopes.
+# Issue a dedicated node admin token for PolarStar.
 docker exec lightstar starctl token create polarstar-node \
-  --scope node-service --expires 720h
+  --scope admin --expires 720h
 
 # 2. On the manager: register the node once. The token is the one printed above;
 #    nodeId is filled in by the first successful probe.

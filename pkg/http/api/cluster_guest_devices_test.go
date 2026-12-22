@@ -14,12 +14,15 @@ func TestGuestDeviceProxy(t *testing.T) {
 	if err := owners.Set("node-a", "vm1", "demo", "bob", "admin"); err != nil {
 		t.Fatal(err)
 	}
+	if err := owners.SetResourceVisibility(clusterResourceNetwork, "node-a", "shared", "shared", "admin", true, "admin"); err != nil {
+		t.Fatal(err)
+	}
 	ok := jsonReply(map[string]int{"code": 0})
 	server, captured := fakeFederationNode(t, map[string]http.HandlerFunc{
 		"GET /api/v1/node/instances/vm1":                       jsonReply(schema.Instance{UUID: "vm1", Name: "demo"}),
 		"GET /api/v1/node/instances/vm2":                       jsonReply(schema.Instance{UUID: "vm2", Owner: "alice", Public: true}),
-		"GET /api/v1/node/networks/shared":                     jsonReply(schema.Network{Name: "shared", Bridge: "br0", Public: true}),
-		"GET /api/v1/node/networks/private":                    jsonReply(schema.Network{Name: "private", Bridge: "br1"}),
+		"GET /api/v1/node/networks/shared":                     jsonReply(schema.Network{Name: "shared", Bridge: "br0"}),
+		"GET /api/v1/node/networks/private":                    jsonReply(schema.Network{Name: "private", Bridge: "br1", Owner: "bob", Public: true}),
 		"POST /api/instance/vm1/disk":                          ok,
 		"DELETE /api/instance/vm1/disk/vdb":                    ok,
 		"POST /api/instance/vm1/interface":                     ok,

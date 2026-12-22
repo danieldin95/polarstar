@@ -61,10 +61,22 @@ func writeTestJSON(t *testing.T, w http.ResponseWriter, value interface{}) {
 	}
 }
 
+// adminNodeServer models the node credential check separately from the
+// resource calls each test records.
+func adminNodeServer(next http.Handler) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == nodeTokenSelfPath {
+			jsonReply(schema.ListToken{Scopes: []string{"admin"}})(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
 // fakeNodeServer serves the read-only federation endpoints of a test node.
 func fakeNodeServer(t *testing.T, identity schema.NodeIdentity, facts schema.NodeFacts, instances schema.ListInstance) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/node/identity":
 			writeTestJSON(t, w, identity)
@@ -90,7 +102,7 @@ func TestNodeGetJSON(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		type seenRequest struct{ path, auth string }
 		seen := make(chan seenRequest, 1)
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			seen <- seenRequest{path: r.URL.Path, auth: r.Header.Get("Authorization")}
 			writeTestJSON(t, w, schema.NodeIdentity{NodeID: "nid-x"})
 		}))
@@ -129,7 +141,7 @@ func TestNodeGetJSON(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(c.status)
 				_, _ = w.Write([]byte(c.body))
 			}))
@@ -216,7 +228,7 @@ func TestRefreshNodeSuccess(t *testing.T) {
 		Schema:    "lightstar.node-facts/1",
 		Instances: schema.NodeInstanceStats{Total: 4, Running: 2, Shutoff: 1, Other: 1},
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen <- seenRequest{path: r.URL.Path, auth: r.Header.Get("Authorization")}
 		switch r.URL.Path {
 		case "/api/v1/node/identity":
@@ -285,7 +297,7 @@ func TestRefreshNodeFailureStates(t *testing.T) {
 	}
 	identity := schema.NodeIdentity{NodeID: "nid-probe", Version: schema.Version{Version: "1.0.0"}}
 	facts := schema.NodeFacts{Schema: "lightstar.node-facts/1"}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch getMode() {
 		case "ok":
 			if r.URL.Path == "/api/v1/node/identity" {
@@ -382,7 +394,7 @@ func TestClusterInstancesAggregation(t *testing.T) {
 			{Name: "web-1", State: "shutoff"},
 		}},
 	)
-	nodeB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nodeB := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	t.Cleanup(nodeB.Close)

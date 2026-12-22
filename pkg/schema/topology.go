@@ -52,6 +52,7 @@ type TopologySegment struct {
 // IPv4 subnet, explicit remote underlay addresses, per-node segments and the
 // static IP allocations handed to environment members.
 type ClusterNetworkRecord struct {
+	Version      string               `json:"version,omitempty"`
 	Name         string               `json:"name"`
 	Owner        string               `json:"owner,omitempty"`
 	Public       bool                 `json:"public,omitempty"`

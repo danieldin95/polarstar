@@ -36,7 +36,7 @@
 - [11. 集群管理（PolarStar）](#11-集群管理polarstar)
   - [节点登记与认证](#节点登记与认证)
   - [生命周期动作](#生命周期动作)
-  - [集群环境（Phase A）](#集群环境phase-a)
+  - [集群环境（Phase A–C）](#集群环境phase-ac)
   - [聚合视图与单实例查询](#聚合视图与单实例查询)
 - [12. 常见问题](#12-常见问题)
 <!-- /TOC -->
@@ -506,8 +506,8 @@ starctl --json guest show demo-vm | jq -r '.state'
 ```bash
 starctl token create ci --scope instance-write --expires 24h
 
-# 集群管理面接入节点：node-service 预设一次授予全部 node scope
-starctl token create polarstar-node --scope node-service --expires 720h
+# 在目标节点签发专用于 PolarStar 的管理员令牌
+starctl token create polarstar-node --scope admin --expires 720h
 
 # 管理面（PolarStar 10011）的 CI/AI token：cluster-read 只读，cluster-write 读写
 starctl --url https://<manager>:10011 token create cluster-ci --scope cluster-read --expires 24h
@@ -521,7 +521,7 @@ starctl --url https://polarstar.example.com:10011 --token "$LIGHTSTAR_TOKEN" tok
 ```
 
 - 也可以使用全局参数 `--token`；设置后不再需要密码或会话。
-- 权限组：`instance-read`（客户机实例只读，展开为 `instance:r`）、`instance-write`（客户机实例读写，`instance:rw`）、`catalog-read`（目录与部署密钥只读，`template:r`、`image:r`、`secret:r`）、`catalog-write`（目录与部署密钥读写，`template:rw`、`image:rw`、`secret:rw`）、`node-service`（节点联邦 + 管理面 Catalog 代理，`node:identity:r`、`node:facts:r`、`node:instances:r/rw`、`node:networks:r/rw`、`node:datastores:r/rw`、`node:catalog:r`、`template:r/rw`、`image:r/rw`、`secret:r/rw`）、`cluster-read`（管理面只读，`cluster:r`）、`cluster-write`（管理面读写，`cluster:r`+`cluster:rw`）、`env-automation`（环境自动化，`catalog:r`+`env:rw`）、`owner-admin`（管理面对齐 admin 的 `catalog:rw`、`image:rw`、`guest:rw`、`network:rw`，但只能管理 `owner` 为自己的资源，公开资源只读；可管理**本人账号**的 Codex/DeepSeek 认证，不能管理其他账号的认证）。Dashboard 显示实际能力名称；旧标识符 `ci-read`、`ci-write`、`admin-read`、`admin-write` 仍作为兼容别名接受。权限组可直接作为 `--scope` 或 `--group` 使用，也可与下面的细粒度 scope 混用（创建时展开并去重）；`token create` 会额外输出展开后的 scope 与匹配的 `groups`，`token list` 有 `GROUPS` 列，`token whoami` 同时显示 `groups` 与 scopes。
+- 权限组：`instance-read`（客户机实例只读，展开为 `instance:r`）、`instance-write`（客户机实例读写，`instance:rw`）、`catalog-read`（目录与部署密钥只读，`template:r`、`image:r`、`secret:r`）、`catalog-write`（目录与部署密钥读写，`template:rw`、`image:rw`、`secret:rw`）、`node-service`（节点联邦与目录访问，无法用于 PolarStar 登记后的管理操作，`node:identity:r`、`node:facts:r`、`node:instances:r/rw`、`node:networks:r/rw`、`node:datastores:r/rw`、`node:catalog:r`、`template:r/rw`、`image:r/rw`、`secret:r/rw`）、`cluster-read`（管理面只读，`cluster:r`）、`cluster-write`（管理面读写，`cluster:r`+`cluster:rw`）、`env-automation`（环境自动化，`catalog:r`+`env:rw`）、`owner-admin`（管理面对齐 admin 的 `catalog:rw`、`image:rw`、`guest:rw`、`network:rw`，但只能管理 `owner` 为自己的资源，公开资源只读；可管理**本人账号**的 Codex/DeepSeek 认证，不能管理其他账号的认证）。Dashboard 显示实际能力名称；旧标识符 `ci-read`、`ci-write`、`admin-read`、`admin-write` 仍作为兼容别名接受。权限组可直接作为 `--scope` 或 `--group` 使用，也可与下面的细粒度 scope 混用（创建时展开并去重）；`token create` 会额外输出展开后的 scope 与匹配的 `groups`，`token list` 有 `GROUPS` 列，`token whoami` 同时显示 `groups` 与 scopes。
 - scope 取值：`instance:rw`（默认）、`instance:r`、`template:r`、`template:rw`、`image:r`、`image:rw`、`secret:r`、`secret:rw`、`node:identity:r`、`node:facts:r`、`node:instances:r`、`node:instances:rw`、`node:networks:r`、`node:networks:rw`、`node:datastores:r`、`node:datastores:rw`、`node:catalog:r`、`cluster:r`、`cluster:rw`、`catalog:r`、`catalog:rw`、`env:rw`、`guest:rw`、`network:rw`、`admin`。`image:r`/`image:rw` 两端共用（节点镜像操作和管理面 owner 资源 token）。
 - scope 强制点：实例写接口需要 `instance:rw`；镜像注册/删除需要 `image:rw`；模板创建/删除需要 `template:rw`；deploy-key secret 的读取需要 `secret:r`，创建/删除需要 `secret:rw`；节点 listener 的 Token 管理、legacy `/api/user/{name}/token` 以及 admin-owned 资源 token 的 Token 管理仍要求管理员且具备 `admin` scope；PolarStar 管理面 `/api/v1/token` 另允许 guest 密码会话/guest token 自助管理**自己账号**的 token（见下条与 §3.3.1）。`admin` scope 覆盖全部资源（只能签发给 admin 所属账号的 token）。管理面集群级读取用 `cluster:r`，读写用 `cluster:rw`（`cluster:rw` 同样只允许 admin 所属账号）。环境自动化只需 `env-automation`。`guest:rw`/`network:rw`/`catalog:rw` 用于管理面按 owner 授权的客户机、网络和目录（模板/密钥）操作。Codex/DeepSeek 认证按账号隔离：每个账号默认管理自己的记录；manager 上的 guest 密码会话和 `env-automation`（`env:rw`）/`owner-admin`（`catalog:rw`）guest token 可写/测试/导出/下载自己的认证，`cluster:r`/`catalog:r` 等只读 scope 只读自己的状态；管理其他账号需要管理员身份（admin 角色 + `admin` scope token 或管理员会话）并通过 `?user=<账号>` 指定；节点 listener 仍不允许密码 guest 管理 Codex 认证。读取状态可用 `catalog:r/rw`、`cluster:r/rw`、`secret:r/rw`、`env:rw`。
 - `cluster-read`、`cluster-write`、`env-automation` 和 `owner-admin` 仅在 PolarStar（10011）签发。节点（10010）拒绝上述组及其 scope。PolarStar 拒绝节点专用组，如 `catalog-read` 和 `node-service`。
@@ -781,7 +781,7 @@ starctl --url https://<manager>:10011 --token "$LIGHTSTAR_TOKEN" cluster instanc
 ### 节点登记与认证
 
 ```bash
-# 标准节点：service token（节点侧 starctl token create polarstar-node --scope node-service）
+# 使用目标节点签发的管理员令牌
 starctl --url https://<manager>:10011 cluster node add --name node-a \
   --url https://10.0.0.11:10010 --token lst_xxx --label site=sh-a
 
@@ -789,21 +789,21 @@ starctl --url https://<manager>:10011 cluster node add --name node-a \
 starctl --url https://<manager>:10011 cluster node add --name node-a \
   --url https://10.0.0.11:10010 --token lst_xxx --insecure
 
-# 2.0.1 老节点：用节点管理员 Basic 凭据登记，只读接入
-starctl --url https://<manager>:10011 cluster node add --name node-old \
-  --url https://10.0.0.12:10010 --auth legacy_basic --username admin --password '<node-password>'
+# 轮换令牌，或将原有 Basic 记录切换到管理员令牌
+starctl --url https://<manager>:10011 cluster node update node-a --token lst_new
 ```
 
-- `--auth service_token`（默认）用 Bearer token；`--auth legacy_basic` 用 HTTP Basic，只用于没有联邦面的 2.0.1 节点，接入成功时状态为 `legacy`、只读：manager 通用代理仅允许 `GET/HEAD` 且限节点 `/api/`，代理写请求返回 409 `node_read_only`；节点没有联邦写接口，typed 集群写会以 `capability_missing` 失败。`--token` 与 `--auth legacy_basic` 不能同时使用。
+- `--auth service_token` 为默认认证方式。管理面向节点查询 `GET /api/v1/token/self` 并校验 `admin` scope。
+  旧式 Basic 凭据无法发起节点调用。旧版 LightStar 需先升级，再替换登记令牌。
 - `--insecure` 按节点保存，只对 `https://` URL 生效；不指定时沿用 PolarStar 进程的 `-cluster:insecure`（实验兜底）。生产建议给 PolarStar 配置 `-cluster:ca`。
 - 注意区分：`cluster node add`/`update --insecure` 是**命令参数**，写入节点注册表、只作用于 manager→该节点的调用；全局 `starctl --insecure`（默认 true）只影响 starctl 连接管理面/节点本身的 TLS 校验，两者互不替代（全局校验用 `--verify` 或 `--insecure=false` 开启）。
-- `cluster node update <name> …` 只发送显式给出的字段：`--insecure=false` 恢复证书校验；`--token`/`--password` 留空保留原凭据；`update` 还接受 `--role`、`--tenant`、`--capacity-cpu/--capacity-mem/--capacity-disk`（申报值，供展示与后续放置参考）。
+- `cluster node update <name> …` 只发送显式给出的字段：`--insecure=false` 恢复证书校验；省略 `--token` 时保留原凭据；`update` 还接受 `--role`、`--tenant`、`--capacity-cpu/--capacity-mem/--capacity-disk`（申报值，供展示与后续放置参考）。
 - `cluster node list` 显示名称、URL、认证方式、INSECURE、生命周期状态等；`cluster node show` 显示 role/tenant/capacity/reserved、labels 与凭据 ID。
 
 ```bash
 starctl --url https://<manager>:10011 cluster node list
 starctl --url https://<manager>:10011 cluster node show node-a
-starctl --url https://<manager>:10011 cluster node facts node-a   # legacy 节点无 facts，只有 /api/health 探测结果
+starctl --url https://<manager>:10011 cluster node facts node-a
 starctl --url https://<manager>:10011 cluster node probe node-a
 ```
 
@@ -885,7 +885,7 @@ starctl --url https://<manager>:10011 cluster instance by-name <name> --node nod
 | 开机后资源未启动 | 查看服务日志及网络/存储状态；依赖失败会阻止后续启动阶段 |
 | `expected ...` 或选项未生效 | 检查全局选项是否位于命令前、创建选项是否位于资源名称后 |
 | `node_maintenance` / `node_quarantined` | 用 `cluster node show <name>` 查看生命周期状态；maintenance 下只允许读与生命周期动作，quarantined 需 `cluster node release <name>` 解除 |
-| `node_read_only` / legacy 节点写操作失败 | `legacy_basic` 节点只读：manager 代理写返回 409 `node_read_only`，typed 写因节点无联邦面返回 `capability_missing`；升级节点后改用 service token 登记，或经节点 10010 本地操作 |
+| 节点凭据未通过验证 | 检查目标节点的 `admin` scope 和有效期。旧版节点升级后使用 `cluster node update <name> --token <token>` 替换凭据 |
 | `insecure only applies to https node urls` | `--insecure` 只适用于 `https://` 节点 URL；HTTP 节点无需该参数 |
 
 安装与部署参见 [项目 README](../README.md)、[容器部署指南](../docker/README.zh-CN.md) 和 [原生安装指南](../dist/README.zh-CN.md)。

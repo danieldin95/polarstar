@@ -13,12 +13,12 @@ from urllib.parse import quote, urlsplit
 
 # The ZIP carries the SDK beside this script. In the checkout use its source.
 HERE = Path(__file__).resolve().parent
-SDK = HERE if (HERE / "lightstar").is_dir() else HERE.parents[3] / "python"
-if not (SDK / "lightstar" / "client.py").is_file():
+SDK = HERE if (HERE / "polar").is_dir() else HERE.parents[3] / "python"
+if not (SDK / "polar" / "client.py").is_file():
     sys.exit("缺少 SDK，请使用完整的 polarstar-env.zip")
 sys.path.insert(0, str(SDK))
 
-from lightstar import LightStar, LightStarError, LightStarTimeout
+from polar import Polar, PolarError, PolarTimeout
 
 
 CLUSTER = "/api/v1/cluster/"
@@ -39,7 +39,7 @@ def client():
     token = os.environ.get("LIGHTSTAR_TOKEN", "").strip()
     if not token:
         raise ValueError("请通过环境变量 LIGHTSTAR_TOKEN 注入 PolarStar token")
-    return LightStar(url, token=token, verify=True)
+    return Polar(url, token=token, verify=True)
 
 
 def check(polar):
@@ -111,7 +111,7 @@ def wait_task(polar, name, task_id, deadline):
                  code=task.get("errorCode"), error=task.get("error"))
             return False
         time.sleep(min(3, max(0, deadline - time.monotonic())))
-    raise LightStarTimeout("等待建机超时")
+    raise PolarTimeout("等待建机超时")
 
 
 def verdict(payload, job):
@@ -202,9 +202,9 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except LightStarTimeout as exc:
+    except PolarTimeout as exc:
         emit(error=str(exc), hint="轮询已停止，可用 follow 继续查看。远端任务未被取消")
         sys.exit(3)
-    except (LightStarError, OSError, ValueError, KeyError, TypeError) as exc:
+    except (PolarError, OSError, ValueError, KeyError, TypeError) as exc:
         emit(error=str(exc))
         sys.exit(2)

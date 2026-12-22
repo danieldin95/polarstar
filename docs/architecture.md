@@ -1,25 +1,22 @@
-# LightStar 架构说明
+# PolarStar 与 LightStar 架构说明
 
-> 语言：本文档仅有简体中文版本。
-> 范围：基于当前仓库实现（`VERSION` 为 `2.1.0`）描述系统结构、模块职责和运行流程。
-> 产品目标与后续阶段见[产品路线图](product-roadmap.md)，部署步骤见[容器与迁移指南](../docker/README.zh-CN.md)。
+> 本文仅有简体中文版本，按当前仓库实现描述运行方式与关键流程。
+> 第 6 节说明管理面与节点的授权边界。数据结构、关联键及恢复规则见
+> [数据模型设计](data-model.md)，部署步骤见[容器与迁移指南](../docker/README.zh-CN.md)。
 
-LightStar 是**面向 AI 的自动化测试平台**，以 Linux/libvirt 宿主机作为虚拟化执行
-底座：AI Agent 与 CI 控制循环通过机器可读接口创建一次性测试环境、执行测试、读取
-环境事实并采集证据；一个 `lightstar` 进程提供 Dashboard、REST API、控制台与 SSH
-转发，`starctl` 是独立的 HTTP 客户端。虚拟机和虚拟网络由 libvirt/QEMU 执行，本地
-目录数据存储、镜像文件与管理元数据由 LightStar 管理。系统使用 JSON 文件保存状态，
-无需部署数据库或消息队列。
+PolarStar 管理多个 LightStar 节点。用户可以保存一套环境参数，多次部署到不同节点，
+查看每个成员的引导结果，最后按部署统一回收。LightStar 也可以独立运行，直接管理
+一台 Linux 宿主机上的虚拟机、网络和存储。
 
-平台的核心价值不是 Dashboard，而是把「环境执行」与「环境事实」做成稳定契约，
-让 AI 可以在没有人类点页面、也不接触 libvirt 细节的情况下完成
-**创建 → 执行 → 观察 → 取证 → 判定/清理** 的完整测试闭环。
+PolarStar 保存部署和资源分配记录，LightStar 持有本机环境和自动化元数据，
+libvirt、宿主机及文件系统提供实际运行状态。系统使用本地文件保存管理数据，
+无需外部数据库或消息队列。
 
 <!-- TOC -->
 ## 目录
 
 - [1. 总体架构](#1-总体架构)
-  - [1.1 面向 AI 的自动化测试平台](#11-面向-ai-的自动化测试平台)
+  - [1.1 管理面与节点的职责](#11-管理面与节点的职责)
   - [1.2 AI 控制循环与接口契约](#12-ai-控制循环与接口契约)
 - [2. 源码目录与模块职责](#2-源码目录与模块职责)
   - [2.1 接入与展示](#21-接入与展示)
@@ -35,9 +32,10 @@ LightStar 是**面向 AI 的自动化测试平台**，以 Linux/libvirt 宿主�
   - [4.3 存储布局与迁移](#43-存储布局与迁移)
 - [5. 关键业务流程](#5-关键业务流程)
   - [5.1 从模板创建实例](#51-从模板创建实例)
-  - [5.2 创建项目环境](#52-创建项目环境)
+  - [5.2 节点创建项目环境](#52-节点创建项目环境)
   - [5.3 就绪检测、SSH 与端口映射](#53-就绪检测ssh-与端口映射)
   - [5.4 宿主重启后的恢复](#54-宿主重启后的恢复)
+  - [5.5 跨节点部署与回收](#55-跨节点部署与回收)
 - [6. 认证与权限](#6-认证与权限)
 - [7. 部署与运行依赖](#7-部署与运行依赖)
 - [8. 可观测性与当前边界](#8-可观测性与当前边界)
@@ -46,86 +44,115 @@ LightStar 是**面向 AI 的自动化测试平台**，以 Linux/libvirt 宿主�
 
 ## 1. 总体架构
 
-[![LightStar 总体架构：面向 AI 自动化测试的统一 API、资源执行与环境事实](images/architecture.svg)](images/architecture.svg)
+```mermaid
+flowchart TB
+    U["Dashboard · CLI · SDK · CI"]
+    P["PolarStar · 10011<br/>用户鉴权、资源归属与审计"]
+    O["聚合查询、选点与部署编排"]
+    R[("管理面存储<br/>节点、参数、部署、分配")]
+    A["节点 A · LightStar 10010"]
+    B["节点 B · LightStar 10010"]
+    HA["宿主机 A<br/>libvirt、网络、磁盘"]
+    HB["宿主机 B<br/>libvirt、网络、磁盘"]
+    U -->|管理面凭据| P
+    P --> O
+    P <--> R
+    O -->|A 的 Admin Token| A
+    O -->|B 的 Admin Token| B
+    L["节点本地用户"] -.->|节点凭据| B
+    A --> HA
+    B --> HB
+    HA --- Net["跨宿主 VXLAN"]
+    HB --- Net
+    classDef manager fill:#e2edff,stroke:#3668ac,color:#163665
+    classDef nodeApi fill:#dcf5ee,stroke:#218578,color:#104b42
+    classDef plain fill:#f1f5f9,stroke:#8294aa,color:#20334a
+    class P,O,R manager
+    class A,B,Net nodeApi
+    class HA,HB,L,U plain
+```
 
-核心链路是 **AI Agent / CI / Dashboard / starctl → 统一 API → LightStar 管理服务
-→ 宿主机资源与事实层**。服务提供资源执行、自动化环境与环境事实三类能力；管理
-状态保存在本地 JSON 文件中。后台任务和事件总线也在同一进程内运行。LightStar 的
-作用范围是单个 libvirt 宿主节点，跨节点的统一管理与聚合读由独立的 PolarStar
-组件提供（监听 10011，`/api/v1/nodes`、`/api/v1/cluster`），设计见
-[多节点管理](multi-node-management.md)。
+PolarStar 调用每个已注册节点时，使用该节点签发的 Admin Token。
+跨主机的虚拟机流量经过宿主网络，管理面负责配置和协调。节点本地入口可独立使用。
+当前凭据兼容路径与身份隔离情况见[认证与权限](#6-认证与权限)。
 
-主要入口：[服务启动](../cmd/lightstar/main.go)、[HTTP 服务](../pkg/http/server.go)、
-[v1 路由](../pkg/http/api/v1.go)。
+### 1.1 管理面与节点的职责
 
-### 1.1 面向 AI 的自动化测试平台
+| 运行方式 | 默认监听与配置目录 | 运行边界 |
+| --- | --- | --- |
+| 独立 PolarStar | `10011`，`/etc/polarstar` | 只聚合已注册节点，无本机虚拟化连接。启动管理面探测和部署到期回收 |
+| LightStar 内嵌 PolarStar | `10010` 和 `10011`，`/etc/lightstar` | 同进程运行，两端使用独立的身份存储。本机可作为 `localhost` 参与聚合，项目部署仍从注册表选择节点 |
+| 仅 LightStar | `10010`，`/etc/lightstar` | 通过 `-cluster:listen=` 关闭管理面监听，仅对外提供节点入口 |
 
-LightStar 的定位不是"给 VM 加一层 Web UI"，而是 **AI 驱动测试交付的执行底座与
-事实底座**：AI Agent 是控制循环的中心，LightStar 负责把 libvirt、网络、存储、
-cloud-init、任务、事件和证据做成确定、可审计、可回放的执行面。Dashboard、
-`starctl` 和 Python SDK 都是同一套 API 的消费者，人类与 AI 共享一份契约。
+独立部署时应为管理面及各节点分别分配配置目录。内嵌时，管理面将用户、会话、令牌、
+审计和 Agent 认证存入 `<conf>/cluster/manager/`。LightStar 继续使用 `<conf>/`。
+两端共享任务引擎。首次设置管理面密码和升级步骤见[身份隔离与升级](data-model.md#身份隔离与升级)。
 
-职责边界保持分层，避免模型把"环境问题"误判成"业务问题"：
+| 场景 | PolarStar | LightStar |
+| --- | --- | --- |
+| 查询 | 并发读取节点，按用户过滤，标注部分失败和缓存时间 | 查询 libvirt、宿主网络、存储与本机元数据 |
+| 操作单个资源 | 校验动作和目标，路由到指定节点，维护管理面归属 | 校验节点凭据和资源，执行创建、修改或删除 |
+| 部署项目 | 解析参数，选点，分配网络和地址，按成员跟踪进度 | 创建单机环境，准备磁盘和 cloud-init，提供串口日志与接入信息 |
+| 测试与取证 | 汇总成员状态，授权访问具体资源 | 提供任务、状态、诊断、日志、事件和证据包 |
 
-| 问题 | 归属 |
-| --- | --- |
-| 环境是否创建成功、是否就绪、环境侧故障是什么 | **LightStar**：任务/状态、诊断、日志、漂移、证据包 |
-| 测试是否通过、失败的业务含义、发布还是回滚 | **上层 AI 控制循环与交付门禁** |
-| 环境如何创建、重跑、重建、删除 | LightStar 执行；AI 通过受控工具/API 调用 |
-
-设计原则：
-
-- **API 优先**：动作与事实都在 `/api/v1`，Dashboard 不承载独有能力；
-- **确定性**：后台任务、幂等键、事件水位、就绪探测使重试和重连可判定；
-- **稳定词表**：`errorClass`/`stage`/`exitCode`/`envSide`/`suggestedAction` 不随模型输出漂移；
-- **证据闭环**：日志 SHA-256、证据包、快照引用让判定在客户机删除后仍可回放；
-- **最小权限**：`instance-read`/`instance-write`/`catalog-read`/`catalog-write`/`node-service` Token 与细粒度 scope 隔离读写；
-- **分层判定**：LightStar 只给环境侧事实，业务 PASS/FAIL 与交付决策留给上层。
+主要入口包括[独立管理面](../cmd/polarstar/main.go)、[节点进程](../cmd/lightstar/main.go)、
+[管理面路由](../pkg/http/cluster_server.go)和[节点路由](../pkg/http/server.go)。
+[多节点统一管理设计](multi-node-management.md)保留早期方案和阶段目标。
 
 ### 1.2 AI 控制循环与接口契约
 
-![AI 测试交付逻辑架构](images/ai-test-delivery-architecture.svg)
+下图展示上层 AI 测试平台怎样使用节点 API。控制循环通过 Sidecar 读取事实，
+由 Guard 校验写入请求并执行获准的动作。上层平台负责判定和交付，LightStar 负责
+执行与取证。图中以直连节点为例，走集群入口时 Guard 使用 PolarStar 的用户令牌，
+节点管理员令牌仅由 PolarStar 持有。
 
-一次 AI 驱动的测试交付在 LightStar 上形成固定接口序列：
-
-```text
-AI Agent / CI 编排器
-  │ 1. 规划     POST /api/v1/environment | /api/v1/instance（模板/镜像）
-  │ 2. 执行     GET  /api/v1/task/{id}、/instance/{id}/status、SSH/WebSSH/portmap
-  │ 3. 重跑     POST /api/v1/environment/{name}/bootstrap/rerun
-  │ 4. 观察     GET  /instance/{id}/diagnostics、/logs、/diff；/api/v1/events
-  │ 5. 取证     POST /api/v1/instance/{id}/bundle（脱敏 XML/日志/快照/诊断，逐项 sha256）
-  │ 6. 清理     DELETE /api/v1/environment | /api/v1/instance，证据包保留
-  ▼
-LightStar 执行与事实底座（libvirt/QEMU、存储、网络、cloud-init、task/event、evidence）
+```mermaid
+flowchart TB
+    CI["CI 触发 / 人工审批"] --> Loop
+    Loop["AI 控制循环<br/>观察、决策、行动、学习"]
+    Loop -->|请求执行| Guard["Guard · 写入控制<br/>权限、证据、预算、回滚"]
+    Loop <-->|读取事实| Read["Sidecar · 只读采集<br/>事件订阅、按需拉取、对账"]
+    Loop --> Report["业务判定与交付门禁<br/>测试报告、审批、审计"]
+    Guard -->|获准的写操作| Run["LightStar 执行接口<br/>环境创建与回收、证据采集"]
+    Read <-->|REST / SSE| Observe["LightStar 事实接口<br/>状态、事件、日志、诊断"]
+    Read --> Facts[("环境事实与证据索引")]
+    classDef action fill:#fff0df,stroke:#b76521,color:#71370d
+    classDef fact fill:#dcf5ee,stroke:#218578,color:#104b42
+    classDef control fill:#e2edff,stroke:#3668ac,color:#163665
+    class Guard,Run action
+    class Read,Facts,Observe fact
+    class CI,Loop,Report control
 ```
 
-接口契约要点：
+CI 和 Agent 可通过管理面发起跨节点部署，也可以直连节点创建单机环境。
+下表中路径均相对 `/api/v1`。管理面和节点分别验证各自的客户端凭据。
 
-- **认证**：Bearer Token（固定前缀、只存哈希）、Cookie 会话或 HTTP Basic；Token
-  按 scope 限权，可直接用于 CI 与 AI 工具调用；
-- **异步与幂等**：长操作返回 task，`Idempotency-Key` 支持安全重试，事件流带
-  `id`/`seq` 水位，断线可续传；
-- **错误契约**：v1 统一 `{"error":{"code","message"}}`，错误码稳定可编程处理；
-- **事实与判定分层**：环境事实读接口与业务归因分离，AI 只读事实、经受控通道行动；
-- **可回放**：证据包保存脱敏 XML、串口/引导日志、诊断与快照引用，每条带 sha256。
+| 步骤 | PolarStar 管理面 | LightStar 节点 |
+| --- | --- | --- |
+| 创建 | `POST /cluster/envs/{name}/deployments` | `POST /environment` 或 `POST /instance` |
+| 跟踪 | `GET /cluster/tasks/{id}`，ID 以 `ct-` 开头 | 异步请求查询 `GET /task/{id}`，ID 以 `t-` 开头 |
+| 检查 | 部署详情和成员 `/log?member=…` | `GET /instance/{id}/status`、`GET /environment/{name}/log` |
+| 诊断 | 按节点及实例标识访问已授权的诊断功能 | 实例的 `diagnostics`、`logs`、`diff`，通过 `POST /instance/{id}/bundle` 采集证据 |
+| 清理 | `DELETE /cluster/envs/{name}/deployments/{deployment}` | `DELETE /environment/{name}` 或 `DELETE /instance/{id}` |
 
-上层完整控制循环（Facts Sidecar、Guard Gateway、证据/判定/交付服务）与八层护栏
-见 [AI 原生测试与交付架构](ai-native-test-delivery.md)；本文档其余部分说明
-LightStar 如何实现其执行与事实底座。
+管理面创建任务完成后，客户机可能仍在执行 Git 克隆和初始化。自动化程序还需读取
+每个成员的引导状态、检查实际连接和业务探针，再由测试框架判定业务结果。需要在删除
+客户机后回看现场时，应在清理前创建证据包。上层交付服务及门禁设计见
+[AI 原生测试与交付架构](ai-native-test-delivery.md)。
 
 ## 2. 源码目录与模块职责
 
 ```text
-lightstar/
+polarstar/
 ├── cmd/
+│   ├── polarstar/       # 独立管理面、节点探测、集群回收与 OpenLAN 操作
 │   ├── lightstar/       # 服务入口、参数解析与模块初始化
-│   └── starctl/        # CLI：认证、资源管理与自动化命令
+│   └── starctl/         # CLI：认证、资源管理与自动化命令
 ├── pkg/
 │   ├── http/
 │   │   ├── api/         # 资源 API、v1 自动化 API、资源访问检查
 │   │   └── static/      # Dashboard 页面、JS、CSS、控制台与 SSHy
-│   ├── service/         # 用户、会话、权限、镜像/模板/环境元数据
+│   ├── service/         # 账号、注册表、归属、部署、网络与节点自动化元数据
 │   ├── schema/          # API 数据结构、资源模型与自动启动注册表
 │   ├── compute/         # 虚拟机、设备、快照和 Domain XML
 │   ├── network/         # libvirt 网络、Linux 网桥、VLAN/VXLAN、SR-IOV
@@ -140,10 +167,12 @@ lightstar/
 │   ├── event/           # 内存事件总线、事件水位与最近事件缓冲
 │   ├── metrics/         # 宿主机 CPU/网卡历史与客户机 CPU/内存采样
 │   ├── portmap/         # 客户机 TCP 端口的用户态转发
-│   ├── proxy/           # TCP / WebSocket 代理工具
+│   ├── janitor/         # 过期扫描与回收调度
+│   ├── openlan/         # 可选的 OpenLAN 接入和配置
 │   ├── libstar/         # 日志、序列化、HTTP、systemd 通知等公共工具
-│   └── hoster/          # 宿主信息结构；资源管理实现主要在上述模块
-├── docs/                # 架构、Dashboard、CLI 与产品路线图
+│   └── hoster/          # 宿主信息结构。资源管理实现主要在上述模块
+├── python/              # 自动化 SDK、示例及测试
+├── docs/                # 架构、数据模型、Dashboard、CLI 与自动化指南
 ├── docker/              # 服务与 libvirtd 镜像、Compose、入口脚本
 ├── dist/                # 原生安装包资源、配置示例与 systemd 单元
 ├── deploy/k8s/          # Kubernetes 部署示例
@@ -161,121 +190,148 @@ HTML 位于 `static/ui`，交互逻辑位于 `static/js`，采用 JavaScript 模
 Bootstrap 与模板资源。页面由 Go 模板注入用户和初始配置信息，再调用 API 获取资源。
 静态文件通过 `-static:dir` 指定目录提供，部署时需随服务分发。
 
-`cmd/starctl` 解析 CLI 参数并通过 HTTP 调用服务；管理工作站无需安装 libvirt。
+`cmd/starctl` 解析 CLI 参数并通过 HTTP 调用服务。管理工作站无需安装 libvirt。
 CLI 与 Dashboard 共用服务端权限和资源操作，命令用法见 [CLI 指南](cli.md)。
 
 ### 2.2 业务逻辑与资源适配
 
-API handler 负责请求校验、身份与资源访问检查，并调用 `service`、`compute`、
-`network` 和 `storage`。`service` 保存 LightStar 自有元数据，`schema` 定义
-交换的数据结构；资源包负责从底层实际状态构造 API 响应。
+管理面和节点共用 `schema` 与 `service` 包，各自读取独立的身份存储。
+[管理面 API](../pkg/http/api/cluster.go)负责节点注册、并发聚合、授权与路由。
+[环境定义](../pkg/http/api/cluster_environment_definition.go)处理清单和参数，
+[部署编排](../pkg/http/api/cluster_environment.go)协调节点和网络，
+[目录复制](../pkg/http/api/cluster_catalog_copy.go)按需分发镜像、模板和密钥。
 
-这里是按职责组织的 Go 包，API 层也包含创建、删除、模板应用等编排逻辑。
-例如传统实例 API 与 v1 API 共用 `createInstance`，避免两套虚拟机创建实现。
+LightStar 的[节点 API](../pkg/http/api/node.go)接收管理面请求。节点 API 和本地
+用户 API 复用计算、网络、存储及项目引导逻辑。例如管理面创建一个成员时会调用
+[节点自动化入口](../pkg/http/api/node_automation.go)，再由节点的
+[环境创建逻辑](../pkg/http/api/v1_environment.go)准备客户机。
 
-v1 还提供一组只读的环境事实接口（`diagnostics`、`logs`、`diff`、`bundle`）。
-`pkg/diagnostics` 只根据 LightStar 能观测到的事实判定环境侧故障并把词表固定下来；
-`pkg/evidence` 把日志、脱敏 XML、快照引用与诊断写成带 sha256 的证据包，供自动化
-控制循环在客户机删除后继续取证。业务失败归因不在这两个包里。这组事实接口是
-LightStar「面向 AI 的自动化测试平台」定位的核心契约：AI 控制循环只读事实、经受控
-通道行动；完整的上层控制循环（Facts Sidecar、Guard Gateway、证据与交付门禁）
-是独立部署的服务，设计见 [AI 原生测试与交付架构](ai-native-test-delivery.md)。
+`pkg/diagnostics` 用本机可观察的信息判定环境故障。`pkg/evidence` 把日志、
+脱敏 XML、诊断和快照引用写入带 SHA-256 的证据包。创建证据包会写文件，
+还可能创建 libvirt 快照，读取已有证据与新建采集应分别授权。
 
 ### 2.3 libvirt、宿主网络与文件系统
 
-- **计算与虚拟网络**：通过 `pkg/virsh` 启动 `virsh --connect <URI>` 子进程，
-  查询或修改 libvirt 资源，并生成/解析 Domain、Network、Snapshot XML。
-- **宿主网络**：Linux 网桥、VLAN/VXLAN 和 SR-IOV 由 `pkg/network` 结合系统
-  命令与 sysfs 管理；期望恢复的宿主网络状态保存在 `host.json`。
-- **目录存储与镜像**：本地编号数据存储由目录和 `datastores.json` 管理，磁盘文件
-  使用文件系统操作与 `qemu-img`；存储包同时保留对原有 libvirt 存储池的兼容路径。
+```mermaid
+flowchart TB
+    Local["节点 UI · CLI · CI"] -->|本地凭据| API
+    Manager["PolarStar"] -->|节点 Admin Token| API
+    API["LightStar · 10010<br/>HTTP 与 WebSocket 鉴权"]
+    API --> Auto["项目环境<br/>模板、引导与 cloud-init"]
+    API --> Ops["资源操作<br/>实例、快照、网络与存储"]
+    API --> Support["公共服务<br/>任务、审计与接入"]
+    Auto --> Ops
+    Auto --> Conf[("本机 JSON 与密钥")]
+    Support --> Conf
+    Ops -->|virsh| CPU["libvirt / QEMU / KVM"]
+    Ops -->|系统命令| Net["网桥、VXLAN、SR-IOV"]
+    Ops -->|qemu-img| Disk["镜像与磁盘"]
+    classDef service fill:#dcf5ee,stroke:#218578,color:#104b42
+    classDef plain fill:#f1f5f9,stroke:#8294aa,color:#20334a
+    classDef manager fill:#e2edff,stroke:#3668ac,color:#163665
+    class API,Auto,Ops,Support service
+    class Local,CPU,Net,Disk,Conf plain
+    class Manager manager
+```
 
-因此部署环境既要提供 libvirt 连接，也要让 LightStar 能访问资源对应的本地路径。
+- **计算与虚拟网络**通过 `pkg/virsh` 启动 `virsh --connect <URI>` 子进程，
+  查询或修改 libvirt 资源，并生成和解析 Domain、Network、Snapshot XML。
+- **宿主网络**由 `pkg/network` 结合系统命令和 sysfs 管理，涉及 Linux 网桥、
+  VLAN、VXLAN 和 SR-IOV。用于恢复的配置写入 `host.json`。
+- **目录存储与镜像**使用本地目录和 `datastores.json` 管理，磁盘文件操作依赖
+  文件系统和 `qemu-img`。存储包还保留了对原有 libvirt 存储池的兼容路径。
+
+节点需要能连接 libvirt，并能访问资源对应的本地路径。
 仅把 `-hyper` 改成远程 URI，不会自动把宿主网络操作和文件操作移到远程执行。
 
 ## 3. 服务启动与请求处理
 
 ### 3.1 启动顺序
 
-`cmd/lightstar/main.go` 的初始化顺序如下：
+**独立管理面**加载账号、节点注册表、环境定义、部署、网络分配、归属和任务记录，
+关闭本机 `localhost` 聚合，设置节点 TLS 和探测周期。随后启动集群过期扫描、节点探测
+及管理面 HTTP 服务。该进程无需访问节点的 libvirt socket 或磁盘目录。
 
-1. 解析监听地址、libvirt URI、配置/静态文件/证书目录等参数，初始化日志和指标采样。
-2. 加载 `service.SERVICE` 中的用户、会话、权限和自动化元数据，启动周期落盘。
-3. 加载任务记录，初始化计算与存储连接，导入已有编号目录池或创建默认目录数据存储。
-4. 加载自动启动注册表与宿主网络状态，初始化虚拟网络连接。
-5. 设置控制台连接地址、端口映射公开地址和证书，启动 HTTP 服务。
-6. 后台执行自动恢复，发送 systemd 就绪通知，等待进程信号。
+**节点进程**按以下顺序初始化。
 
-HTTP 服务与自动恢复并发启动，所以页面或存活检查可访问，并不代表 libvirt 与全部
-资源已恢复。`/api/health` 是公开存活接口；认证后的 `/api/v1/health` 还返回
-libvirt 检查结果，调用方需要检查其中的 `libvirt.ok`。
+1. 解析监听地址、libvirt URI、配置、静态资源及证书目录，初始化日志和宿主指标采样。
+2. 加载 `service.SERVICE`、任务和证据包索引，启动服务元数据周期保存。
+3. 连接计算和存储后端，导入编号目录池或创建默认数据存储，加载自动启动及宿主网络配置。
+4. 初始化网络、节点过期扫描、控制台和端口映射，启动节点 HTTP 服务。
+5. 若 `-cluster:listen` 非空，启动内嵌管理面。后台启动节点探测及宿主恢复。
+
+HTTP 监听与宿主恢复并发进行。`/api/health` 用于存活检查。节点认证后的
+`/api/v1/health` 还返回 `libvirt.ok`，调用方应在创建资源前检查。
 
 ### 3.2 请求链路
 
-请求进入服务后，依次完成身份识别、路由权限判断、适用的 GET 缓存查询和 handler
-执行。handler 再检查具体资源归属及 v1 scope，调用本地模块；响应后
-记录适用的写操作审计。WebSocket handler 还会检查控制台或 TCP 隧道目标的访问权限。
+- **聚合查询**。PolarStar 校验用户的接口访问权限，并发读取节点，合并本地管理记录，
+  过滤不可见资源。客户端应检查 `metadata.partial`、`metadata.stale`、`metadata.nodes`
+  及 `errors`。部分节点超时后返回的空列表不能证明资源已删除。
+- **单节点写入**。管理面解析节点与资源标识，检查调用者的操作权限、对象归属和节点
+  生命周期，再使用目标节点凭据调用节点 API。跨节点创建由第 5.5 节的编排流程协调。
+- **直连节点**。LightStar 独立认证并检查本地权限，调用本机资源模块。适用的写操作
+  写入审计。WebSocket 连接还需校验控制台或 TCP 目标。
+
+[管理面缓存](../pkg/http/api/cluster_cache.go)按节点和请求区分，可返回注明
+`stale` 的历史结果并后台刷新。
 
 传统 `/api/...` 的部分 GET 响应采用按用户及请求 URI 区分的短期内存缓存，过软过期
 时间后可先返回旧值并在后台刷新，硬过期后重新查询。`/api/` 下的写操作会使读缓存
-失效；`/api/v1/...`、上传和历史指标等路径不走该缓存。
+失效。`/api/v1/...`、上传和历史指标等路径不走该缓存。
 实现见[缓存策略](../pkg/http/cache.go)。
 
 ### 3.3 接口分工
 
-| 入口 | 职责 | 典型调用方 |
+| 监听端 | 路径 | 职责 |
 | --- | --- | --- |
-| `/ui`、`/static/...` | Dashboard 页面与静态资源 | 浏览器 |
-| `/api/instance`、`/api/network`、`/api/datastore` 等 | 原有虚拟化资源管理接口 | Dashboard、CLI |
-| `/api/v1/...` | Token、镜像/模板、项目环境、批量实例、状态、任务和事件 | AI Agent、自动化中心、CLI、CI |
-| `/ext/ws/...` | 图形控制台与 TCP 的 WebSocket 转发 | noVNC、WebSSH |
+| 两端分别提供 | `/ui`、`/static/…`、用户、令牌和审计 API | 加载对应 Dashboard，管理本端身份与审计记录 |
+| PolarStar | `/api/v1/nodes`、`/api/v1/nodes/{node}/…` | 注册、探测、节点生命周期、按节点代理 HTTP 或 WebSocket |
+| PolarStar | `/api/v1/cluster/…` | 跨节点资源、目录复制、参数和部署、网络、集群任务及可选 OpenLAN 接入 |
+| LightStar | `/api/v1/node/…` | 向管理面提供身份、事实、实例操作、单机环境与拓扑网段接口 |
+| LightStar | `/api/v1/instance`、`/api/v1/environment`、`/api/v1/task` 等 | 单机自动化、观察、诊断和清理 |
+| LightStar | `/api/instance`、`/api/network`、`/api/datastore`、`/ext/ws/…` 等 | 本地资源、控制台和 TCP 转发 |
 
-v1 在原有 API 旁增量提供自动化能力，现有资源操作继续复用传统 API。
-准确路径及 HTTP 方法以[路由注册](../pkg/http/server.go)和各 API 文件为准。
+具体路由见[管理面注册](../pkg/http/cluster_server.go)、[集群接口](../pkg/http/api/cluster.go)、
+[节点注册](../pkg/http/server.go)及[节点 v1 接口](../pkg/http/api/v1.go)。
 
 ## 4. 核心资源与持久化
 
 ### 4.1 数据归属
 
-| 数据 | 管理方与保存位置 | 说明 |
+| 信息 | 以哪一侧为准 | 关键关联 |
 | --- | --- | --- |
-| VM 定义、运行状态、快照、虚拟网络 | libvirt/QEMU 及其配置目录 | LightStar 查询和操作这些资源 |
-| 编号目录数据存储 | `datastores.json` + `/lightstar/datastore/<ID>/` | 显示别名如 `datastore@01` |
-| 镜像、实例磁盘、seed ISO | 数据存储中的实际文件 | 必须保留路径，并与 QEMU 看到的路径一致 |
-| 用户、会话、权限 | 配置目录中的 JSON | LightStar 管理面的状态 |
-| 镜像目录、模板、环境、实例附加信息 | 配置目录中的 JSON | 将自动化定义与实际 libvirt 资源关联 |
-| 指标、事件、端口转发、读缓存、幂等记录 | 进程内存 | 进程重启后需要重新采样、查询或创建 |
+| 环境参数和版本 | PolarStar | 参数名用于寻址，定义 ID 区分同名重建，版本号说明创建时的配置版本 |
+| 部署、成员、放置、回收时间 | PolarStar | 部署名定位一次运行，`members[].node` 和 `members[].instance` 定位节点及域 UUID |
+| 管理面上的资源访问策略 | PolarStar | 资源类型、节点、资源 ID 或名称。环境定义和部署各自保存策略 |
+| 节点环境、目录、标签、SSH 配置 | LightStar | 单机环境关联一个实例 UUID，本机附加元数据按实例名称读取 |
+| VM、快照、网络、磁盘和卷 | 节点的 libvirt、宿主网络与实际文件 | 域 XML、网段 ID、VNI、磁盘路径及 backing chain |
+| 节点事实与聚合响应 | 由当前观测和缓存生成 | 检查每个节点的采样时间、错误与缓存状态 |
 
-镜像目录保存文件的注册信息和校验数据；模板引用镜像并提供 CPU、内存、克隆方式和
-初始用户等默认值；实例元数据补充标签、所有者与手工 SSH 地址；项目环境记录模板、
-Git 项目、SSH 公钥、所有者及已创建的实例标识。
+[数据模型设计](data-model.md)用一套参数部署两台虚拟机，说明记录怎样关联、
+如何追踪一次创建、哪些状态重启后会改变。
 
 ### 4.2 配置文件
 
-配置根目录由 `-conf` 指定，服务默认使用 `/etc/lightstar`：
+路径相对各进程的 `-conf`。两端共用[加载代码](../pkg/service/service.go)，下面按
+业务职责归类。内嵌模式中同一个目录可以同时存在两份 `environments.json`。
 
-| 文件 | 内容 |
-| --- | --- |
-| `auth.json` | 用户、密码凭据、角色、实例分配与认证版本 |
-| `permission.json` | 非管理员的路由访问规则 |
-| `session.json` | 不透明登录会话及有效期 |
-| `history.json` | 审计历史 |
-| `tokens.json` | API Token 元数据、哈希、scope 与有效期 |
-| `instances.json` | 实例标签、所有者及 SSH 等附加信息 |
-| `images.json`、`templates.json` | 镜像与实例模板目录 |
-| `environments.json` | 项目环境记录 |
-| `secrets.json`、`secret.key` | 加密的 deploy key 与本地加密主密钥 |
-| `catalog.json`、`catalog.key` | 加密的 Codex 认证、DeepSeek 后端 API Key、服务器地址、模型/思考模式和默认认证项（引导前只同步默认项到客户机 home）与本地加密主密钥 |
-| `tasks.json` | 后台任务状态、进度和结果 |
-| `bundles/` | 证据包目录（manifest、日志、XML、截图），可用 `-bundle:dir` 或 `LIGHTSTAR_BUNDLE_DIR` 迁移 |
-| `datastores.json` | 本地目录数据存储注册表 |
-| `host.json` | 需要恢复的宿主网络与 SR-IOV 状态 |
-| `autostart.json`、`autostart-progress.json` | 自动启动资源、宿主启动标识与恢复进度 |
+| 归属 | 文件或目录 | 用途 |
+| --- | --- | --- |
+| 管理面 | `cluster/nodes.json`、`cluster/cluster.key`、`cluster/openlan.enc` | 注册配置、节点调用凭据和可选的 OpenLAN 连接 |
+| 管理面 | `cluster/environment-definitions.json`、`cluster/environments.json` | 可复用参数和实际部署，后者还保存成员及私网分配 |
+| 管理面 | `cluster/networks.json`、`cluster/owners.json` | 独立共享 VXLAN 和资源归属 |
+| 各身份目录 | `auth.json`、`session.json`、`tokens.json`、`history.json` | 身份、授权和审计。节点另用 `permission.json` 管理本地路由权限 |
+| 各进程 | `tasks.json`、`cluster/node-id` | 本进程任务、持久化的本地身份标识 |
+| 各身份目录 | `catalog.json`、`catalog.key` | 按账号管理的 Agent 认证和配置 |
+| 节点 | `images.json`、`templates.json`、`secrets.json`、`secret.key` | 镜像、模板和部署密钥 |
+| 节点 | `environments.json`、`instances.json` | 单机项目环境、实例附加信息 |
+| 节点 | `datastores.json`、`host.json`、`autostart.json`、`autostart-progress.json` | 目录池、宿主网络、自动启动顺序和进度 |
+| 节点 | `bundles/` | 证据包，可通过 `-bundle:dir` 或 `LIGHTSTAR_BUNDLE_DIR` 指定其他目录 |
 
-元数据在进程中维护，部分变更立即保存，`service` 还每两秒保存会话、历史、Token、
-镜像、模板和环境。文件间没有统一数据库事务；恢复与迁移需要同时考虑配置文件、
-磁盘数据和 libvirt 定义。`secrets.json` 与 `secret.key` 应成对备份；`catalog.json` 与
-`catalog.key` 也应成对备份。
+备份时保存各端实际使用的文件和配套密钥。恢复原节点时保留 `cluster/node-id`，
+再对照管理面的注册身份、成员 UUID 和网络分配。每个进程需要独立的写入目录。
+配置、libvirt 定义和磁盘应在同一维护窗口备份。
 
 ### 4.3 存储布局与迁移
 
@@ -285,7 +341,7 @@ Git 项目、SSH 公钥、所有者及已创建的实例标识。
 
 启动时会导入符合编号和路径规则的已有 libvirt 目录池，保留 UUID 和磁盘路径。
 目录池注册表还记录移除状态，避免旧 libvirt 定义在重启后重新引入已删除的数据存储。
-Linked clone 依赖源镜像作为 backing file，迁移时必须保留依赖链；full clone
+Linked clone 依赖源镜像作为 backing file，迁移时必须保留依赖链。full clone
 复制为独立磁盘。实现见[目录注册](../pkg/storage/directory.go)和
 [镜像操作](../pkg/storage/image.go)。
 
@@ -295,65 +351,69 @@ Linked clone 依赖源镜像作为 backing file，迁移时必须保留依赖链
 
 1. API 校验认证、权限、标签与模板引用，读取模板及其镜像元数据。
 2. 应用模板默认资源和克隆方式，检查目标数据存储与源文件。
-3. 使用文件操作或 `qemu-img` 创建实例磁盘；有 cloud-init 配置时生成 NoCloud seed ISO。
+3. 使用文件操作或 `qemu-img` 创建实例磁盘。有 cloud-init 配置时生成 NoCloud seed ISO。
 4. 构造 Domain XML，通过 `virsh` 定义实例，并按请求决定是否启动。
-5. 保存实例标签和所有者；v1 创建发布事件并返回结果。批量创建通过后台任务执行。
+5. 保存实例标签和所有者。v1 创建发布事件并返回结果。批量创建通过后台任务执行。
 
-单实例创建仍是同步操作；批量 API 的 task ID 用于轮询进度，不表示所有创建接口都
-进入持久化任务队列。实现见[实例编排](../pkg/http/api/create.go)、
-[v1 实例](../pkg/http/api/v1_instance.go)和[镜像与模板](../pkg/http/api/v1_catalog.go)。
+[单实例创建](../pkg/http/api/v1_instance.go)默认同步，可通过 `?async=true` 或
+请求体的 `async` 字段提交后台任务。批量创建使用后台任务。节点的单实例创建支持
+`Idempotency-Key`，缓存保存在进程内。实现见[实例编排](../pkg/http/api/create.go)
+和[镜像与模板](../pkg/http/api/v1_catalog.go)。
 
-### 5.2 创建项目环境
+### 5.2 节点创建项目环境
 
-1. 管理员生成服务端 deploy key，将公钥登记到 Git 仓库；API 仅返回公钥等元信息。
-2. 创建请求指定模板、项目 URL/ref、Secret 引用和用户 SSH 公钥。
+直连节点可通过 `POST /api/v1/environment?async=true` 提交任务。管理面调用
+`POST /api/v1/node/automation/environments` 时同步等待节点返回成员的实例标识。
+
+1. 私有仓库可使用 deploy key，先在仓库登记公钥。
+2. 创建请求指定模板或镜像、项目 URL/ref、必要的 Secret 引用和用户 SSH 公钥。
 3. 服务端调用 `git ls-remote` 预检仓库访问，并生成用于克隆和可选 `postCreate`
    命令的 cloud-config。
 4. 复用实例创建逻辑，将用户公钥、项目引导数据和必要的 deploy key 写入 seed ISO，
    定义并启动客户机。
-5. 保存环境与实例关联并返回初始接入信息；环境记录保存失败时尝试清理已创建的客户机。
+5. 保存环境与实例关联并返回初始接入信息。环境记录保存失败时尝试清理已创建的客户机。
    `POST /api/v1/environment/{name}/clone` 按已有环境记录重放同一套创建参数（模板/镜像、
    clone 方式、项目与凭据、SSH 公钥），只替换名字并使用新的客户机与引导运行。
-6. 客户机首次启动执行 cloud-init，克隆项目并运行初始化命令；deploy key 安装到登录
+6. 客户机首次启动执行 cloud-init，克隆项目并运行初始化命令。deploy key 安装到登录
    用户的 `~/.ssh/lightstar_deploy_key`（独立自动化仓库单独 key 为
    `lightstar_auto_deploy_key`）并保留，仅清理 `/var/lib/lightstar-bootstrap` 下的
    暂存副本。若镜像/模板里已带有非空的仓库目标路径，引导
    脚本先把它移到 `<路径>.bak-<UTC 时间戳>` 再克隆，避免 `git clone` 因目标目录已
    存在而失败。
 7. 实例 XML 为每个客户机声明 `<serial type='pty'><log file='...'/></serial>`，
-   串口输出落盘到数据存储目录下的 `<guest>/console.log`；引导脚本把克隆与
+   串口输出落盘到数据存储目录下的 `<guest>/console.log`。引导脚本把克隆与
    `postCreate` 的输出和阶段标记（`== star-bootstrap stage=... state=... rc=...`）
    写到串口，同时在客户机内保留 `/var/log/star-bootstrap.log` 供 SSH 查看。
    `GET /api/v1/environment/{name}/log` 读取宿主侧 console.log 并解析出阶段与
    日志尾段，`starctl environment log` 和 Dashboard 的「引导日志」复用同一接口。
-   这些命令在环境任务结束之后才执行，因此任务状态读不到它们的结果；读取过程不依赖
+   命令在客户机启动后执行，创建任务不等待它们完成。读取过程不依赖
    客户机内的 agent 或 SSH。
    引导脚本会把 `post-create.sh` 和 `BOOT_USER/BOOT_REPO/BOOT_LOG` 保存在客户机
-   `/var/lib/lightstar-bootstrap`；诊断面板的「重新引导」（`POST .../bootstrap/rerun`）
+   `/var/lib/lightstar-bootstrap`。诊断面板的「重新引导」（`POST .../bootstrap/rerun`）
    由服务端按环境记录重建同一份引导脚本，连同 deploy key/known_hosts 暂存内容通过
-   qemu-guest-agent 在客户机内重跑：已有完整工作区直接复用，缺失时才重新 clone，
+   qemu-guest-agent 在客户机内重跑。已有完整工作区直接复用，缺失时才重新 clone，
    并沿用同样的 start/stage/end 标记发布 transcript，因此引导日志与 verdict 会随
    重新引导更新。
 
-部署私钥在服务端加密保存，但会进入 seed ISO 和客户机初始化数据；它并非从不离开
-服务端。删除客户机内的临时文件也不等于抹除 ISO 或 cloud-init 缓存中的副本，需按
+部署私钥在服务端加密保存，引导时会进入 seed ISO 和客户机初始化数据。
+删除客户机内的临时文件也不等于抹除 ISO 或 cloud-init 缓存中的副本，需按
 凭据材料保护相关磁盘。实现见[环境 API](../pkg/http/api/v1_environment.go)、
 [项目引导](../pkg/bootstrap/bootstrap.go)和[cloud-init](../pkg/cloudinit/cloudinit.go)。
 
 ### 5.3 就绪检测、SSH 与端口映射
 
 状态 API 优先通过 guest agent 获取 IP，回退到 DHCP 租约，探测 TCP 22 端口。
-当前 `ready` 表示实例运行、已发现 IP 且 SSH TCP 可达；它不确认用户认证成功，也
-不确认 Git 克隆或 `postCreate` 已执行完毕；需要确认时读取引导日志（见 5.2 第 7 步）。
+当前 `ready` 表示实例运行、已发现 IP 且 SSH TCP 可达。它不确认用户认证成功，也
+不确认 Git 克隆或 `postCreate` 已执行完毕。需要确认时读取引导日志（见 5.2 第 7 步）。
 客户机详情页的「控制台日志」和 `GET /api/v1/instance/{id}/console-log` 读取同一个
 宿主侧 console.log 尾段（默认 128 KiB，可用 `?bytes=` 调整），但不解析引导阶段，
-主要用于排查客户机启动失败；只有客户机所有者或管理员可以读取。
+主要用于排查客户机启动失败。只有客户机所有者或管理员可以读取。
 
 SSH 信息 API 还支持为没有 cloud-init 的实例登记手工地址。WebSSH 在浏览器中
-处理 SSH 协议（密码或私钥登录：Ed25519/RSA 私钥在浏览器内解析并签名，只把公钥
-与签名发到会话里，私钥不上送服务端），服务端通过 WebSocket 转发 TCP 字节，并
+处理 SSH 协议，支持密码或私钥登录。Ed25519/RSA 私钥在浏览器内解析并签名，
+只把公钥与签名发到会话里。服务端通过 WebSocket 转发 TCP 字节，并
 限制目标为当前用户可访问的客户机地址。用户态端口映射由 `pkg/portmap` 维护 TCP listener，默认绑定 `0.0.0.0`
-（所有网卡），每个映射也可选择 `127.0.0.1` 或某个宿主网卡地址；配置
+（所有网卡），每个映射也可选择 `127.0.0.1` 或某个宿主网卡地址。配置
 `-public:host` / `LIGHTSTAR_PUBLIC_HOST` 只改变返回的连接地址。映射保存在
 内存中，服务重启后需要重新创建。
 
@@ -363,91 +423,116 @@ SSH 信息 API 还支持为没有 cloud-init 的实例登记手工地址。WebSS
 ### 5.4 宿主重启后的恢复
 
 自动恢复等待 libvirt 可用，首次运行导入原有自动启动配置，并关闭对应 libvirt
-自动启动标志，由 LightStar 控制启动顺序：**宿主网络 → 数据存储 → 虚拟网络 → 客户机**。
+自动启动标志，由 LightStar 按 **宿主网络 → 数据存储 → 虚拟网络 → 客户机** 的顺序启动。
 
 恢复使用宿主 boot ID 区分宿主重启与同一次启动内的服务重启。同一次宿主启动中
-重启服务不会重新拉起用户主动关机的客户机；首次导入只登记配置，后续宿主重启
+重启服务不会重新拉起用户主动关机的客户机。首次导入只登记配置，后续宿主重启
 才应用资源自动启动。恢复记录已完成的资源步骤，并重试失败的恢复过程。
 实现见[自动恢复](../pkg/autostart/run.go)与[进度记录](../pkg/autostart/progress.go)。
 
+### 5.5 跨节点部署与回收
+
+1. **保存参数**。通过 `/api/v1/cluster/envs` 保存可复用配置，保存和克隆只产生
+   参数记录。每次部署独立命名，保留来源定义的 ID 和版本。删除参数保留已有部署。
+2. **选点**。管理面解析 Git 清单、已保存参数与本次覆盖，或使用调用者提交的完整
+   参数副本。允许指定默认节点或逐成员指定节点。自动选择会考虑节点状态、目录、
+   架构和能力。无私网且模板未选共享 VXLAN 时，成员必须共用一个节点。
+3. **分配网络**。每次部署可指定最多 3 张私网，管理面分配 VNI、静态 IP 和网段。
+   共享 VXLAN 则使用独立的网络记录。节点负责配置实际网桥、隧道和转发表。
+   详见[VXLAN Mesh](vxlan-mesh.md)和[网络分配模型](data-model.md#4-网络和地址分配)。
+4. **执行与观察**。管理面记录 `ct-` 任务和部署，返回 HTTP 202。后台准备网段，
+   逐个调用节点创建环境，记录实例 UUID、成员状态和进度。任务完成后仍需读取部署
+   详情及各成员的引导状态。客户机脚本失败时可保留现场排查。
+5. **回收**。项目环境默认有效期 365 天，支持续期。管理面负责整个部署的有效期，
+   节点成员没有第二份到期时间。手动删除和到期回收先核验成员，清理节点环境，再
+   清理私网或释放共享 IP，最后移除部署记录。失败时查看任务、成员和网段状态。
+
+独立 `polarstar` 启动[集群回收器](../pkg/http/api/cluster_environment_janitor.go)，
+`lightstar` 启动[节点回收器](../pkg/http/api/v1_instance_reclaim.go)。两者默认间隔
+30 秒，`-janitor=0` 关闭相应扫描。**内嵌管理面目前只启动节点回收器**，需要自动回收
+集群部署时应使用独立 PolarStar。
+
 ## 6. 认证与权限
 
-认证入口支持 Bearer Token、Cookie 会话与 HTTP Basic。用户有 `admin`、`guest`
-两种角色；普通用户受路由规则与实例分配限制，v1 Token 还受到 scope 和有效期约束。
-scope 在具体 handler 内判定：实例写接口要 `instance:rw`，镜像注册/删除要
-`image:rw`，模板创建/删除要 `template:rw`，deploy-key secret 读取要 `secret:r`、
-创建/删除要 `secret:rw`，Token 管理要 `admin` scope；`admin` scope 覆盖全部资源，
-镜像/模板读取对已认证身份开放。`GET /api/v1/token/self` 返回调用方 Token 的名称、
-owner、scope 与有效期，供 CI 自检。创建 Token 时可用权限组预设
-`instance-read`/`instance-write`（客户机实例读/读写）、`catalog-read`/`catalog-write`（模板、
-镜像与部署密钥读/读写）和 `node-service`（集群 manager 所需的 node scope 全量），
-服务端展开为细粒度 scope 后存储；旧标识符
-`ci-read`/`ci-write`/`admin-read`/`admin-write` 仍作为兼容别名接受。这组预设是 AI
-控制循环与 CI 的最小权限入口，Dashboard 只显示对应的能力名称。
-密码凭据使用哈希保存，Token 明文仅在创建时返回，会话关联认证版本，使账号权限或
-密码变更能够使旧会话失效。具体规则见[Dashboard 权限说明](dashboard.zh-CN.md)。
+**设计约束是 PolarStar 的用户权限只在管理面生效。PolarStar 统一使用每台 LightStar
+签发的 Admin Token 管理该节点。** 两端分别管理账号、角色、令牌、会话与资源归属。
+PolarStar 用户无需在节点上拥有同名账号。管理面授权成功只允许执行本次已核准的操作。
 
-跨节点的身份与多节点管理不属于本服务的职责；需要统一管理多个 LightStar 节点时
-使用 PolarStar，见[多节点管理](multi-node-management.md)。
+| 请求 | 谁做授权决定 | 执行身份与记录 |
+| --- | --- | --- |
+| 用户、CI 或 SDK 访问 PolarStar | PolarStar 检查角色、scope、资源归属、共享范围和目标节点 | 管理面记录真实操作者、动作、节点、对象和结果 |
+| PolarStar 调用 LightStar | 管理面先校验动作和具体对象，节点校验本地 Admin Token 和资源约束 | HTTP、代理和 WebSocket 只使用目标节点的管理员凭据。节点记录本地调用身份，可用请求 ID 关联 |
+| 用户直连 LightStar | LightStar 检查本地账号、令牌权限和实例分配 | 节点独立审计，管理面授权不产生本地登录权 |
 
-写 API、认证和控制台等操作形成审计记录，包含用户或 Token 名、动作、目标、
-HTTP 状态和结果。Token、密码和项目初始化内容需要经过相应脱敏处理；实现入口见
-[审计模块](../pkg/http/audit.go)与[认证工具](../pkg/http/api/utils.go)。
+管理面不得向节点透传用户的认证头、Cookie、角色或共享规则，也不能将管理面
+`owner` 写成节点权限。节点返回的资源标识用于关联管理面记录。同名用户或节点上的
+公开标记不能直接给管理面用户授权。管理面变更归属或共享时只更新管理面记录。
+节点管理员令牌保存在服务端，禁止返回浏览器或写入日志。
+
+[节点凭据校验](../pkg/http/api/cluster_token.go)通过 `GET /api/v1/token/self` 核实
+`admin` scope，覆盖编排、代理、镜像传输和 WebSocket。仅有 `node-service` 权限组
+或旧式 Basic 凭据时无法执行节点操作。登录管理面的身份只用于本端授权和审计。
+节点独立决定资源的本地归属，跨端通过节点、UUID、环境标签与网络分配 ID 核对对象。
+升级时需[核对存量账号与资源映射](data-model.md#身份隔离与升级)。
+
+两端的用户入口支持 Bearer Token、会话及 HTTP Basic。访问令牌的明文仅在创建时返回，
+签发端保存哈希，`GET /api/v1/token/self` 可查看调用令牌的权限和有效期。
+具体实现见[API 权限说明](api-permissions.md)、[审计模块](../pkg/http/audit.go)、
+[HTTP 代理](../pkg/http/api/cluster_proxy.go)和[WebSocket 代理](../pkg/http/cluster_ws.go)。
 
 ## 7. 部署与运行依赖
 
 | 方式 | 服务与 libvirt 的关系 | 目录与网络要求 |
 | --- | --- | --- |
-| 原生安装 | systemd 启动服务，默认连接 `qemu:///system` | 分发静态资源、配置和证书，提供系统工具与文件访问权限 |
-| Compose 仅客户端 | LightStar 容器连接宿主 libvirt socket | 挂载配置、数据和 socket；使用 host 网络及所需网络管理权限 |
-| Compose 完整测试栈 | LightStar 与 libvirtd/QEMU 两个容器 | 共享 socket，磁盘路径一致；libvirtd 需要 KVM/TUN 与特权配置 |
+| 独立 PolarStar | 通过节点 API 工作 | 持久化管理面配置，保证能访问各节点。读取 Git 清单需要 Git，远程接入可选 [OpenLAN](openlan.md) |
+| 原生 LightStar | systemd 启动服务，默认连接 `qemu:///system` | 分发静态资源、配置和证书，提供系统工具与文件访问权限 |
+| Compose 仅客户端 | LightStar 容器连接宿主 libvirt socket | 挂载配置、数据和 socket。使用 host 网络及所需网络管理权限 |
+| Compose 完整测试栈 | LightStar 与 libvirtd/QEMU 两个容器 | 共享 socket，磁盘路径一致。libvirtd 需要 KVM/TUN 与特权配置 |
 | Kubernetes 示例 | 按清单部署相关容器 | 仍依赖宿主虚拟化能力、网络权限和持久卷，不改变单进程管理模型 |
 
-服务默认监听 `0.0.0.0:10010`。原生启动按 `-crt:dir` 配置证书路径；容器入口脚本
+LightStar 默认监听 `0.0.0.0:10010`，PolarStar 默认监听 `0.0.0.0:10011`。
+同机运行独立管理面时，给节点传 `-cluster:listen=`，容器可设
+`LIGHTSTAR_CLUSTER_LISTEN=off`，避免争用端口。原生启动按 `-crt:dir` 配置证书路径。容器入口脚本
 在存在可用的 `crt`、`key` 时传入证书目录。静态资源和原生配置分别由
 `-static:dir`、`-conf` 指定，容器环境变量由入口脚本转换成启动参数。
 
-核心运行依赖包括 `virsh`、可连接的 libvirt/QEMU、`qemu-img` 与宿主网络工具。
+LightStar 节点的核心运行依赖包括 `virsh`、可连接的 libvirt/QEMU、`qemu-img` 与宿主网络工具。
 项目预检和初始化还需要 `git`、SSH 工具和用于 seed ISO 的
-`genisoimage` / `mkisofs` / `xorriso`；自动注入配置的客户机镜像需要 cloud-init，
+`genisoimage` / `mkisofs` / `xorriso`。自动注入配置的客户机镜像需要 cloud-init，
 SSH 接入需要 sshd，guest agent 可改善地址发现。
 
 磁盘路径必须在 LightStar 与 QEMU 所在环境中一致且可访问。采用容器化 libvirtd 时，
-还需持久化其虚拟机/网络定义目录；只保留 LightStar 配置卷不足以恢复完整系统。
+还需持久化其虚拟机/网络定义目录。只保留 LightStar 配置卷不足以恢复完整系统。
 操作步骤见[容器指南](../docker/README.zh-CN.md)、
 [原生安装](../dist/README.zh-CN.md)和[Kubernetes 示例](../deploy/k8s/README.zh-CN.md)。
 
 ## 8. 可观测性与当前边界
 
 `pkg/metrics` 每 30 秒采样宿主 CPU 与物理网卡速率，在内存中保留 24 小时，供
-`/api/hyper/history` 查询；同一周期内用一次 `virsh domstats`（含 `--block`）
+`/api/hyper/history` 查询。同一周期内用一次 `virsh domstats`（含 `--block`）
 采集全部活动客户机的 CPU 时间、balloon 内存与块设备吞吐，最新值供
 `/api/instance/usage` 查询，每台客户机最近 1 小时的序列供
-`/api/instance/usage/history` 查询（只保存在内存，不落盘）；宿主历史还会在每个
-采样点记录所有客户机磁盘吞吐的合计值，供性能卡片使用。事件由内存总线分发，
-通过 SSE 输出最近事件和后续通知；
-它们用于提示客户端重新读取资源状态，不是持久化消息日志。
+`/api/instance/usage/history` 查询（只保存在内存，不落盘）。宿主历史还会在每个
+采样点记录所有客户机磁盘吞吐的合计值，供性能卡片使用。
 
-任务记录写入 `tasks.json`，可在重启后查询既有记录，但执行中的 goroutine 不会
-随文件恢复为工作流。各节点使用自己的 JSON 状态和进程锁，多实例共享配置目录
-并不构成可并发写入的高可用部署。
-
-面向 AI 的自动化测试所依赖的事实层已经落地，但边界需要明确：`diagnostics` 只给
-环境侧判定与稳定词表，`logs` 提供带 SHA-256 的日志索引，`diff` 给出持久化/运行态
-漂移，`bundle` 保存可校验的证据包，事件流带水位可续传；这些接口都是**只读事实**。
-测试是否通过、失败的业务归因、发布/回滚决策属于上层 AI 控制循环与交付门禁，不能
-由 LightStar 或模型自我批准；写行动则必须通过 Token scope、资源归属和审计校验。
-当前事实层仍以单节点、内存事件与本地 JSON 为主，跨节点统一事实和事务回滚由上层
-平台补齐，设计见 [AI 原生测试与交付架构](ai-native-test-delivery.md)。
-
-路线图中的 TTL 自动回收、配额、多租户和 Prometheus 等能力，不能仅根据规划
-文字视为已实现。跨节点调度也不在当前实现中；宿主指标有 24 小时历史，客户机
-指标只在内存中保留最近 1 小时，两者都没有接入 Prometheus 等外部时序系统。后续设计以
-[产品路线图](product-roadmap.md)为依据，现状以代码与测试为依据。
+- **可重建的观察结果**。节点事件通过 SSE 发布，最近事件和水位只在进程内有效。
+  管理面探测和聚合缓存也保存在内存中。断线或重启后应按节点、实例 UUID 和部署名
+  重新读取状态。
+- **分步写入及故障恢复**。管理面与节点各自保存任务。重启将未完成任务标为
+  `failed`，错误码为 `interrupted`。远端动作可能已经成功，需要核实后再重试。
+  部署创建失败会尝试清理，保留的 `partial` 记录需要逐项核验。共享网络更新在返回前保存新状态，
+  写入失败会恢复原值。详见
+  [过期、删除与故障恢复](data-model.md#7-过期删除与故障恢复)。
+- **持久化范围**。管理面和节点使用进程内锁，不能通过多进程共享配置目录实现并发写。
+  LightStar 启动周期保存，独立 PolarStar 入口未启动同一循环，审计等依赖定期刷新的
+  数据需要单独核实落盘情况。
+- **选点范围**。目前支持按成员选择节点、按架构和目录匹配节点、跨节点部署及回收。
+  容量提示不能保证资源预留成功，最终结果取决于节点执行。后续规划见[产品路线图](product-roadmap.md)。
 
 ## 9. 开发与验证入口
 
-构建要求为 Go 1.26 或更新版本。`make starctl` 构建 CLI，`make bin` 打包
+构建工具链见 [go.mod](../go.mod)。可用 `go build -mod=vendor ./cmd/polarstar ./cmd/lightstar`
+验证两端编译。`make starctl` 构建 CLI，`make bin` 打包
 原生服务与客户端，`make image` 构建 LightStar 和 libvirtd 镜像。
 
 `go test ./...` 运行 Go 测试。端到端测试通过真实 LightStar HTTP 服务验证资源
@@ -455,6 +540,6 @@ SSH 接入需要 sshd，guest agent 可改善地址发现。
 `tests/automation.sh`。这些场景需要测试宿主，会创建和删除临时虚拟化资源，
 配置与覆盖范围见[测试指南](../tests/README.zh-CN.md)。
 
-修改接口时同时检查 handler、`schema`、CLI 与 Dashboard 的调用；修改持久化时
-检查首次加载、已有配置兼容和重启恢复；修改磁盘与网络时使用相关端到端场景验证
-底层状态。文档导航见[文档索引](README.md)。
+修改接口时同时检查 handler、`schema`、CLI、SDK 与 Dashboard 的调用。修改持久化时
+检查首次加载、已有配置兼容和重启恢复。修改磁盘与网络时使用相关端到端场景验证
+底层状态。相关测试见[数据模型验证](data-model.md#8-设计约束与验证)。文档导航见[文档索引](README.md)。

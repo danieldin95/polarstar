@@ -52,12 +52,13 @@ type NodeCapacity struct {
 // ClusterNode is a registered remote node. Token is write-only: the registry
 // encrypts it at rest and every response blanks it.
 type ClusterNode struct {
-	Name    string `json:"name"`
-	Owner   string `json:"owner,omitempty"`
-	Public  bool   `json:"public,omitempty"`
-	URL     string `json:"url"`
-	NodeID  string `json:"nodeId,omitempty"`
-	TokenID string `json:"tokenId,omitempty"`
+	AccessVersion string `json:"accessVersion,omitempty"`
+	Name          string `json:"name"`
+	Owner         string `json:"owner,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	URL           string `json:"url"`
+	NodeID        string `json:"nodeId,omitempty"`
+	TokenID       string `json:"tokenId,omitempty"`
 	// AuthType selects the credential the manager sends: service_token
 	// (default, Bearer) or legacy_basic (2.0.1 nodes, read-only).
 	AuthType string `json:"authType,omitempty"`
@@ -255,9 +256,12 @@ const ClusterManagerNode = "PolarStar"
 
 // ClusterNetwork is one network in the aggregated cluster view.
 type ClusterNetwork struct {
-	Node   string `json:"node"`
-	Owner  string `json:"owner,omitempty"`
-	Public bool   `json:"public,omitempty"`
+	Version       string `json:"version,omitempty"`
+	Node          string `json:"node"`
+	Owner         string `json:"owner,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	AccessVersion string `json:"accessVersion,omitempty"`
+	SharedTo      string `json:"sharedTo,omitempty"`
 	Network
 	Managed  bool                 `json:"managed,omitempty"`
 	Provider string               `json:"provider,omitempty"`
@@ -279,9 +283,11 @@ type ListClusterNetwork struct {
 
 // ClusterDataStore is one datastore in the aggregated cluster view.
 type ClusterDataStore struct {
-	Node   string `json:"node"`
-	Owner  string `json:"owner,omitempty"`
-	Public bool   `json:"public,omitempty"`
+	Node          string `json:"node"`
+	Owner         string `json:"owner,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	AccessVersion string `json:"accessVersion,omitempty"`
+	SharedTo      string `json:"sharedTo,omitempty"`
 	DataStore
 }
 
@@ -325,6 +331,7 @@ type ClusterNetworkUpdate struct {
 // Managed items are owned by the manager (Phase A cluster environments);
 // unmanaged items are node-local Automation environments.
 type ClusterEnvironment struct {
+	SharedTo    string           `json:"sharedTo,omitempty"`
 	EnvRevision int              `json:"envRevision,omitempty"`
 	Detached    bool             `json:"detached,omitempty"`
 	Bootstrap   *BootstrapStatus `json:"bootstrap,omitempty"`
@@ -348,9 +355,11 @@ type ListClusterEnvironment struct {
 
 // ClusterTemplate is one template in the aggregated catalog view.
 type ClusterTemplate struct {
-	Node   string `json:"node"`
-	Owner  string `json:"owner,omitempty"`
-	Public bool   `json:"public,omitempty"`
+	Node          string `json:"node"`
+	Owner         string `json:"owner,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	AccessVersion string `json:"accessVersion,omitempty"`
+	SharedTo      string `json:"sharedTo,omitempty"`
 	Template
 }
 
@@ -363,9 +372,11 @@ type ListClusterTemplate struct {
 
 // ClusterImage is one image in the aggregated catalog view.
 type ClusterImage struct {
-	Node   string `json:"node"`
-	Owner  string `json:"owner,omitempty"`
-	Public bool   `json:"public,omitempty"`
+	Node          string `json:"node"`
+	Owner         string `json:"owner,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	AccessVersion string `json:"accessVersion,omitempty"`
+	SharedTo      string `json:"sharedTo,omitempty"`
 	Image
 }
 
@@ -378,9 +389,11 @@ type ListClusterImage struct {
 
 // ClusterSecret is one deploy key in the aggregated catalog view.
 type ClusterSecret struct {
-	Node   string `json:"node"`
-	Owner  string `json:"owner,omitempty"`
-	Public bool   `json:"public,omitempty"`
+	Node          string `json:"node"`
+	Owner         string `json:"owner,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	AccessVersion string `json:"accessVersion,omitempty"`
+	SharedTo      string `json:"sharedTo,omitempty"`
 	Secret
 }
 

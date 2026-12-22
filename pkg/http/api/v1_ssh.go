@@ -431,16 +431,6 @@ func (SshV1) SetAddress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	dom := AccessInstance(w, r, id)
-	if dom == nil {
-		return
-	}
-	defer dom.Free()
-	inst := compute.NewInstance(*dom)
-	if !canManageSSHAddress(user, inst) {
-		ErrorJson(w, http.StatusForbidden, "forbidden", "only the owner or an administrator can set the SSH address")
-		return
-	}
 	req := sshAddressRequest{}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
@@ -464,18 +454,27 @@ func (SshV1) SetAddress(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_user", "invalid SSH user")
 		return
 	}
+	dom := AccessInstance(w, r, id)
+	if dom == nil {
+		return
+	}
+	defer dom.Free()
+	if !beginGuestMetadata(w, id, dom) {
+		return
+	}
+	defer releaseGuest(dom)
+	inst := compute.NewInstance(*dom)
+	if !canManageSSHAddress(user, inst) {
+		ErrorJson(w, http.StatusForbidden, "forbidden", "only the owner or an administrator can set the SSH address")
+		return
+	}
 	if service.SERVICE.Meta == nil {
 		ErrorJson(w, http.StatusServiceUnavailable, "meta_store", "instance metadata is not available")
 		return
 	}
-	meta := service.InstanceMeta{Name: inst.Name}
-	if old, ok := service.SERVICE.Meta.Get(inst.Name); ok {
-		meta = old
-	}
-	meta.Name = inst.Name
-	meta.SSHAddress = &schema.SSHAddress{Host: host, Port: port, User: loginUser}
-	if err := service.SERVICE.Meta.Set(meta); err != nil {
-		ErrorJson(w, http.StatusInternalServerError, "meta_store", err.Error())
+	if !patchGuestMetadata(w, r, inst.Name, "", func(meta *service.InstanceMeta) {
+		meta.SSHAddress = &schema.SSHAddress{Host: host, Port: port, User: loginUser}
+	}) {
 		return
 	}
 	ResponseJson(w, sshInfoFor(dom))
@@ -494,6 +493,10 @@ func (SshV1) ClearAddress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dom.Free()
+	if !beginGuestMetadata(w, id, dom) {
+		return
+	}
+	defer releaseGuest(dom)
 	inst := compute.NewInstance(*dom)
 	if !canManageSSHAddress(user, inst) {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "only the owner or an administrator can clear the SSH address")
@@ -501,9 +504,7 @@ func (SshV1) ClearAddress(w http.ResponseWriter, r *http.Request) {
 	}
 	if service.SERVICE.Meta != nil {
 		if meta, ok := service.SERVICE.Meta.Get(inst.Name); ok && meta.SSHAddress != nil {
-			meta.SSHAddress = nil
-			if err := service.SERVICE.Meta.Set(meta); err != nil {
-				ErrorJson(w, http.StatusInternalServerError, "meta_store", err.Error())
+			if !patchGuestMetadata(w, r, inst.Name, "", func(meta *service.InstanceMeta) { meta.SSHAddress = nil }) {
 				return
 			}
 		}

@@ -1,3 +1,4 @@
+import {bindVisibility, readVisibility} from "../common/visibility.js";
 import {Widget} from "../widget.js";
 import {I18N} from "../../lib/i18n.js";
 import {Utils} from "../../lib/utils.js";
@@ -5,7 +6,7 @@ import {architectureLabel} from "../../lib/architecture.js";
 import {SavedSSHKeysWid} from "./savedsshkeys.js";
 import {readDataDisks, renderDataDisks} from "./environmentdisks.js";
 import {isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
-    readInstanceLabels, sourceLabel} from "./environmentfields.js";
+    readInstanceLabels, sourceLabel, visibilitySelect} from "./environmentfields.js";
 
 const steps = [
     {id: "basics", label: "environment basics", required: true},
@@ -82,15 +83,21 @@ export class EnvironmentDeployWid extends Widget {
             <p class="small text-muted mb-3">{{'deployment defaults hint' | i}}</p>
             <section data-deploy-panel="basics">
               <div class="form-row">
-                <div class="form-group col-sm-7">
+                <div class="form-group col-sm-5">
                     <label for="environment-deploy-name">{{'deployment name' | i}}</label>
                     <input id="environment-deploy-name" required class="form-control form-control-sm" autocomplete="off">
                 </div>
-                <div class="form-group col-sm-5">
+                <div class="form-group col-sm-4">
                     <label for="deploy-ttl">{{'deployment lifetime' | i}}</label>
                     <input id="deploy-ttl" class="form-control form-control-sm" placeholder="365d">
                 </div>
+                <div class="form-group col-sm-3">
+                    <label for="deploy-visibility">{{'visibility' | i}}</label>
+                    ${visibilitySelect("deploy-visibility")}
+                </div>
               </div>
+              <div id="deploy-share"></div>
+              <small id="deploy-visibility-hint" class="form-text text-muted mb-2" hidden>{{'deployment public hint' | i}}</small>
               <div id="deployment-placement" class="d-flex align-items-center mb-1">
                 <strong>{{'instance placement' | i}}</strong>
                 {{if instances.length > 1}}<button type="button" class="btn btn-link btn-sm ml-auto py-0" data-deploy-auto>
@@ -169,6 +176,7 @@ export class EnvironmentDeployWid extends Widget {
         this.tab("basics");
         find("#environment-deploy-name").val(name);
         find("#deploy-ttl").val(base.ttl || base.expiresAt || "365d");
+        bindVisibility(this.host, "deploy");
         find("[data-deploy-auto]").on("click", () => find("[data-deploy-member]").val(""));
         this.instances = find("[data-deploy-instance]").get().map((element, i) => {
             const row = $(element);
@@ -303,7 +311,7 @@ export class EnvironmentDeployWid extends Widget {
         if (!name) this.invalid("basics", "deployment name required", find("#environment-deploy-name"));
         const {envId, envRevision} = this.props.choices;
         const parameters = structuredClone(this.defaults);
-        const body = {name, envId, envRevision, parameters};
+        const body = {name, envId, envRevision, parameters, ...readVisibility(this.host, "deploy")};
         const lifetime = find("#deploy-ttl").val().trim();
         if (/^\d{4}-\d{2}-\d{2}T/.test(lifetime)) {
             parameters.expiresAt = lifetime;

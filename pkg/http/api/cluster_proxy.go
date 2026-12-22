@@ -15,7 +15,7 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// Proxy forwards a request to one node's public API verbatim. It is the
+// Proxy forwards a request to one node after applying manager policy. It is the
 // default write path of the multi-node design: the manager authenticates the
 // caller, swaps the credential for the node's service token and copies the
 // request/response without synthesizing resource logic. Typed manager
@@ -74,18 +74,6 @@ func proxyResourceRefFor(target string, r *http.Request) proxyResourceRef {
 		if len(parts) > 4 && parts[4] != "" {
 			ref.id, ref.name = parts[4], parts[4]
 		}
-		if ref.collection && r.Body != nil && strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json") {
-			data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-			if err == nil {
-				r.Body = io.NopCloser(bytes.NewReader(data))
-				var body struct {
-					Name string `json:"name"`
-				}
-				if json.Unmarshal(data, &body) == nil {
-					ref.id, ref.name = strings.TrimSpace(body.Name), strings.TrimSpace(body.Name)
-				}
-			}
-		}
 		return ref
 	}
 	kind := ""
@@ -128,18 +116,6 @@ func proxyResourceRefFor(target string, r *http.Request) proxyResourceRef {
 	if ref.collection {
 		ref.id = strings.TrimSpace(r.URL.Query().Get("name"))
 		ref.name = ref.id
-		if ref.id == "" && r.Body != nil && strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json") {
-			data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-			if err == nil {
-				r.Body = io.NopCloser(bytes.NewReader(data))
-				var body struct {
-					Name string `json:"name"`
-				}
-				if json.Unmarshal(data, &body) == nil {
-					ref.id, ref.name = strings.TrimSpace(body.Name), strings.TrimSpace(body.Name)
-				}
-			}
-		}
 	}
 	return ref
 }
@@ -153,6 +129,10 @@ func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target
 	user, ok := GetUser(r)
 	if !ok {
 		ErrorJson(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return ref, schema.User{}, false
+	}
+	if strings.HasSuffix(strings.TrimSuffix(target, "/"), "/owner") && r.Method == http.MethodPut {
+		ErrorJson(w, http.StatusForbidden, "forbidden", "use the manager ownership endpoint")
 		return ref, schema.User{}, false
 	}
 	if isManagerAdmin(user) {
@@ -253,10 +233,6 @@ func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target
 			}
 		}
 	}
-	if strings.HasSuffix(strings.TrimSuffix(target, "/"), "/owner") {
-		ErrorJson(w, http.StatusForbidden, "forbidden", "token identities cannot change resource ownership through the node proxy")
-		return ref, schema.User{}, false
-	}
 	if ref.kind == "environment" {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "use the filtered cluster environment endpoint")
 		return ref, schema.User{}, false
@@ -271,27 +247,12 @@ func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target
 			ErrorJson(w, http.StatusForbidden, "forbidden", "use the filtered cluster resource endpoint")
 			return ref, schema.User{}, false
 		}
-		if !proxyOwnerRequestAllowed(r, user) {
-			ErrorJson(w, http.StatusForbidden, "forbidden", "only administrators can assign another owner")
-			return ref, schema.User{}, false
-		}
 		return ref, user, true
 	}
 	fallback := ""
 	if ref.kind == clusterResourceNode {
 		if item, exists := service.SERVICE.Cluster.Get(node); exists {
 			fallback = item.Owner
-		}
-	}
-	if ref.kind == clusterResourceInstance && ref.id != "" {
-		// Diagnostics and console reads reach the node through this proxy.
-		// Environment-created guests may predate manager ledger seeding, so
-		// fall back to the node automation owner when no ledger record exists.
-		fallback = ""
-		if store := clusterOwnerStore(); store == nil {
-			fallback = clusterInstanceNodeOwner(r.Context(), node, ref.id)
-		} else if _, found := store.GetResource(clusterResourceInstance, node, ref.id); !found {
-			fallback = clusterInstanceNodeOwner(r.Context(), node, ref.id)
 		}
 	}
 	if _, ok := clusterResourceAllowed(w, r, ref.kind, node, ref.id, fallback); !ok {
@@ -364,23 +325,69 @@ func isEnvironmentPreflight(target string, r *http.Request) bool {
 		strings.TrimSuffix(target, "/") == "/api/v1/environment/preflight"
 }
 
-func proxyOwnerRequestAllowed(r *http.Request, user schema.User) bool {
-	if r.Body == nil || !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json") {
+// Resource ACLs belong to the manager. Keep workload fields (including
+// publicKey) intact and leave the binary image upload stream untouched.
+func prepareProxyResource(w http.ResponseWriter, r *http.Request, target string, ref *proxyResourceRef, user schema.User) bool {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch {
 		return true
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
+	resourceEdit := (r.Method == http.MethodPut || r.Method == http.MethodPatch) && ref.kind != "" && ref.guestPart == ""
+	if !ref.collection && ref.createdKind == "" && !resourceEdit &&
+		strings.TrimSuffix(target, "/") != "/api/v1/node/automation/environments" {
 		return true
+	}
+	if r.Body == nil || r.ContentLength == 0 || strings.TrimSuffix(target, "/") == "/api/v1/image/upload" {
+		return true
+	}
+	const maxBody = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil || len(data) > maxBody {
+		ErrorJson(w, http.StatusBadRequest, "invalid_body", "cannot read resource request")
+		return false
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(data, &body); err != nil {
+		ErrorJson(w, http.StatusBadRequest, "invalid_body", "expected a JSON resource")
+		return false
+	}
+	changed := false
+	for field, raw := range body {
+		switch strings.ToLower(field) {
+		case "name":
+			if ref.collection {
+				var name string
+				if json.Unmarshal(raw, &name) == nil && strings.TrimSpace(name) != "" {
+					ref.id, ref.name = strings.TrimSpace(name), strings.TrimSpace(name)
+				}
+			}
+			continue
+		case "owner":
+			var owner string
+			if err := json.Unmarshal(raw, &owner); err != nil {
+				ErrorJson(w, http.StatusBadRequest, "invalid_body", "owner must be a string")
+				return false
+			}
+			if owner = strings.TrimSpace(owner); !isManagerAdmin(user) && owner != "" && owner != user.Name {
+				ErrorJson(w, http.StatusForbidden, "forbidden", "cannot assign another owner")
+				return false
+			}
+		case "public", "sharedto":
+		default:
+			continue
+		}
+		delete(body, field)
+		changed = true
+	}
+	if changed {
+		data, err = json.Marshal(body)
+		if err != nil {
+			ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
+			return false
+		}
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	var body struct {
-		Owner string `json:"owner"`
-	}
-	if json.Unmarshal(data, &body) != nil {
-		return true
-	}
-	owner := strings.TrimSpace(body.Owner)
-	return owner == "" || owner == user.Name
+	r.ContentLength = int64(len(data))
+	return true
 }
 
 func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
@@ -425,13 +432,6 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 			"node is in maintenance; only reads and lifecycle operations are allowed")
 		return
 	}
-	if node.AuthType == schema.NodeAuthLegacyBasic &&
-		r.Method != http.MethodGet && r.Method != http.MethodHead {
-		ErrorJson(w, http.StatusConflict, "node_read_only",
-			"legacy_basic nodes are read-only; upgrade the node for writes")
-		return
-	}
-
 	// A proxy request must not be forwarded back into a manager proxy. The
 	// manager only sets depth=1, so any incoming value is a loop.
 	if strings.TrimSpace(r.Header.Get("X-LightStar-Proxy-Depth")) != "" {
@@ -454,13 +454,15 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !prepareProxyResource(w, r, target, &ref, user) {
+		return
+	}
 	if (ref.guestPart == "disk" || ref.guestPart == "interface") && r.Method == http.MethodPost && !isManagerAdmin(user) &&
 		!guestAttachmentAllowed(w, r, node, user, ref.guestPart) {
 		return
 	}
-	if node.AuthType == schema.NodeAuthLegacyBasic && !strings.HasPrefix(target, "/api/") {
-		ErrorJson(w, http.StatusBadRequest, "unsupported",
-			"legacy_basic nodes only expose the node API")
+	if err := CheckNodeAdmin(r.Context(), node); err != nil {
+		writeClusterOpError(w, err)
 		return
 	}
 	if err := injectProxyRerunCatalogAuth(r, name, target); err != nil {
@@ -477,6 +479,14 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	base.Path = strings.TrimRight(base.Path, "/") + target
 	base.RawQuery = r.URL.RawQuery
+	query := r.URL.Query()
+	for key := range query {
+		switch strings.ToLower(key) {
+		case "owner", "public", "sharedto":
+			query.Del(key)
+			base.RawQuery = query.Encode()
+		}
+	}
 
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, base.String(), r.Body)
 	if err != nil {
@@ -485,7 +495,7 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ContentLength = r.ContentLength
 	copyProxyRequestHeaders(req.Header, r.Header)
-	req.Header.Set("Authorization", nodeAuthorization(node))
+	req.Header.Set("Authorization", "Bearer "+node.Token)
 	req.Header.Set("X-LightStar-Proxy-Depth", "1")
 	requestID := strings.TrimSpace(r.Header.Get("X-LightStar-Request-Id"))
 	if requestID == "" {
@@ -616,10 +626,10 @@ func proxyRerunCatalogAuth(nodeName, target string) (auth *schema.CatalogAuthExp
 			if !matched {
 				continue
 			}
-			if service.SERVICE.CatalogAuths == nil {
+			if service.Manager.CatalogAuths == nil {
 				return nil, true, fmt.Errorf("catalog auth store is not available for environment %q", record.Name)
 			}
-			snapshot, snapshotErr := service.SERVICE.CatalogAuths.SnapshotFor(record.Owner)
+			snapshot, snapshotErr := service.Manager.CatalogAuths.SnapshotFor(record.Owner)
 			if snapshotErr != nil {
 				return nil, true, fmt.Errorf("catalog auth for environment %q owner %q: %w",
 					record.Name, record.Owner, snapshotErr)
@@ -729,7 +739,7 @@ func copyProxyResponseHeaders(dst, src http.Header) {
 			continue
 		}
 		// Let net/http choose the framing for the streamed body.
-		if lower == "content-length" {
+		if lower == "content-length" || lower == "set-cookie" {
 			continue
 		}
 		for _, value := range values {

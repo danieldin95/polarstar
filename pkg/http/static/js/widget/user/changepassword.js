@@ -31,19 +31,19 @@ export class ChangePasswordWid extends FormModalWid {
                         <div class="form-group">
                             <label for="old" class="col-form-label-sm">{{'old password' | i}}</label>
                             <div class="input-group">
-                                <input type="password" class="form-control form-control-sm" id="old" name="old" value="" autofocus/>
+                                <input type="password" class="form-control form-control-sm" id="old" name="old" autocomplete="current-password" value="" autofocus/>
                             </div>
                         </div>
                         <div class="form-group">
                             <label for="new" class=" col-form-label-sm">{{'new password' | i}}</label>
                             <div class="input-group">
-                                <input type="password" class="form-control form-control-sm" id="new" name="new" value=""/>
+                                <input type="password" class="form-control form-control-sm" id="new" name="new" autocomplete="new-password" value=""/>
                             </div>
                         </div>
                         <div class="form-group">
                             <label for="repeat" class="col-form-label-sm">{{'repeat new password' | i}}</label>
                             <div class="input-group">
-                                <input type="password" class="form-control form-control-sm" id="repeat" name="repeat" value=""/>
+                                <input type="password" class="form-control form-control-sm" id="repeat" name="repeat" autocomplete="new-password" value=""/>
                             </div>
                         </div>
                     </form>

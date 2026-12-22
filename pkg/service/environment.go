@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
 )
 
@@ -36,6 +37,11 @@ func (e *Environments) Load(file string) error {
 	if e.Items == nil {
 		e.Items = make(map[string]*schema.Environment)
 	}
+	for _, v := range e.Items {
+		if v != nil {
+			ensureVersion(&v.Version)
+		}
+	}
 	return nil
 }
 
@@ -64,7 +70,8 @@ func (e *Environments) Add(environment schema.Environment) error {
 	if _, ok := e.Items[environment.Name]; ok {
 		return fmt.Errorf("environment %q already exists", environment.Name)
 	}
-	copy := environment
+	copy := cloneEnvironment(environment)
+	ensureVersion(&copy.Version)
 	e.Items[environment.Name] = &copy
 	if err := e.saveLocked(); err != nil {
 		delete(e.Items, environment.Name)
@@ -73,26 +80,20 @@ func (e *Environments) Add(environment schema.Environment) error {
 	return nil
 }
 
-// Set writes a record, replacing an existing one. Renewal uses it so it does
-// not have to delete and recreate the entry.
+// Set replaces only the snapshot previously returned by Get. It cannot
+// recreate a removed environment or update a new guest with the same name.
 func (e *Environments) Set(environment schema.Environment) error {
-	if !ValidCatalogName(environment.Name) {
-		return fmt.Errorf("a valid environment name is required")
-	}
 	e.Lock.Lock()
 	defer e.Lock.Unlock()
-	if e.Items == nil {
-		e.Items = make(map[string]*schema.Environment)
+	previous := e.Items[environment.Name]
+	if previous == nil || previous.Version != environment.Version || previous.Instance != environment.Instance {
+		return ErrVersionConflict
 	}
-	previous, had := e.Items[environment.Name]
-	copy := environment
-	e.Items[environment.Name] = &copy
+	next := cloneEnvironment(environment)
+	next.Version = libstar.GenUUID()
+	e.Items[next.Name] = &next
 	if err := e.saveLocked(); err != nil {
-		if had {
-			e.Items[environment.Name] = previous
-		} else {
-			delete(e.Items, environment.Name)
-		}
+		e.Items[next.Name] = previous
 		return err
 	}
 	return nil
@@ -105,7 +106,7 @@ func (e *Environments) Get(name string) (schema.Environment, bool) {
 	if environment == nil {
 		return schema.Environment{}, false
 	}
-	copy := *environment
+	copy := cloneEnvironment(*environment)
 	copy.Owner = schema.NormalizeOwner(copy.Owner)
 	return copy, true
 }
@@ -121,7 +122,7 @@ func (e *Environments) List(owner string) []schema.Environment {
 		if owner != "" && schema.NormalizeOwner(environment.Owner) != owner {
 			continue
 		}
-		copy := *environment
+		copy := cloneEnvironment(*environment)
 		copy.Owner = schema.NormalizeOwner(copy.Owner)
 		out = append(out, copy)
 	}
@@ -130,11 +131,22 @@ func (e *Environments) List(owner string) []schema.Environment {
 }
 
 func (e *Environments) Del(name string) (bool, error) {
+	return e.delete(name, nil)
+}
+
+func (e *Environments) DeleteSnapshot(target schema.Environment) (bool, error) {
+	return e.delete(target.Name, &target)
+}
+
+func (e *Environments) delete(name string, target *schema.Environment) (bool, error) {
 	e.Lock.Lock()
 	defer e.Lock.Unlock()
 	environment, ok := e.Items[name]
 	if !ok {
 		return false, nil
+	}
+	if target != nil && (environment.Version != target.Version || environment.Instance != target.Instance) {
+		return false, ErrVersionConflict
 	}
 	delete(e.Items, name)
 	if err := e.saveLocked(); err != nil {

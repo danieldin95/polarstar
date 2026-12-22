@@ -73,7 +73,7 @@ func auditWSRecord(req *http.Request, user schema.User, authenticated bool, acti
 
 // audit appends one proxy attempt to the manager audit log.
 func (ClusterWS) audit(req *http.Request, user schema.User, authenticated bool, action, node, target, result string, status int) {
-	service.SERVICE.History.Add(auditWSRecord(req, user, authenticated, action, node, target, result, status))
+	api.RequestService(req).History.Add(auditWSRecord(req, user, authenticated, action, node, target, result, status))
 }
 
 func (ClusterWS) proxy(client *websocket.Conn, action, nodePath, target string, binary bool) {
@@ -90,11 +90,17 @@ func (ClusterWS) proxy(client *websocket.Conn, action, nodePath, target string, 
 	// console/SSH endpoint of a guest recorded as its own in the manager
 	// ownership ledger. The node never sees the caller's identity (it is
 	// authenticated with the node service token), so this is the only gate.
+	query := url.Values{}
 	if action == "cluster.console" {
-		if !api.ClusterConsoleAllowed(user, name, req.URL.Query().Get("id")) {
+		uuid, allowed := api.ClusterConsoleTarget(user, name, req.URL.Query().Get("id"))
+		if !allowed {
 			libstar.Warn("ClusterWS.proxy denied %q for console of %s on %s", user.Name, req.URL.Query().Get("id"), name)
 			ClusterWS{}.audit(req, user, true, action, name, target, "denied: guest not assigned", http.StatusForbidden)
 			return
+		}
+		query.Set("id", uuid)
+		if typ := req.URL.Query().Get("type"); typ != "" {
+			query.Set("type", typ)
 		}
 	} else if !api.ClusterSSHAllowed(user, name, target) {
 		libstar.Warn("ClusterWS.proxy denied %q for ssh %s on %s", user.Name, target, name)
@@ -107,7 +113,11 @@ func (ClusterWS) proxy(client *websocket.Conn, action, nodePath, target string, 
 		ClusterWS{}.audit(req, user, true, action, name, target, "unknown node: "+name, http.StatusNotFound)
 		return
 	}
-	location, err := nodeWSURL(node, nodePath, req.URL.RawQuery)
+	if err := api.CheckNodeAdmin(req.Context(), node); err != nil {
+		ClusterWS{}.audit(req, user, true, action, name, target, "node admin authentication failed", http.StatusBadGateway)
+		return
+	}
+	location, err := nodeWSURL(node, nodePath, query.Encode())
 	if err != nil {
 		libstar.Warn("ClusterWS.proxy url %s", err)
 		ClusterWS{}.audit(req, user, true, action, node.Name, target, err.Error(), http.StatusBadGateway)

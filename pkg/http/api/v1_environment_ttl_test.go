@@ -103,10 +103,8 @@ func TestEnvironmentRenewAndGC(t *testing.T) {
 	}
 
 	// The dry run reports the expired environment and keeps it.
-	if err := service.SERVICE.Environments.Set(schema.Environment{
-		Name: "env-1", Owner: "admin", InstanceName: "env-1", Instance: "uuid-env-1",
-		ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
-	}); err != nil {
+	renewed.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if err := service.SERVICE.Environments.Set(renewed); err != nil {
 		t.Fatal(err)
 	}
 	w = httptest.NewRecorder()

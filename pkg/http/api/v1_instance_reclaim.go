@@ -17,23 +17,55 @@ import (
 	"github.com/danieldin95/lightstar/pkg/service"
 )
 
-// reclaimGuest is the single reclaim path behind the v1 delete, the label batch
+// reclaimGuestSnapshot is the single reclaim path behind the v1 delete, the label batch
 // and the janitor: power off (when asked), remove the guest with the dashboard
 // cleanup (disks, snapshots, autostart, port mappings, seed/console files),
 // then drop its automation metadata and any environment record that still
 // points at it. A guest that is already gone is treated as reclaimed, so a
 // repeated sweep is idempotent.
-func reclaimGuest(name string, force bool) (bool, error) {
+func reclaimGuestSnapshot(name string, force bool, due *janitor.Item, uuid string) (bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false, nil
 	}
+	if !guestOps.try(name) {
+		return false, errResourceBusy
+	}
+	defer guestOps.release(name)
+	return reclaimReservedGuest(name, force, due, uuid)
+}
+
+// The caller owns the guest name through removal and metadata cleanup.
+func reclaimReservedGuest(name string, force bool, due *janitor.Item, uuid string) (bool, error) {
+	if due != nil {
+		if service.SERVICE.Meta == nil {
+			return false, janitor.ErrSkipped
+		}
+		current, ok := service.SERVICE.Meta.Get(name)
+		expiry, err := time.Parse(time.RFC3339, current.ExpiresAt)
+		if !ok || err != nil || !expiry.Equal(due.ExpiresAt) || current.Version != due.Version {
+			return false, janitor.ErrSkipped
+		}
+	}
+	if service.SERVICE.Environments != nil {
+		for _, env := range service.SERVICE.Environments.List("") {
+			if env.InstanceName != name {
+				continue
+			}
+			if !environmentOps.try(env.Name) {
+				return false, errEnvironmentBusy
+			}
+			defer environmentOps.release(env.Name)
+		}
+	}
 	dom, err := lookupGuest(name)
 	if err != nil || dom == nil {
-		dropReclaimedMetadata(name)
-		return false, nil
+		return false, dropReclaimedMetadata(name)
 	}
 	defer dom.Free()
+	if uuid != "" && dom.UUID != uuid {
+		return false, service.ErrVersionConflict
+	}
 	active, _ := dom.IsActive()
 	if active {
 		if !force {
@@ -55,28 +87,30 @@ func reclaimGuest(name string, force bool) (bool, error) {
 	if status, err := deleteInstance(dom); err != nil {
 		return false, fmt.Errorf("%s (status %d): %w", name, status, err)
 	}
-	dropReclaimedMetadata(name)
-	return true, nil
+	return true, dropReclaimedMetadata(name)
 }
 
 // dropReclaimedMetadata removes the instance metadata and any environment
 // record still referencing the guest, so a reclaimed run leaves nothing that a
 // list call would report.
-func dropReclaimedMetadata(name string) {
+func dropReclaimedMetadata(name string) error {
 	if service.SERVICE.Meta != nil {
-		_ = service.SERVICE.Meta.Del(name)
+		if err := service.SERVICE.Meta.Del(name); err != nil {
+			return err
+		}
 	}
 	if service.SERVICE.Environments == nil {
-		return
+		return nil
 	}
 	for _, environment := range service.SERVICE.Environments.List("") {
 		if environment.InstanceName != name {
 			continue
 		}
-		if _, err := service.SERVICE.Environments.Del(environment.Name); err != nil {
-			libstar.Warn("reclaim %s: environment %s: %v", name, environment.Name, err)
+		if _, err := service.SERVICE.Environments.DeleteSnapshot(environment); err != nil {
+			return fmt.Errorf("reclaim %s: environment %s: %w", name, environment.Name, err)
 		}
 	}
+	return nil
 }
 
 // instanceJanitorItems lists the guests with an expiry, oldest first handled by
@@ -97,7 +131,7 @@ func instanceJanitorItems() []janitor.Item {
 			continue
 		}
 		items = append(items, janitor.Item{
-			Kind: "instance", Name: meta.Name, Labels: meta.Labels, ExpiresAt: expires,
+			Kind: "instance", Name: meta.Name, Version: meta.Version, Labels: meta.Labels, ExpiresAt: expires,
 		})
 	}
 	return items
@@ -120,7 +154,7 @@ func environmentJanitorItems() []janitor.Item {
 			libstar.Warn("janitor: environment %s has an invalid expiresAt %q", environment.Name, environment.ExpiresAt)
 			continue
 		}
-		items = append(items, janitor.Item{Kind: "environment", Name: environment.Name, ExpiresAt: expires})
+		items = append(items, janitor.Item{Kind: "environment", Name: environment.Name, Version: environment.Version, ExpiresAt: expires})
 	}
 	return items
 }
@@ -139,16 +173,16 @@ func removeJanitorItem(item janitor.Item) error {
 		if service.SERVICE.Environments == nil {
 			return nil
 		}
-		if !reserveEnvironmentCreation(item.Name) {
+		if !environmentOps.try(item.Name) {
 			return errEnvironmentBusy
 		}
-		defer environmentCreations.Delete(item.Name)
+		defer environmentOps.release(item.Name)
 		environment, ok := service.SERVICE.Environments.Get(item.Name)
 		expiry, err := time.Parse(time.RFC3339, environment.ExpiresAt)
-		if !ok || err != nil || !expiry.Equal(item.ExpiresAt) {
-			return nil
+		if !ok || err != nil || !expiry.Equal(item.ExpiresAt) || item.Version != environment.Version {
+			return janitor.ErrSkipped
 		}
-		if status, code, err := deleteEnvironmentResources(environment); err != nil {
+		if status, code, err := deleteReservedEnvironment(environment); err != nil {
 			return fmt.Errorf("%s (%d %s): %w", item.Name, status, code, err)
 		}
 		event.Publish(event.Event{
@@ -160,7 +194,7 @@ func removeJanitorItem(item janitor.Item) error {
 		})
 		return nil
 	}
-	if _, err := reclaimGuest(item.Name, true); err != nil {
+	if deleted, err := reclaimGuestSnapshot(item.Name, true, &item, ""); err != nil || !deleted {
 		return err
 	}
 	event.Publish(event.Event{
@@ -222,9 +256,16 @@ func (InstanceV1) Delete(w http.ResponseWriter, r *http.Request) {
 	if dom == nil {
 		return
 	}
-	name := dom.Name
+	name, uuid := dom.Name, dom.UUID
 	dom.Free()
-	if _, err := reclaimGuest(name, queryBool(r, "force")); err != nil {
+	if _, err := reclaimGuestSnapshot(name, queryBool(r, "force"), nil, uuid); err != nil {
+		if versionConflict(w, err) {
+			return
+		}
+		if err == errEnvironmentBusy || err == errResourceBusy {
+			ErrorJson(w, http.StatusConflict, "guest_busy", err.Error())
+			return
+		}
 		ErrorJson(w, http.StatusInternalServerError, "delete_failed", err.Error())
 		return
 	}
@@ -261,7 +302,7 @@ func (InstanceV1) Reclaim(w http.ResponseWriter, r *http.Request) {
 	all := schema.ListInstance{Items: make([]schema.Instance, 0, 32)}
 	Instance{}.GetByUser(&user, &all)
 	matched := make([]labelDeleteItem, 0, len(all.Items))
-	names := make([]string, 0, len(all.Items))
+
 	for _, inst := range all.Items {
 		loadInstanceMeta(&inst)
 		if len(matchers) > 0 && !MatchLabels(inst.Labels, matchers) {
@@ -271,10 +312,9 @@ func (InstanceV1) Reclaim(w http.ResponseWriter, r *http.Request) {
 			Name: inst.Name, UUID: inst.UUID, State: inst.State,
 			Lifecycle: inst.Lifecycle, ExpiresAt: inst.ExpiresAt,
 		})
-		names = append(names, inst.Name)
+
 	}
 	sort.SliceStable(matched, func(i, j int) bool { return matched[i].Name < matched[j].Name })
-	sort.Strings(names)
 
 	if !queryBool(r, "confirm") {
 		ResponseJson(w, map[string]interface{}{
@@ -283,10 +323,11 @@ func (InstanceV1) Reclaim(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	deleted := make([]string, 0, len(names))
+	deleted := make([]string, 0, len(matched))
 	failed := make([]map[string]string, 0)
-	for _, name := range names {
-		if _, err := reclaimGuest(name, true); err != nil {
+	for _, guest := range matched {
+		name := guest.Name
+		if _, err := reclaimGuestSnapshot(name, true, nil, guest.UUID); err != nil {
 			failed = append(failed, map[string]string{"name": name, "error": err.Error()})
 			continue
 		}
@@ -308,13 +349,8 @@ func (InstanceV1) Renew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	dom := AccessInstance(w, r, id)
-	if dom == nil {
-		return
-	}
-	name := dom.Name
-	dom.Free()
 	req := struct {
+		Version   string `json:"version,omitempty"`
 		TTL       string `json:"ttl"`
 		ExpiresAt string `json:"expiresAt"`
 	}{}
@@ -337,11 +373,17 @@ func (InstanceV1) Renew(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", err.Error())
 		return
 	}
-	meta, _ := service.SERVICE.Meta.Get(name)
-	meta.Name = name
-	meta.ExpiresAt = expiresAt
-	if err := service.SERVICE.Meta.Set(meta); err != nil {
-		ErrorJson(w, http.StatusInternalServerError, "metadata_error", err.Error())
+	dom := AccessInstance(w, r, id)
+	if dom == nil {
+		return
+	}
+	defer dom.Free()
+	if !beginGuestMetadata(w, id, dom) {
+		return
+	}
+	defer releaseGuest(dom)
+	name := dom.Name
+	if !patchGuestMetadata(w, r, name, req.Version, func(meta *service.InstanceMeta) { meta.ExpiresAt = expiresAt }) {
 		return
 	}
 	ResponseJson(w, map[string]string{"name": name, "expiresAt": expiresAt})

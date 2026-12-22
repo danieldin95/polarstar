@@ -263,6 +263,10 @@ func editLocalNetwork(id string, edit func(string) (string, error)) (int, error)
 		return http.StatusNotFound, err
 	}
 	defer netVir.Free()
+	if !nodeNetworkOps.try(netVir.Name) {
+		return http.StatusConflict, errResourceBusy
+	}
+	defer nodeNetworkOps.release(netVir.Name)
 	desc, err := netVir.PersistentXML()
 	if err != nil {
 		return http.StatusInternalServerError, err
@@ -355,6 +359,10 @@ func (net Network) Autostart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer netvir.Free()
+	if !nodeNetworkOps.begin(w, netvir.Name) {
+		return
+	}
+	defer nodeNetworkOps.release(netvir.Name)
 	if err := netvir.SetAutostart(on); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

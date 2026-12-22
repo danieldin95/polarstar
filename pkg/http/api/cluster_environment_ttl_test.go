@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/janitor"
 	"github.com/danieldin95/lightstar/pkg/schema"
 )
 
@@ -64,7 +65,7 @@ func TestClusterEnvironmentTTL(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("renew = %d %s", w.Code, w.Body.String())
 	}
-	if err := removeClusterEnvironmentItem(stale); err != nil {
+	if err := removeClusterEnvironmentItem(stale); err != janitor.ErrSkipped {
 		t.Fatal(err)
 	}
 	if w := call("POST", "/api/v1/cluster/environments/env-ttl/renew", `{"ttl":"1h"}`); w.Code != 422 {

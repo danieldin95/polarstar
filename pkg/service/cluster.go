@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -324,6 +326,7 @@ func (c *Cluster) NodeID() string {
 // Add registers a remote node. Names are immutable and the local node cannot be
 // registered as a remote peer.
 func (c *Cluster) Add(node schema.ClusterNode) error {
+	node = cloneNode(node)
 	if node.AuthType == "" {
 		node.AuthType = schema.NodeAuthServiceToken
 	}
@@ -367,11 +370,10 @@ func (c *Cluster) Update(name string, patch schema.ClusterNode) error {
 	if !ok {
 		return fmt.Errorf("node %q not found", name)
 	}
-	candidate := *old
+	candidate := cloneNode(*old)
 	if strings.TrimSpace(patch.Owner) != "" {
 		candidate.Owner = strings.TrimSpace(patch.Owner)
 	}
-	candidate.Labels = old.Labels
 	candidate.Disabled = old.Disabled
 	candidate.NodeID = old.NodeID
 	if strings.TrimSpace(patch.URL) != "" {
@@ -384,7 +386,7 @@ func (c *Cluster) Update(name string, patch schema.ClusterNode) error {
 		candidate.TokenID = patch.TokenID
 	}
 	if patch.Labels != nil {
-		candidate.Labels = patch.Labels
+		candidate.Labels = maps.Clone(patch.Labels)
 	}
 	if patch.AuthType != "" {
 		candidate.AuthType = patch.AuthType
@@ -657,7 +659,7 @@ func (c *Cluster) Get(name string) (schema.ClusterNode, bool) {
 	if !ok {
 		return schema.ClusterNode{}, false
 	}
-	copy := *node
+	copy := cloneNode(*node)
 	copy.Owner = schema.NormalizeOwner(copy.Owner)
 	return copy, true
 }
@@ -669,7 +671,7 @@ func (c *Cluster) List() []schema.ClusterNode {
 	defer c.Lock.RUnlock()
 	items := make([]schema.ClusterNode, 0, len(c.Nodes))
 	for _, node := range c.Nodes {
-		copy := *node
+		copy := cloneNode(*node)
 		copy.Owner = schema.NormalizeOwner(copy.Owner)
 		items = append(items, copy)
 	}
@@ -692,10 +694,11 @@ func (c *Cluster) Observe(name string, status schema.NodeStatus, version schema.
 	c.baseStates[name] = status.State
 	node.Status = status
 	node.Version = version
-	node.Capabilities = capabilities
+	node.Capabilities = slices.Clone(capabilities)
 	if facts != nil {
-		node.Instances = &facts.Instances
-		c.facts[name] = facts
+		copy := cloneNodeFacts(*facts)
+		node.Instances = &copy.Instances
+		c.facts[name] = &copy
 	}
 	c.applyLifecycleStateLocked(node)
 }
@@ -756,7 +759,7 @@ func (c *Cluster) ObserveVersion(name string, version schema.Version, capabiliti
 	}
 	node.Version = version
 	if capabilities != nil {
-		node.Capabilities = capabilities
+		node.Capabilities = slices.Clone(capabilities)
 	}
 }
 
@@ -768,7 +771,7 @@ func (c *Cluster) Facts(name string) (schema.NodeFacts, bool) {
 	if !ok {
 		return schema.NodeFacts{}, false
 	}
-	return *facts, true
+	return cloneNodeFacts(*facts), true
 }
 
 func validateClusterNode(node *schema.ClusterNode, requireToken, requireURL bool) error {

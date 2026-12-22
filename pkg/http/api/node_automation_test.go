@@ -127,7 +127,7 @@ func TestNodeAutomationEnvironmentCreate(t *testing.T) {
 	router := v1Router()
 	rw := createToken(t, router, password, `{"name":"node-rw","scopes":["node:instances:rw"]}`)
 
-	// A manager request without owner is attributed to the cluster.
+	// The node owns federated environments locally.
 	w := serveAPI(router, nodeAutomationRequest("POST", nodeAutomationBase, rw.Token,
 		`{"name":"cluster-app","template":"ubuntu","project":{"url":"https://github.com/acme/app.git"}}`))
 	if w.Code != http.StatusCreated {
@@ -137,7 +137,7 @@ func TestNodeAutomationEnvironmentCreate(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Environment.Name != "cluster-app" || result.Environment.Owner != "cluster" ||
+	if result.Environment.Name != "cluster-app" || result.Environment.Owner != schema.DefaultOwner ||
 		result.Environment.InstanceName != "cluster-app" || result.Environment.Template != "ubuntu" ||
 		result.Environment.Image != "ubuntu-24.04" {
 		t.Fatalf("created environment = %+v", result.Environment)
@@ -149,13 +149,13 @@ func TestNodeAutomationEnvironmentCreate(t *testing.T) {
 		t.Fatalf("created guest = %+v", created)
 	}
 	record, ok := service.SERVICE.Environments.Get("cluster-app")
-	if !ok || record.Owner != "cluster" || record.InstanceName != "cluster-app" {
+	if !ok || record.Owner != schema.DefaultOwner || record.InstanceName != "cluster-app" {
 		t.Fatalf("stored environment = %+v (found %v)", record, ok)
 	}
 
-	// A manager-supplied owner wins over the default.
+	// An older manager may still send its own ACL. Ignore it even for an admin.
 	w = serveAPI(router, nodeAutomationRequest("POST", nodeAutomationBase, rw.Token,
-		`{"name":"cluster-db","clusterName":"cluster","owner":"team-a","template":"ubuntu",
+		`{"name":"cluster-db","clusterName":"cluster","owner":"team-a","public":true,"template":"ubuntu",
 			"labels":{"worker":"true","nodes":"3"},"project":{"url":"https://github.com/acme/db.git"}}`))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create with owner = %d: %s", w.Code, w.Body.String())
@@ -163,8 +163,11 @@ func TestNodeAutomationEnvironmentCreate(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Environment.Owner != "team-a" {
-		t.Fatalf("owner = %q, want team-a", result.Environment.Owner)
+	if result.Environment.Owner != schema.DefaultOwner || result.Environment.Public {
+		t.Fatalf("manager permissions reached the node: %+v", result.Environment)
+	}
+	if meta, ok := service.SERVICE.Meta.Get(result.Environment.InstanceName); !ok || meta.Owner != schema.DefaultOwner {
+		t.Fatalf("unexpected guest owner: %+v", meta)
 	}
 	for _, label := range []string{"worker=true", "nodes=3", "lightstar.io/cluster-environment=cluster"} {
 		if !strings.Contains(created[1].CloudInit.UserData, label) {
@@ -212,7 +215,7 @@ func TestNodeAutomationEnvironmentGetAndDelete(t *testing.T) {
 	rw := createToken(t, router, password, `{"name":"node-rw","scopes":["node:instances:rw"]}`)
 	ro := createToken(t, router, password, `{"name":"node-ro","scopes":["node:instances:r"]}`)
 	seedEnvironment(t, schema.Environment{
-		Name: "cluster-web", Owner: "cluster", InstanceName: "cluster-web",
+		Name: "cluster-web", Owner: "cluster", Instance: "uuid-web", InstanceName: "cluster-web",
 		Project: schema.EnvironmentProject{Url: "git@github.com:acme/web.git"},
 	})
 	fakeV1Lookup(t, map[string]*compute.Domain{
@@ -245,7 +248,12 @@ func TestNodeAutomationEnvironmentGetAndDelete(t *testing.T) {
 		guestDeleted = true
 		return 0, nil
 	}
-	w = serveAPI(router, nodeAutomationRequest("DELETE", nodeAutomationBase+"/cluster-web", rw.Token, ""))
+	w = serveAPI(router, nodeAutomationRequest("DELETE", nodeAutomationBase+"/cluster-web?instance=old-uuid", rw.Token, ""))
+	requireNodeError(t, w, http.StatusConflict, "instance_conflict")
+	if guestDeleted {
+		t.Fatal("replaced guest was deleted")
+	}
+	w = serveAPI(router, nodeAutomationRequest("DELETE", nodeAutomationBase+"/cluster-web?instance=uuid-web", rw.Token, ""))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"message":"deleted"`) {
 		t.Fatalf("delete = %d: %s", w.Code, w.Body.String())
 	}

@@ -1,3 +1,5 @@
+import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
+import {sharedReadOnly} from "../widget/common/visibility.js";
 import {I18N} from "../lib/i18n.js";
 import {Alert} from "../lib/alert.js";
 import {ClusterApi} from "../api/clusterapi.js";
@@ -64,6 +66,7 @@ export class DataStoreDetail extends PolarStarPage {
             .on("change.polarstar", ".js-volume-select", (e) => {
                 this.volumeToggle($(e.currentTarget));
             })
+            .on("click.polarstar", "[data-copy-selection]", () => copySelection(this.volumeSelection.keys()))
             .off("click.polarstar", "#ds-volume-delete")
             .on("click.polarstar", "#ds-volume-delete", () => this.deleteSelectedVolumes())
             .off("click.polarstar", "#ds-volume-clear")
@@ -205,11 +208,16 @@ export class DataStoreDetail extends PolarStarPage {
         this.bindDetailTabs(body);
     }
 
-    // A read-only session browses the volume list (including directories) but
-    // gets no selection column or batch bar, so the colspan shrinks by one.
-    // Columns: [select], name, type, capacity, allocation, modified.
+    get volumeWriter() {
+        return this.writer && !sharedReadOnly(this.store);
+    }
+
+    get volumeSelectable() {
+        return this.volumeWriter || this.guestSession;
+    }
+
     volumeColumnCount() {
-        return this.writer ? 6 : 5;
+        return 5 + Number(this.volumeSelectable);
     }
 
     get detailTemplate() {
@@ -288,12 +296,12 @@ export class DataStoreDetail extends PolarStarPage {
                             </div>
                         </div>
                     </div>
-                    ${this.writer ? `<div id="ds-volume-batch" class="polarstar-batch d-none" role="region"
+                    ${this.volumeSelectable ? `<div id="ds-volume-batch" class="polarstar-batch d-none" role="region"
                          aria-label="{{'batch actions' | i}}">
                         <span id="ds-volume-count" class="polarstar-batch-count">0</span>
-                        <button id="ds-volume-delete" type="button" class="btn btn-outline-danger btn-sm" disabled>
+                        ${this.volumeWriter ? `<button id="ds-volume-delete" type="button" class="btn btn-outline-danger btn-sm" disabled>
                             <i class="bi bi-trash" aria-hidden="true"></i>{{'delete' | i}}
-                        </button>
+                        </button>` : copySelectionButton()}
                         <button id="ds-volume-clear" type="button" class="btn btn-link btn-sm">
                             {{'clear selection' | i}}
                         </button>
@@ -302,7 +310,7 @@ export class DataStoreDetail extends PolarStarPage {
                         <table class="table table-striped">
                             <thead>
                             <tr id="ds-volume-head">
-                                ${this.writer ? `<th class="cell-select"><input id="ds-volume-all" type="checkbox"
+                                ${this.volumeSelectable ? `<th class="cell-select"><input id="ds-volume-all" type="checkbox"
                                         aria-label="{{'select all rows' | i}}"></th>` : ""}
                                 <th>{{'name' | i}}</th>
                                 <th>{{'type' | i}}</th>
@@ -415,7 +423,7 @@ export class DataStoreDetail extends PolarStarPage {
             {{/if}}
             {{each items vol}}
             <tr data-volume="{{vol.name}}" data-type="{{vol.type}}" data-dir="{{vol.name}}">
-                ${this.writer ? `<td class="cell-select"><input class="js-volume-select" type="checkbox"
+                ${this.volumeSelectable ? `<td class="cell-select"><input class="js-volume-select" type="checkbox"
                         aria-label="{{'select row' | i}}"></td>` : ""}
                 <td class="text-truncate" title="{{vol.name}}">
                     {{if vol.type === 'dir'}}
@@ -541,18 +549,11 @@ export class DataStoreDetail extends PolarStarPage {
         $(this.id("#ds-volume-count")).text(
             I18N.i("selected count").replace("{count}", String(count)));
         $(this.id("#ds-volume-delete")).prop("disabled", this.volumeBusy || count === 0);
-        const boxes = $(this.id("#ds-volume-body")).find(".js-volume-select");
-        const checked = boxes.filter(":checked");
-        const all = $(this.id("#ds-volume-all"));
-        if (all.length > 0) {
-            all.prop({
-                checked: boxes.length > 0 && checked.length === boxes.length,
-                indeterminate: checked.length > 0 && checked.length < boxes.length,
-            });
-        }
+        syncSelectAll($(this.id("#ds-volume-all")), $(this.id("#ds-volume-body")).find(".js-volume-select"));
     }
 
     deleteSelectedVolumes() {
+        if (!this.volumeWriter) return;
         const items = Array.from(this.volumeSelection.values());
         if (items.length === 0 || this.volumeBusy) {
             return;

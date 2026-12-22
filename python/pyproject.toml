@@ -3,9 +3,9 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "lightstar-sdk"
-version = "2.1.0"
-description = "Dependency free Python client for the LightStar automation API"
+name = "polar-sdk"
+version = "2.1.1b0"
+description = "Dependency-free Python client for the PolarStar and LightStar automation APIs"
 readme = "README.md"
 requires-python = ">=3.8"
 license = {text = "GPL-3.0-or-later"}
@@ -17,10 +17,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/danieldin95/lightstar"
+Homepage = "https://github.com/danieldin95/polarstar"
 
 [tool.setuptools]
-packages = ["lightstar"]
-
-[tool.setuptools.package-dir]
-lightstar = "lightstar"
+packages = ["polar"]

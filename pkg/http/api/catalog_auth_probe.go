@@ -52,7 +52,7 @@ func catalogAuthTestBackend(w http.ResponseWriter, r *http.Request, provider str
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}

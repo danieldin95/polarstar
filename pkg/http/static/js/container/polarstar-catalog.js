@@ -1,3 +1,5 @@
+import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
+import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {clearTemplatePassword, readTemplatePassword, templatePasswordFields} from "../widget/automation/templatepassword.js";
 import {architectureOptions, architectureLabel} from "../lib/architecture.js";
 import {Container} from "./container.js";
@@ -183,6 +185,8 @@ export class Catalog extends Container {
         // enabled nodes; addBusy guards a submit.
         this.addNodes = [];
         this.addBusy = false;
+        this.imageDatastoreSeq = 0;
+        this.imageFileSeq = 0;
         this.addCreated = false;
         this.templateNetworks = [];
         this.templateNetworkSeq = 0;
@@ -275,6 +279,8 @@ export class Catalog extends Container {
             // Selection and the batch bar are delegated from the stable page
             // card: the table head and body are replaced on every load.
             $(this.id("#catalog-page-card"))
+                .on("click.polarstar", "[data-copy-selection]", () =>
+                    copySelection(Array.from(this.selection.values(), item => item.id)))
                 .off("change.polarstar", "#catalog-select-all")
                 .on("change.polarstar", "#catalog-select-all", (e) => {
                     this.selectPage($(e.currentTarget).prop("checked"));
@@ -1005,23 +1011,16 @@ export class Catalog extends Container {
     }
 
     // ---- catalog row selection and batch actions -------------------------
-    // A cluster writer can select any visible row; the batch bar then applies
-    // one action to the eligible selection. The tasks tab is selectable too,
-    // but only finished records can be deleted, matching the node task API.
-
+    // Guests select their own catalog entries. Task selection only copies IDs.
     selectable() {
-        // Guest self-service uses per-row actions on owned catalog resources;
-        // batch selection and task-history actions stay with explicit writers.
-        if (this.tab === "tasks") {
-            return this.writer;
-        }
-        return this.manage && !this.ownerSelf;
+        return this.manage && this.tab !== "auth";
     }
 
     // A guest password session sees only actions on resources it owns; public
     // or administrator-owned rows stay read-only. Administrator and token
     // views keep their existing API-enforced action surface.
     ownedByViewer(item) {
+        if (sharedReadOnly(item)) return false;
         if (!this.ownerSelf) {
             return true;
         }
@@ -1069,6 +1068,7 @@ export class Catalog extends Container {
     }
 
     batchButtonsHTML() {
+        if (this.ownerSelf && this.tab === "tasks") return copySelectionButton("copy ids");
         return this.batchDefinitions().map((def) => {
             const tone = def.danger ? "btn-outline-danger" : "btn-outline-dark";
             return `<button type="button" class="btn ${tone} btn-sm" data-batch-action="${def.action}" disabled>
@@ -1105,6 +1105,7 @@ export class Catalog extends Container {
     }
 
     toggleSelect(input) {
+        if (input.prop("disabled")) return;
         const row = input.closest("tr");
         const key = this.rowKey(row);
         if (input.prop("checked")) {
@@ -1164,15 +1165,7 @@ export class Catalog extends Container {
             const eligible = this.eligibleBatchItems(def).items.length;
             button.prop("disabled", this.batchBusy || count === 0 || eligible === 0);
         });
-        const boxes = $(this.id("#catalog-body")).find(".js-select:enabled");
-        const checked = boxes.filter(":checked");
-        const all = $(this.id("#catalog-select-all"));
-        if (all.length > 0) {
-            all.prop({
-                checked: boxes.length > 0 && checked.length === boxes.length,
-                indeterminate: checked.length > 0 && checked.length < boxes.length,
-            });
-        }
+        syncSelectAll($(this.id("#catalog-select-all")), $(this.id("#catalog-body")).find(".js-select"));
     }
 
     // The confirmation names the batch by count and the first few rows, so the
@@ -1677,7 +1670,7 @@ export class Catalog extends Container {
         if (this.tab === "tasks") return this.taskDetailHTML(item);
         const overview = detailCard("bi-info-circle", "overview", [
             ["name", item.name], ["node", item.node], ["owner", item.owner],
-            ["visibility", I18N.i(item.public ? "public" : "private")],
+            ["visibility", visibilityText(item)],
             this.tab === "secrets" ? ["type", item.type] : ["protected", I18N.i(item.protected ? "yes" : "no")],
             ["created at", this.timestamp(item.createdAt)],
         ]);
@@ -1776,11 +1769,11 @@ export class Catalog extends Container {
             name: name,
             node: node,
             owner: item.owner || "",
-            public: item.public === true,
+            public: item.public === true, sharedTo: item.sharedTo || "",
             kind: resource,
         }, {
-            onSubmit: (owner, publicValue, done, fail) =>
-                this.api.setResourceOwner(resource, name, node, owner, publicValue, done, fail),
+            onSubmit: (owner, publicValue, sharedTo, done, fail) =>
+                this.api.setResourceOwner(resource, name, node, owner, publicValue, sharedTo, done, fail, item.accessVersion),
             onSuccess: () => this.load(),
             onError: (err) => Alert.danger(this.api.tasks, ClusterApi.reason(err)),
         });
@@ -1917,6 +1910,17 @@ export class Catalog extends Container {
             .off("change.polarstar").on("change.polarstar", () => this.updateAddImageMode());
         $(this.id("#catalog-add-image-node")).off("change.polarstar")
             .on("change.polarstar", () => this.loadImageDatastores());
+        $(this.id("#catalog-add-image-datastore")).off("change.polarstar")
+            .on("change.polarstar", () => this.resetImageFile());
+        $(this.id("#catalog-add-image-path")).off("input.polarstar")
+            .on("input.polarstar", () => this.updateAddImageSubmit());
+        $(this.id("#catalog-add-image-browse")).off("click.polarstar").on("click.polarstar", () => {
+            if ($(this.id("#catalog-add-image-browser")).hasClass("d-none")) {
+                this.browseImageFiles("");
+            } else {
+                this.closeImageBrowser();
+            }
+        });
         $(this.id("#catalog-add-image-cancel")).off("click.polarstar")
             .on("click.polarstar", () => this.closeAdd("image"));
         $(this.id("#catalog-add-image-submit")).off("click.polarstar")
@@ -1950,6 +1954,7 @@ export class Catalog extends Container {
 
     updateAddImageMode() {
         const upload = this.addImageUploadMode();
+        this.closeImageBrowser();
         $(this.id("#catalog-add-image-upload-pane")).toggleClass("d-none", !upload);
         $(this.id("#catalog-add-image-register-pane")).toggleClass("d-none", upload);
         this.updateAddImageSubmit();
@@ -1958,23 +1963,94 @@ export class Catalog extends Container {
     updateAddImageSubmit() {
         const node = String($(this.id("#catalog-add-image-node")).val() || "");
         const datastore = String($(this.id("#catalog-add-image-datastore")).val() || "");
-        $(this.id("#catalog-add-image-submit")).prop("disabled", this.addBusy || !node || !datastore);
+        const unavailable = this.addBusy || !node || !datastore;
+        const needsFile = !this.addImageUploadMode() && !$(this.id("#catalog-add-image-path")).val().trim();
+        $(this.id("#catalog-add-image-browse")).prop("disabled", unavailable);
+        $(this.id("#catalog-add-image-submit")).prop("disabled", unavailable || needsFile);
+    }
+
+    resetImageFile() {
+        this.closeImageBrowser();
+        $(this.id("#catalog-add-image-path")).val("");
+        this.updateAddImageSubmit();
+    }
+
+    closeImageBrowser() {
+        this.imageFileSeq++;
+        $(this.id("#catalog-add-image-browse")).attr("aria-expanded", "false");
+        $(this.id("#catalog-add-image-browser")).addClass("d-none").empty();
+    }
+
+    browseImageFiles(directory) {
+        const node = $(this.id("#catalog-add-image-node")).val();
+        const datastore = $(this.id("#catalog-add-image-datastore")).val();
+        if (!node || !datastore || this.addBusy || this.addImageUploadMode()) return;
+        const seq = ++this.imageFileSeq;
+        const browser = $(this.id("#catalog-add-image-browser")).empty().removeClass("d-none");
+        $(this.id("#catalog-add-image-browse")).attr("aria-expanded", "true");
+        const bar = $('<div class="d-flex align-items-center mb-2">').appendTo(browser);
+        const parent = directory.split("/").slice(0, -1).join("/");
+        $('<button type="button" class="btn btn-sm btn-outline-dark mr-2" data-file-up>')
+            .text(I18N.i("parent directory")).prop("disabled", !directory)
+            .on("click", () => this.browseImageFiles(parent)).appendTo(bar);
+        $("<span class='text-truncate mr-auto'>").text("/" + directory).attr("title", "/" + directory).appendTo(bar);
+        $('<button type="button" class="btn btn-sm btn-link ml-2">').text(I18N.i("refresh"))
+            .on("click", () => this.browseImageFiles(directory)).appendTo(bar);
+        const filter = $('<input type="search" class="form-control form-control-sm mb-1">')
+            .attr({placeholder: I18N.i("search"), "aria-label": I18N.i("search")}).appendTo(browser);
+        const list = $('<div class="overflow-auto" aria-live="polite">').css("max-height", "12rem")
+            .text(I18N.i("loading")).appendTo(browser);
+        this.api.datastoreVolumes(node, datastore, directory, (resp) => {
+            if (!this.alive || seq !== this.imageFileSeq) return;
+            const entries = (Array.isArray(resp?.items) ? resp.items : [])
+                .filter(item => item?.name && ["dir", "file"].includes(item.type))
+                .sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
+            const render = () => {
+                const query = filter.val().trim().toLowerCase();
+                list.empty();
+                for (const item of entries) {
+                    if (!item.name.toLowerCase().includes(query)) continue;
+                    const folder = item.type === "dir";
+                    const path = directory ? directory + "/" + item.name : item.name;
+                    const row = $('<button type="button" class="btn btn-sm btn-link d-flex align-items-center w-100 text-left">')
+                        .attr({"data-file-type": item.type, title: item.name}).appendTo(list);
+                    $('<i class="bi mr-2" aria-hidden="true">').addClass(folder ? "bi-folder2-open" : "bi-file-earmark").appendTo(row);
+                    $('<span class="text-truncate">').text(item.name).appendTo(row);
+                    if (!folder && item.capacity) {
+                        $('<small class="ml-auto pl-2 text-nowrap text-muted">').text(this.bytes(item.capacity)).appendTo(row);
+                    }
+                    row.on("click", () => {
+                        if (folder) return this.browseImageFiles(path);
+                        this.closeImageBrowser();
+                        $(this.id("#catalog-add-image-path")).val(path).trigger("input").trigger("focus");
+                        this.addError("image", "");
+                    });
+                }
+                if (!list.children().length) list.text(I18N.i(query ? "no matching entries" : "empty directory"));
+            };
+            filter.on("input", render);
+            render();
+        }, err => {
+            if (!this.alive || seq !== this.imageFileSeq) return;
+            list.addClass("text-danger").text(ClusterApi.reason(err || {}));
+        });
     }
 
     // The datastore dropdown is node-local; only pools that are running are
     // usable for a new image.
     loadImageDatastores() {
+        const seq = ++this.imageDatastoreSeq;
         const node = String($(this.id("#catalog-add-image-node")).val() || "");
         const select = $(this.id("#catalog-add-image-datastore"));
         select.empty();
-        this.updateAddImageSubmit();
+        this.resetImageFile();
         if (!node) {
             select.append(new Option(I18N.i("select datastore"), ""));
             return;
         }
         select.append(new Option(I18N.i("loading"), ""));
         const apply = (items) => {
-            if (!this.alive) {
+            if (!this.alive || seq !== this.imageDatastoreSeq) {
                 return;
             }
             const names = (Array.isArray(items) ? items : []).filter((item) => item && item.name &&
@@ -1991,7 +2067,7 @@ export class Catalog extends Container {
             this.updateAddImageSubmit();
         };
         const fail = (err) => {
-            if (!this.alive) {
+            if (!this.alive || seq !== this.imageDatastoreSeq) {
                 return;
             }
             select.empty().append(new Option(I18N.i("select datastore"), ""));
@@ -2079,7 +2155,7 @@ export class Catalog extends Container {
         }
         const file = String($(this.id("#catalog-add-image-path")).val() || "").trim();
         if (!file) {
-            this.addError("image", I18N.i("file"));
+            this.addError("image", I18N.i("select a file"));
             return;
         }
         const body = {datastore: datastore, file: file};
@@ -2649,7 +2725,7 @@ export class Catalog extends Container {
     }
 
     row(item) {
-        const visibility = I18N.i(item.public ? "public" : "private");
+        const visibility = visibilityText(item);
         switch (this.tab) {
         case "images":
             return [item.node, item.name, item.owner || "—", visibility, item.arch || "—", item.datastore, item.file, item.format, this.bytes(item.size),
@@ -2752,10 +2828,12 @@ export class Catalog extends Container {
             return `<tr${attrs}>${cellsHtml}${this.actionable()
                 ? `<td class="text-nowrap">${this.rowActionsHTML(item)}</td>` : ""}</tr>`;
         }
-        const terminal = this.tab !== "tasks" || ["done", "failed"].includes(String(item && item.state));
+        const eligible = this.tab === "tasks"
+            ? this.ownerSelf || ["done", "failed"].includes(item.state)
+            : this.ownedByViewer(item);
         const select = `<td class="cell-select"><input type="checkbox" class="js-select"
                 aria-label="${escapeAttr(I18N.i("select row"))}"
-                ${terminal ? "" : "disabled"}></td>`;
+                ${eligible ? "" : "disabled"}></td>`;
         const actions = this.actionable()
             ? `<td class="text-nowrap">${this.rowActionsHTML(item)}</td>` : "";
         return `<tr${attrs}>${select}${cellsHtml}${actions}</tr>`;
@@ -2807,7 +2885,7 @@ export class Catalog extends Container {
                 </div>
                 <div id="catalog-banner" class="d-none"></div>
                 <div id="catalog-auth-panel" class="d-none"></div>
-                ${this.selectable() ? `<div id="catalog-batch-bar" class="polarstar-batch d-none" role="region"
+                ${this.manage ? `<div id="catalog-batch-bar" class="polarstar-batch d-none" role="region"
                      aria-label="{{'batch actions' | i}}">
                     <span id="catalog-batch-count" class="polarstar-batch-count">0</span>
                     <span id="catalog-batch-buttons" class="btn-group btn-group-sm"></span>
@@ -2965,10 +3043,18 @@ export class Catalog extends Container {
                         </div>
                         <div id="catalog-add-image-register-pane" class="form-group d-none">
                             <label for="catalog-add-image-path">{{'file' | i}}</label>
-                            <input id="catalog-add-image-path" type="text"
-                                   class="form-control form-control-sm" autocomplete="off"
-                                   placeholder="images/base.qcow2">
+                            <div class="input-group input-group-sm">
+                                <input id="catalog-add-image-path" type="text"
+                                       class="form-control" autocomplete="off" placeholder="images/base.qcow2">
+                                <div class="input-group-append">
+                                    <button id="catalog-add-image-browse" type="button" class="btn btn-outline-info"
+                                            aria-controls="catalog-add-image-browser" aria-expanded="false" disabled>
+                                        <i class="bi bi-folder2-open" aria-hidden="true"></i> {{'select file' | i}}
+                                    </button>
+                                </div>
+                            </div>
                             <small class="form-text text-muted">{{'register file hint' | i}}</small>
+                            <div id="catalog-add-image-browser" class="d-none mt-2 border rounded p-2"></div>
                         </div>
                     </div>
                     <div class="modal-footer">

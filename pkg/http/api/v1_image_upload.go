@@ -379,6 +379,11 @@ func (Catalog) ImageUpload(w http.ResponseWriter, r *http.Request) {
 			ErrorJson(w, http.StatusConflict, "already_exists", "image "+req.Name+" already exists")
 			return
 		}
+		if !volumeOps.begin(w, target) {
+			part.Close()
+			return
+		}
+		defer volumeOps.release(target)
 		temp, tempErr = os.CreateTemp(filepath.Dir(target), ".upload-*")
 		if tempErr != nil {
 			part.Close()
@@ -422,14 +427,12 @@ func (Catalog) ImageUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	removeUploadTemp(temp)
-	image, status, code, err := registerImage(req, target, sum)
+	image, status, code, err := registerImage(req, target, sum, user.Name)
 	if err != nil {
 		removeUnusedImageFile(req.Datastore, req.File, target)
 		ErrorJson(w, status, code, err.Error())
 		return
 	}
-	_ = service.SERVICE.Images.SetOwner(image.Name, user.Name)
-	image.Owner = user.Name
 	writeJSON(w, http.StatusCreated, image)
 }
 
@@ -546,6 +549,11 @@ func downloadImage(taskID string, req imageDownloadRequest, target string) {
 			item.FinishedAt = time.Now().Format(time.RFC3339)
 		})
 	}
+	if !volumeOps.try(target) {
+		fail("already_exists", "another operation has reserved file "+req.File+" in the datastore")
+		return
+	}
+	defer volumeOps.release(target)
 	temp, err := os.CreateTemp(filepath.Dir(target), ".download-*")
 	if err != nil {
 		fail("upload", err.Error())
@@ -594,6 +602,10 @@ func downloadImage(taskID string, req imageDownloadRequest, target string) {
 		fail("upload", err.Error())
 		return
 	}
+	owner := ""
+	if created, ok := task.Get(taskID); ok {
+		owner = created.User
+	}
 	image, status, code, err := registerImage(imageRequest{
 		Name:        req.Name,
 		Arch:        req.Arch,
@@ -602,18 +614,12 @@ func downloadImage(taskID string, req imageDownloadRequest, target string) {
 		OsFamily:    req.OsFamily,
 		DefaultUser: req.DefaultUser,
 		Sha256:      req.Sha256,
-	}, target, sum)
+	}, target, sum, owner)
 	if err != nil {
 		removeUnusedImageFile(req.Datastore, req.File, target)
 		fail(code, fmt.Sprintf("%d %s", status, err))
 		return
 	}
-	owner := ""
-	if created, ok := task.Get(taskID); ok {
-		owner = created.User
-	}
-	_ = service.SERVICE.Images.SetOwner(image.Name, owner)
-	image.Owner = owner
 	task.Update(taskID, func(item *task.Task) {
 		item.State = task.StateDone
 		item.Stage = "done"

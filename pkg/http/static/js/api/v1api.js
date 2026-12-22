@@ -26,12 +26,15 @@ export class V1Api extends Api {
         return e.responseText || e.statusText || "request failed";
     }
 
-    request(method, suffix, body, done, fail) {
+    request(method, suffix, body, done, fail, version) {
         const options = {
             url: this.url(suffix),
             type: method,
             dataType: "json",
         };
+        if (version) {
+            options.headers = {"If-Match": JSON.stringify(version)};
+        }
         if (body !== undefined) {
             options.contentType = "application/json";
             options.data = JSON.stringify(body);
@@ -51,15 +54,15 @@ export class V1Api extends Api {
         this.request("GET", suffix, undefined, done, fail);
     }
 
-    postJSON(suffix, body, done, fail) {
-        this.request("POST", suffix, body, done, fail);
+    postJSON(suffix, body, done, fail, version) {
+        this.request("POST", suffix, body, done, fail, version);
     }
 
-    putJSON(suffix, body, done, fail) {
-        this.request("PUT", suffix, body, done, fail);
+    putJSON(suffix, body, done, fail, version) {
+        this.request("PUT", suffix, body, done, fail, version);
     }
 
-    deleteJSON(suffix, done, fail) {
-        this.request("DELETE", suffix, undefined, done, fail);
+    deleteJSON(suffix, done, fail, version) {
+        this.request("DELETE", suffix, undefined, done, fail, version);
     }
 }

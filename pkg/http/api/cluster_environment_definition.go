@@ -19,7 +19,6 @@ import (
 	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
-	"github.com/gorilla/mux"
 )
 
 const maxEnvironmentManifestSize = 1 << 20
@@ -168,11 +167,14 @@ func validateDefinitionRequest(request *schema.ClusterEnvironmentDefinitionReque
 	return nil
 }
 
-func definitionVisible(user schema.User, owner string, write bool) bool {
-	if isManagerAdmin(user) {
+// Sharing adds read access only. Cluster-wide scopes retain their existing
+// access even when the owner has not shared the record.
+func environmentAccessible(user schema.User, owner string, public bool, sharedTo, method string) bool {
+	read := method == http.MethodGet
+	if isManagerAdmin(user) || (read && (public || sharedWith(user, sharedTo))) {
 		return true
 	}
-	if user.Token != "" && (HasScope(user, service.ScopeClusterRW) || (!write && CanReadCluster(user))) {
+	if user.Token != "" && (HasScope(user, service.ScopeClusterRW) || (read && CanReadCluster(user))) {
 		return true
 	}
 	return normalizeResourceOwner(owner) == user.Name
@@ -180,13 +182,27 @@ func definitionVisible(user schema.User, owner string, write bool) bool {
 
 func requestedEnvironmentDefinition(w http.ResponseWriter, r *http.Request) (schema.User,
 	schema.ClusterEnvironmentDefinition, bool) {
+	return lookupEnvironmentDefinition(w, r, false)
+}
+
+// Placement and creation use a public definition as input to the caller's own
+// deployment. A private share only permits reading the saved definition.
+func requestedDeploymentSource(w http.ResponseWriter, r *http.Request) (schema.User,
+	schema.ClusterEnvironmentDefinition, bool) {
+	return lookupEnvironmentDefinition(w, r, true)
+}
+
+func lookupEnvironmentDefinition(w http.ResponseWriter, r *http.Request, forDeployment bool) (schema.User,
+	schema.ClusterEnvironmentDefinition, bool) {
 	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
 	if !ok {
 		return schema.User{}, schema.ClusterEnvironmentDefinition{}, false
 	}
 	name, _ := GetArg(r, "name")
 	record, found := clusterEnvironmentDefinitionStore().Get(name)
-	if !found || !definitionVisible(user, record.Owner, r.Method != http.MethodGet) {
+	allowed := (forDeployment && record.Public) ||
+		environmentAccessible(user, record.Owner, record.Public, record.SharedTo, r.Method)
+	if !found || !allowed {
 		ErrorJson(w, http.StatusNotFound, "not_found", "environment not found")
 		return schema.User{}, schema.ClusterEnvironmentDefinition{}, false
 	}
@@ -203,7 +219,7 @@ func (Cluster) EnvironmentDefinitions(w http.ResponseWriter, r *http.Request) {
 	items := visibleDefinitions(user)
 	counts := make(map[[2]string]int)
 	for _, record := range clusterEnvironmentStore().List("") {
-		if record.EnvRevision > 0 && definitionVisible(user, record.Owner, false) {
+		if record.EnvRevision > 0 && environmentAccessible(user, record.Owner, record.Public, record.SharedTo, http.MethodGet) {
 			counts[[2]string{record.Environment, record.EnvID}]++
 		}
 	}
@@ -214,15 +230,18 @@ func (Cluster) EnvironmentDefinitions(w http.ResponseWriter, r *http.Request) {
 }
 
 func visibleDefinitions(user schema.User) []schema.ClusterEnvironmentDefinition {
-	owner := user.Name
-	if isManagerAdmin(user) || (user.Token != "" && CanReadCluster(user)) {
-		owner = ""
+	records := clusterEnvironmentDefinitionStore().List("")
+	items := records[:0]
+	for _, record := range records {
+		if environmentAccessible(user, record.Owner, record.Public, record.SharedTo, http.MethodGet) {
+			items = append(items, record)
+		}
 	}
-	return clusterEnvironmentDefinitionStore().List(owner)
+	return items
 }
 
-// Deployments lists runs of visible Env definitions without querying each node
-// or exposing the resolved configuration in the list.
+// A deployment remains visible independently of its source. Only link back
+// to a definition the caller can read and whose original ID still matches.
 func (Cluster) Deployments(w http.ResponseWriter, r *http.Request) {
 	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
 	if !ok {
@@ -233,24 +252,27 @@ func (Cluster) Deployments(w http.ResponseWriter, r *http.Request) {
 		visible[def.Name] = def.ID
 	}
 	type summary struct {
+		Version     string                            `json:"version,omitempty"`
 		Detached    bool                              `json:"detached,omitempty"`
 		Name        string                            `json:"name"`
 		Environment string                            `json:"environment"`
 		EnvRevision int                               `json:"envRevision"`
 		State       string                            `json:"state"`
 		Owner       string                            `json:"owner"`
+		Public      bool                              `json:"public"`
+		SharedTo    string                            `json:"sharedTo,omitempty"`
 		TaskID      string                            `json:"taskId,omitempty"`
 		Members     []schema.ClusterEnvironmentMember `json:"members,omitempty"`
 		UpdatedAt   string                            `json:"updatedAt,omitempty"`
 	}
 	items := make([]summary, 0)
 	for _, record := range clusterEnvironmentStore().List("") {
-		if record.EnvRevision > 0 && definitionVisible(user, record.Owner, false) {
+		if record.EnvRevision > 0 && environmentAccessible(user, record.Owner, record.Public, record.SharedTo, http.MethodGet) {
 			id, found := visible[record.Environment]
 			items = append(items, summary{
-				Detached: !found || id != record.EnvID,
-				Name:     record.Name, Environment: record.Environment, EnvRevision: record.EnvRevision,
-				State: record.State, Owner: record.Owner, TaskID: record.TaskID,
+				Version: record.Version, Detached: !found || id != record.EnvID,
+				Name: record.Name, Environment: record.Environment, EnvRevision: record.EnvRevision,
+				State: record.State, Owner: record.Owner, Public: record.Public, SharedTo: record.SharedTo, TaskID: record.TaskID,
 				Members: record.Members, UpdatedAt: record.UpdatedAt,
 			})
 		}
@@ -422,9 +444,15 @@ func (Cluster) CreateEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_environment", err.Error())
 		return
 	}
+	if !validateShare(w, user.Name, request.Public != nil && *request.Public, request.SharedTo) {
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	record := schema.ClusterEnvironmentDefinition{
-		ID: libstar.GenUUID(), Name: request.Name, Owner: user.Name, Revision: 1, Source: request.Source,
+		Version:  libstar.GenUUID(),
+		SharedTo: request.SharedTo,
+		ID:       libstar.GenUUID(), Name: request.Name, Owner: user.Name, Revision: 1, Source: request.Source,
+		Public:     request.Public != nil && *request.Public,
 		Parameters: append(json.RawMessage(nil), request.Parameters...), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := clusterEnvironmentDefinitionStore().Add(record); err != nil {
@@ -435,14 +463,16 @@ func (Cluster) CreateEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
 		return
 	}
+	setVersion(w, record.Version)
 	w.WriteHeader(http.StatusCreated)
 	ResponseJson(w, record)
 }
 
 func (Cluster) EnvironmentDefinition(w http.ResponseWriter, r *http.Request) {
-	_, record, ok := requestedEnvironmentDefinition(w, r)
+	user, record, ok := requestedEnvironmentDefinition(w, r)
 	if ok {
-		record.DeploymentCount = len(environmentDeployments(record.Name))
+		setVersion(w, record.Version)
+		record.DeploymentCount = len(environmentDeployments(user, record))
 		ResponseJson(w, record)
 	}
 }
@@ -462,22 +492,30 @@ func (Cluster) UpdateEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_environment", err.Error())
 		return
 	}
-	record, err := clusterEnvironmentDefinitionStore().Replace(current.Name, request)
+	if !validateShare(w, current.Owner, request.Public != nil && *request.Public, request.SharedTo) {
+		return
+	}
+	if !matchVersion(w, r, current.Version, request.Version) || !parameterOps.begin(w, current.Name) {
+		return
+	}
+	defer parameterOps.release(current.Name)
+	record, err := clusterEnvironmentDefinitionStore().Replace(current, request)
 	if err != nil {
+		if versionConflict(w, err) {
+			return
+		}
 		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
 		return
 	}
+	setVersion(w, record.Version)
 	ResponseJson(w, record)
 }
 
-func environmentDeployments(name string) []schema.ClusterEnvironmentRecord {
-	def, found := clusterEnvironmentDefinitionStore().Get(name)
-	if !found {
-		return nil
-	}
+func environmentDeployments(user schema.User, def schema.ClusterEnvironmentDefinition) []schema.ClusterEnvironmentRecord {
 	items := make([]schema.ClusterEnvironmentRecord, 0)
 	for _, item := range clusterEnvironmentStore().List("") {
-		if item.Environment == name && item.EnvID == def.ID && item.EnvRevision > 0 {
+		if item.Environment == def.Name && item.EnvID == def.ID && item.EnvRevision > 0 &&
+			environmentAccessible(user, item.Owner, item.Public, item.SharedTo, http.MethodGet) {
 			items = append(items, item)
 		}
 	}
@@ -489,7 +527,14 @@ func (Cluster) DeleteEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if _, err := clusterEnvironmentDefinitionStore().Del(record.Name); err != nil {
+	if !matchVersion(w, r, record.Version, "") || !parameterOps.begin(w, record.Name) {
+		return
+	}
+	defer parameterOps.release(record.Name)
+	if _, err := clusterEnvironmentDefinitionStore().Del(record); err != nil {
+		if versionConflict(w, err) {
+			return
+		}
 		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
 		return
 	}
@@ -517,7 +562,7 @@ func (Cluster) CloneEnvironmentDefinition(w http.ResponseWriter, r *http.Request
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	copy := schema.ClusterEnvironmentDefinition{ID: libstar.GenUUID(), Name: request.Name, Owner: user.Name, Revision: 1,
+	copy := schema.ClusterEnvironmentDefinition{Version: libstar.GenUUID(), ID: libstar.GenUUID(), Name: request.Name, Owner: user.Name, Revision: 1,
 		Source: request.Source, Parameters: request.Parameters, CreatedAt: now, UpdatedAt: now}
 	if err := clusterEnvironmentDefinitionStore().Add(copy); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -527,6 +572,7 @@ func (Cluster) CloneEnvironmentDefinition(w http.ResponseWriter, r *http.Request
 		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
 		return
 	}
+	setVersion(w, copy.Version)
 	w.WriteHeader(http.StatusCreated)
 	ResponseJson(w, copy)
 }
@@ -707,7 +753,7 @@ type deploymentMemberDefaults struct {
 // EnvironmentPlacement returns editable defaults from the resolved manifest.
 // It neither allocates resources nor reads any private key from the catalog.
 func (Cluster) EnvironmentPlacement(w http.ResponseWriter, r *http.Request) {
-	user, definition, ok := requestedEnvironmentDefinition(w, r)
+	user, definition, ok := requestedDeploymentSource(w, r)
 	if !ok {
 		return
 	}
@@ -748,13 +794,16 @@ func (Cluster) EnvironmentPlacement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (Cluster) CreateEnvironmentDeployment(w http.ResponseWriter, r *http.Request) {
-	user, definition, ok := requestedEnvironmentDefinition(w, r)
+	user, definition, ok := requestedDeploymentSource(w, r)
 	if !ok {
 		return
 	}
 	request := schema.ClusterEnvironmentDeploymentCreate{}
 	if err := GetData(r, &request); err != nil {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	if !validateShare(w, user.Name, request.Public, request.SharedTo) {
 		return
 	}
 	request.Name = strings.TrimSpace(request.Name)
@@ -786,7 +835,7 @@ func (Cluster) CreateEnvironmentDeployment(w http.ResponseWriter, r *http.Reques
 		}
 		definition.Revision = request.EnvRevision
 	}
-	Cluster{}.createClusterDeployment(w, r, user, spec, definition, source)
+	Cluster{}.createClusterDeployment(w, r, user, spec, definition, source, request.Public, request.SharedTo)
 }
 
 func (Cluster) EnvironmentDeployments(w http.ResponseWriter, r *http.Request) {
@@ -794,53 +843,63 @@ func (Cluster) EnvironmentDeployments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	records := environmentDeployments(definition.Name)
-	items := records[:0]
-	for _, record := range records {
-		if definitionVisible(user, record.Owner, false) {
-			items = append(items, record)
-		}
-	}
+	items := environmentDeployments(user, definition)
 	ResponseJson(w, map[string]interface{}{"items": items, "total": len(items)})
 }
 
-func nestedDeployment(w http.ResponseWriter, r *http.Request,
-	handler func(http.ResponseWriter, *http.Request)) {
-	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
-	if !ok {
+// SetEnvironmentVisibility updates the selected parameter set or deployment
+// without replacing its configuration or changing ownership.
+func (Cluster) SetEnvironmentVisibility(w http.ResponseWriter, r *http.Request) {
+	var owner, version, name string
+	guard := &parameterOps
+	var save func(bool, string) error
+	if _, nested := GetArg(r, "deployment"); nested {
+		_, record, ok := requestedClusterEnvironment(w, r)
+		if !ok {
+			return
+		}
+		owner, version, name = record.Owner, record.Version, record.Name
+		guard = &deploymentOps
+		save = func(public bool, sharedTo string) error {
+			return clusterEnvironmentStore().SetVisibility(record, public, sharedTo)
+		}
+	} else {
+		_, definition, ok := requestedEnvironmentDefinition(w, r)
+		if !ok {
+			return
+		}
+		owner, version, name = definition.Owner, definition.Version, definition.Name
+		save = func(public bool, sharedTo string) error {
+			return clusterEnvironmentDefinitionStore().SetVisibility(definition, public, sharedTo)
+		}
+	}
+	var body struct {
+		Version  string `json:"version,omitempty"`
+		Public   *bool  `json:"public"`
+		SharedTo string `json:"sharedTo,omitempty"`
+	}
+	if err := GetData(r, &body); err != nil || body.Public == nil {
+		ErrorJson(w, http.StatusBadRequest, "invalid_body", "public must be a boolean")
 		return
 	}
-	// The original name remains part of the URL even after its Env is
-	// deleted. Authorization belongs to the deployment itself.
-	name, _ := GetArg(r, "name")
-	deployment, _ := GetArg(r, "deployment")
-	record, found := clusterEnvironmentStore().Get(deployment)
-	if !found || record.Environment != name || record.EnvRevision == 0 ||
-		!definitionVisible(user, record.Owner, r.Method != http.MethodGet) {
-		ErrorJson(w, http.StatusNotFound, "not_found", "deployment not found")
+	if !validateShare(w, owner, *body.Public, body.SharedTo) {
 		return
 	}
-	vars := mux.Vars(r)
-	vars["name"] = deployment
-	handler(w, mux.SetURLVars(r, vars))
-}
-
-func (Cluster) EnvironmentDeployment(w http.ResponseWriter, r *http.Request) {
-	nestedDeployment(w, r, Cluster{}.ClusterEnvironment)
-}
-
-func (Cluster) EnvironmentDeploymentLog(w http.ResponseWriter, r *http.Request) {
-	nestedDeployment(w, r, Cluster{}.ClusterEnvironmentLog)
-}
-
-func (Cluster) DeleteEnvironmentDeployment(w http.ResponseWriter, r *http.Request) {
-	nestedDeployment(w, r, Cluster{}.DeleteClusterEnvironment)
-}
-
-func (Cluster) RetryEnvironmentDeployment(w http.ResponseWriter, r *http.Request) {
-	nestedDeployment(w, r, Cluster{}.RetryClusterEnvironment)
-}
-
-func (Cluster) RenewEnvironmentDeployment(w http.ResponseWriter, r *http.Request) {
-	nestedDeployment(w, r, Cluster{}.RenewClusterEnvironment)
+	if !matchVersion(w, r, version, body.Version) || !guard.begin(w, name) {
+		return
+	}
+	defer guard.release(name)
+	if err := save(*body.Public, body.SharedTo); err != nil {
+		if versionConflict(w, err) {
+			return
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			ErrorJson(w, http.StatusNotFound, "not_found", "environment or deployment not found")
+			return
+		}
+		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
+		return
+	}
+	body.Version = ""
+	ResponseJson(w, body)
 }

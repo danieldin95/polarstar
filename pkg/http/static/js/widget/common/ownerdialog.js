@@ -1,3 +1,4 @@
+import {accountNames, mountShareField} from "./visibility.js";
 import {I18N} from "../../lib/i18n.js";
 import {Permission} from "../../lib/permission.js";
 import {hideModal} from "../../lib/modal.js";
@@ -8,9 +9,6 @@ import {hideModal} from "../../lib/modal.js";
 // available to owner-scoped tokens too.
 let modal = null;
 let active = null;
-let usersLoaded = false;
-let usersRequested = false;
-let userNames = [];
 
 function ensureModal() {
     if (modal && modal.length && document.body.contains(modal[0])) {
@@ -50,7 +48,7 @@ function ensureModal() {
                                         <span class="owner-visibility-title">
                                             <i class="bi bi-lock" aria-hidden="true"></i>${I18N.i("private")}
                                         </span>
-                                        <span class="owner-visibility-hint">${I18N.i("visibility private hint")}</span>
+                                        <span class="owner-visibility-hint" data-private-hint></span>
                                     </span>
                                 </label>
                                 <label class="owner-visibility-option" data-owner-visibility-option>
@@ -60,11 +58,12 @@ function ensureModal() {
                                         <span class="owner-visibility-title">
                                             <i class="bi bi-globe" aria-hidden="true"></i>${I18N.i("public")}
                                         </span>
-                                        <span class="owner-visibility-hint">${I18N.i("visibility public hint")}</span>
+                                        <span class="owner-visibility-hint" data-public-hint></span>
                                     </span>
                                 </label>
                             </div>
                         </div>
+                        <div id="owner-share"></div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-outline-dark btn-sm"
@@ -94,39 +93,10 @@ function ensureModal() {
 
 function syncVisibility() {
     const selected = modal.find("[name=owner-visibility]:checked").val() || "private";
+    modal.find("#owner-share").prop("hidden", selected === "public");
+    if (selected === "public") modal.find("#owner-shared-to").val("");
     modal.find("[data-owner-visibility-option]").each(function () {
         $(this).toggleClass("is-checked", $(this).find("[name=owner-visibility]").val() === selected);
-    });
-}
-
-function fillUsers() {
-    const list = modal.find("#owner-users").empty();
-    for (const name of userNames) {
-        list.append(new Option(name, name));
-    }
-}
-
-function loadUsers() {
-    if (!Permission.has("admin")) {
-        modal.find("#owner-users").empty();
-        return;
-    }
-    if (usersLoaded) {
-        fillUsers();
-        return;
-    }
-    if (usersRequested) {
-        return;
-    }
-    usersRequested = true;
-    $.ajax({url: "/api/user", dataType: "json", cache: false}).done((resp) => {
-        usersLoaded = true;
-        userNames = (resp && Array.isArray(resp.items) ? resp.items : [])
-            .filter((item) => item && item.name)
-            .map((item) => String(item.name));
-        fillUsers();
-    }).fail(() => {
-        usersRequested = false;
     });
 }
 
@@ -138,7 +108,8 @@ function submit() {
     const owner = String(modal.find("#owner-input").val() || "").trim();
     const publicValue = modal.find("[name=owner-visibility]:checked").val() === "public";
     modal.find("#owner-save").prop("disabled", true);
-    options.onSubmit(owner, publicValue, () => {
+    const sharedTo = publicValue ? "" : String(modal.find("#owner-shared-to").val() || "").trim();
+    options.onSubmit(owner, publicValue, sharedTo, () => {
         if (!modal) {
             return;
         }
@@ -159,14 +130,14 @@ function submit() {
 }
 
 export class OwnerDialog {
-    // target: {name, node, owner, public, kind}
-    // options: {onSubmit(owner, publicValue, done, fail), onSuccess, onError}
+    // target: {name, node, owner, public, sharedTo, kind}
+    // options: {visibilityOnly, privateHint, publicHint, onSubmit(owner, publicValue, sharedTo, done, fail), onSuccess, onError}
     static open(target, options) {
         modal = ensureModal();
         target = target || {};
         options = options || {};
         active = options;
-        modal.find("[data-owner-title]").text(I18N.i("set owner and visibility"));
+        modal.find("[data-owner-title]").text(I18N.i(options.visibilityOnly ? "set visibility" : "set owner and visibility"));
         modal.find("#owner-guest-name").text(target.name || target.uuid || target.id || "");
         const context = [];
         if (target.node) {
@@ -177,22 +148,28 @@ export class OwnerDialog {
         }
         modal.find("#owner-guest-node").text(context.join(" · "));
         const owner = String(target.owner == null ? "" : target.owner).trim();
-        const canAssign = Permission.has("admin");
+        const canAssign = !options.visibilityOnly && Permission.has("admin");
         const input = modal.find("#owner-input");
         input.val(owner === "—" ? "" : owner)
             .prop("readonly", !canAssign)
             .toggleClass("text-muted", !canAssign)
             .attr("aria-readonly", String(!canAssign));
-        modal.find("[data-owner-hint]").text(I18N.i(canAssign ? "owner hint" : "owner locked hint"));
+        modal.find("[data-owner-hint]").text(options.visibilityOnly ? "" : I18N.i(canAssign ? "owner hint" : "owner locked hint"));
+        modal.find("[data-private-hint]").text(I18N.i(options.privateHint || "visibility private hint"));
+        modal.find("[data-public-hint]").text(I18N.i(options.publicHint || "visibility public hint"));
         const isPublic = target.public === true;
         modal.find(`[name=owner-visibility][value="${isPublic ? "public" : "private"}"]`)
             .prop("checked", true);
+        const field = modal.find("#owner-share");
+        mountShareField(field, "owner-shared-to", input.val(), target.sharedTo || "");
+        input.off("change.share").on("change.share", () => {
+            mountShareField(field, "owner-shared-to", input.val());
+        });
         syncVisibility();
-        if (canAssign) {
-            loadUsers();
-        } else {
-            modal.find("#owner-users").empty();
-        }
+        const list = modal.find("#owner-users").empty();
+        if (canAssign) accountNames(names => {
+            if (active === options) names.forEach(name => list.append(new Option(name, name)));
+        });
         modal.find("#owner-save").prop("disabled", false);
         modal.modal("show");
     }

@@ -41,6 +41,9 @@ func TestClusterConsoleAllowed(t *testing.T) {
 	token := schema.User{Name: "bob", Type: "guest", Token: "ci"}
 	alice := schema.User{Name: "alice", Type: "guest"}
 
+	if uuid, allowed := ClusterConsoleTarget(guest, "node-a", "app"); !allowed || uuid != "uuid-app" {
+		t.Fatalf("console target = %q, allowed=%v", uuid, allowed)
+	}
 	cases := []struct {
 		name string
 		user schema.User

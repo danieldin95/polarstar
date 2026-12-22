@@ -28,6 +28,7 @@ import {Users} from "./container/users.js";
 import {AccessTokens} from "./container/access-tokens.js";
 import {initPolarStarMenu, restorePolarStarMenu} from "./widget/polarstar-menu.js";
 import {bindRowActionMenus} from "./widget/common/rowactions.js";
+import {ChangePasswordWid} from "./widget/user/changepassword.js";
 
 const PAGES = {
     dashboard: Dashboard,
@@ -315,6 +316,67 @@ export class PolarStarRouter {
     }
 }
 
+function initPasswordChange() {
+    const modal = $("#polarstar-password");
+    if (!modal.length) return;
+    const dialog = new ChangePasswordWid({id: "#polarstar-password"});
+    const username = $("hyper").attr("user");
+    const form = modal.find("form")[0];
+    const error = $('<div class="text-danger small" role="alert">').appendTo(form);
+    $('<p class="text-muted small mb-0">').text(I18N.i("change password signs out")).appendTo(form);
+    const controls = modal.find("input, button");
+    let busy = false;
+    $("#polarstar-change-password").on("click", () => modal.modal("show"));
+    modal.on("shown.bs.modal", () => form.elements.old.focus());
+    modal.on("hide.bs.modal", (e) => {
+        if (busy) e.preventDefault();
+    });
+    modal.on("hidden.bs.modal", () => {
+        form.reset();
+        error.empty();
+        $("#polarstar-user").trigger("focus");
+    });
+    $(form).on("submit", () => dialog.submit());
+    dialog.onsubmit(() => {
+        if (busy) return false;
+        const {old, new: password, repeat} = form.elements;
+        if (!old.value || !password.value || !repeat.value) {
+            error.text(I18N.i("password required"));
+        } else if (password.value !== repeat.value) {
+            error.text(I18N.i("passwords do not match"));
+        } else if (new TextEncoder().encode(password.value).length > 72) {
+            error.text(I18N.i("password too long"));
+        } else {
+            busy = true;
+            controls.prop("disabled", true);
+            error.empty();
+            $.ajax({
+                url: "/api/user/" + encodeURIComponent(username) + "/password",
+                method: "PUT",
+                contentType: "application/json",
+                dataType: "json",
+                timeout: 15000,
+                data: JSON.stringify({old: old.value, new: password.value}),
+            }).done(() => {
+                form.reset();
+                window.location.replace("/ui/login");
+            }).fail((xhr) => {
+                busy = false;
+                controls.prop("disabled", false);
+                if (xhr.status === 401) {
+                    window.location.replace("/ui/login");
+                    return;
+                }
+                const wrong = xhr.status === 400 && xhr.responseText.trim() === "invalid password";
+                error.text(I18N.i(wrong ? "incorrect current password" : "password change failed"));
+                old.value = "";
+                old.focus();
+            });
+        }
+        return false;
+    });
+}
+
 $(function () {
     I18N.promise().then(function () {
         // Registers the shared art-template imports (i18n and byte formatters).
@@ -337,6 +399,7 @@ $(function () {
         restorePolarStarMenu();
         initPolarStarMenu();
         $("[data-i18n]").i18n();
+        initPasswordChange();
         $("#polarstar-show-about").on("click", () => $("#polarstar-about").modal("show"));
         $("#polarstar-about").on("hidden.bs.modal", () => $("#polarstar-user").trigger("focus"));
         renderSidebarUser();

@@ -65,8 +65,7 @@ func clusterNetworkPeers(remotes []string, local string) []string {
 
 func clusterNetworkView(record schema.ClusterNetworkRecord) schema.ClusterNetwork {
 	prefix, _ := netip.ParsePrefix(record.Prefix)
-	owner := clusterResourceOwner(clusterResourceNetwork, schema.ClusterManagerNode, record.Name, record.Owner)
-	public := clusterResourcePublic(clusterResourceNetwork, schema.ClusterManagerNode, record.Name, record.Public)
+	owner, public, sharedTo, accessVersion := resourceAccessSnapshot(clusterResourceNetwork, schema.ClusterManagerNode, record.Name, record.Owner, record.Public)
 	network := schema.Network{
 		Name:    record.Name,
 		Bridge:  fmt.Sprintf("vr-%d", record.VNI),
@@ -80,9 +79,10 @@ func clusterNetworkView(record schema.ClusterNetworkRecord) schema.ClusterNetwor
 		Public:  public,
 	}
 	return schema.ClusterNetwork{
-		Node:     schema.ClusterManagerNode,
-		Owner:    owner,
-		Public:   public,
+		Version: record.Version,
+		Node:    schema.ClusterManagerNode,
+		Owner:   owner,
+		Public:  public, SharedTo: sharedTo, AccessVersion: accessVersion,
 		Network:  network,
 		Managed:  true,
 		Provider: record.Provider,
@@ -98,7 +98,7 @@ func clusterNetworkView(record schema.ClusterNetworkRecord) schema.ClusterNetwor
 func clusterNetworkEnvironment(record schema.ClusterNetworkRecord) schema.EnvironmentNetwork {
 	return schema.EnvironmentNetwork{
 		Name:     record.Name,
-		Owner:    normalizeResourceOwner(record.Owner),
+		Owner:    clusterResourceOwner(clusterResourceNetwork, schema.ClusterManagerNode, record.Name, record.Owner),
 		Provider: record.Provider,
 		DHCP:     record.DHCP,
 		Prefix:   record.Prefix,
@@ -217,6 +217,11 @@ func createClusterVXLANNetwork(w http.ResponseWriter, body schema.ClusterNetwork
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_name", "a valid network name is required")
 		return
 	}
+	key := managedResource{clusterResourceNetwork, schema.ClusterManagerNode, name}
+	if !managerOps.begin(w, key) {
+		return
+	}
+	defer managerOps.release(key)
 	if _, exists := clusterNetworkStore().Get(name); exists {
 		ErrorJson(w, http.StatusConflict, "already_exists", "VXLAN network "+name+" already exists")
 		return
@@ -449,6 +454,10 @@ func deleteClusterVXLANNetwork(name string, force bool) error {
 	if !ok {
 		return os.ErrNotExist
 	}
+	// An allocation is visible before the deployment record is published.
+	if len(record.Allocations) > 0 {
+		return errClusterNetworkInUse
+	}
 	for _, environment := range clusterEnvironmentStore().List("") {
 		if environment.SharedNetwork == name {
 			return fmt.Errorf("%w: %s", errClusterNetworkInUse, environment.Name)
@@ -538,6 +547,11 @@ func resolveTemplateVXLANNetwork(members []schema.ClusterEnvironmentMember) (str
 }
 
 func allocateClusterEnvironmentIPs(environment, network string, members []schema.ClusterEnvironmentMember) error {
+	key := managedResource{clusterResourceNetwork, schema.ClusterManagerNode, network}
+	if !managerOps.try(key) {
+		return errResourceBusy
+	}
+	defer managerOps.release(key)
 	for index := range members {
 		key := environment + "/" + members[index].Name
 		ip, err := clusterNetworkStore().AllocateIP(network, key)
@@ -612,12 +626,20 @@ func (Cluster) UpdateNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := GetArg(r, "name")
+	key := managedResource{clusterResourceNetwork, schema.ClusterManagerNode, name}
+	if !managerOps.begin(w, key) {
+		return
+	}
+	defer managerOps.release(key)
 	record, exists := clusterNetworkStore().Get(name)
 	if !exists {
 		ErrorJson(w, http.StatusNotFound, "not_found", "VXLAN network not found")
 		return
 	}
 	if _, ok := clusterResourceAllowed(w, r, clusterResourceNetwork, schema.ClusterManagerNode, name, record.Owner); !ok {
+		return
+	}
+	if !matchVersion(w, r, record.Version, "") {
 		return
 	}
 	body := schema.ClusterNetworkUpdate{}

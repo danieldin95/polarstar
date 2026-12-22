@@ -311,6 +311,10 @@ func (Node) InstanceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dom.Free()
+	if !beginGuest(w, dom) {
+		return
+	}
+	defer releaseGuest(dom)
 	if err := applyInstanceAction(dom, body.Action); err != nil {
 		status := http.StatusInternalServerError
 		code := "instance_action_failed"

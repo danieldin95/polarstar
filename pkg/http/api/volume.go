@@ -132,6 +132,11 @@ func localVolumeDelete(store, name string) (int, error) {
 		if err != nil {
 			return http.StatusInternalServerError, err
 		}
+		key := filepath.Clean(path)
+		if !volumeOps.try(key) {
+			return http.StatusConflict, errResourceBusy
+		}
+		defer volumeOps.release(key)
 		if vol.IsDirectory() {
 			if err := removeDirectoryVolume(path); err != nil {
 				return imageGuardStatus(err), err
@@ -167,6 +172,10 @@ func localDirectoryVolumeDelete(store, directory, name string) (int, error) {
 		return http.StatusBadRequest, err
 	}
 	path := filepath.Join(dir, name)
+	if !volumeOps.try(path) {
+		return http.StatusConflict, errResourceBusy
+	}
+	defer volumeOps.release(path)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return http.StatusNotFound, fmt.Errorf("volume not found")

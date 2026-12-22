@@ -1,18 +1,25 @@
-# LightStar Python SDK
+# polar-sdk
 
-`python/lightstar` 是 LightStar 自动化 API（`/api/v1`）的 Python 客户端。它只依赖
-标准库（Python 3.8+），可以直接复制进 CI 镜像；接口、scope 与 `starctl`、
-`tests/automation.sh` 完全一致。用户视角的完整流程见
-[docs/automation.md](../docs/automation.md)。
+`polar-sdk` 是 PolarStar 管理面和 LightStar 单节点自动化 API 的 Python 客户端。
+它只依赖 Python 3.8+ 标准库，可以直接复制进 CI 镜像。
+自动化流程见 [docs/automation.md](../docs/automation.md)。
 
 ## 安装
 
+发行包名为 `polar-sdk`，Python 模块名为 `polar`。从旧版迁移时，请将导入改为
+`from polar import Polar`，并将客户端构造和异常处理改用 `Polar`、`PolarError` 和 `PolarTimeout`。
+
+公开 [PyPI 的同名包](https://pypi.org/project/polar-sdk/) 属于 Polar.sh。
+请在独立虚拟环境里从本仓库安装，或按[发布与使用指南](../docs/automation/release.md)
+安装 PolarStar 提供的 Wheel。只用 `$polarstar-env` 时，Skill 的 ZIP 已自带 SDK。
+
 ```bash
 # 从仓库安装（版本跟随仓库）
-pip install ./python
+python3 -m pip install ./python
+python3 -m pip show polar-sdk
 
 # 或者不安装，直接把 python/ 放进 PYTHONPATH
-PYTHONPATH=python python3 -c 'import lightstar; print(lightstar.__version__)'
+PYTHONPATH=python python3 -c 'import polar; print(polar.__version__)'
 ```
 
 没有第三方依赖：`urllib` 负责 HTTP，`ssl` 负责 TLS，`json` 负责编解码。
@@ -20,13 +27,13 @@ PYTHONPATH=python python3 -c 'import lightstar; print(lightstar.__version__)'
 ## 连接与认证
 
 ```python
-from lightstar import LightStar
+from polar import Polar
 
 # 1) Token（推荐）：管理员用 starctl token create 签出
-ls = LightStar("https://127.0.0.1:10010", token="lst_...")
+ls = Polar("https://127.0.0.1:10010", token="lst_...")
 
 # 2) HTTP Basic：没有 Token 时用账号密码
-ls = LightStar("https://127.0.0.1:10010", user="admin", password="...")
+ls = Polar("https://127.0.0.1:10010", user="admin", password="...")
 ```
 
 | 参数 | 默认值 | 说明 |
@@ -56,9 +63,9 @@ PYTHONPATH=python python3 python/examples/readonly.py
 
 ```python
 from pathlib import Path
-from lightstar import LightStar
+from polar import Polar
 
-ls = LightStar("https://127.0.0.1:10010", token="lst_...")
+ls = Polar("https://127.0.0.1:10010", token="lst_...")
 
 # 1) 注册镜像（必须是数据存储里已有的 qcow2/raw）
 ls.image_register("ubuntu-24.04", datastore="datastore@01",
@@ -111,7 +118,7 @@ ls.image_delete("ubuntu-24.04", purge=True)
 ```
 
 `image_download(wait=False)` 返回 `{"taskId", ...}`，可自行轮询 `wait_task`；
-`wait=True` 时任务失败会抛出 `LightStarError`，`code` 为 `url_unreachable`、
+`wait=True` 时任务失败会抛出 `PolarError`，`code` 为 `url_unreachable`、
 `checksum_mismatch` 等。
 
 ### 从关机客户机导出镜像
@@ -175,7 +182,7 @@ ls.secret_delete("app-deploy")              # 被环境引用时抛 409 in_use
 
 异步模式（Dashboard 同款）：`environment_create(..., async_=True)` 返回
 `{"taskId": ...}`，用 `ls.wait_task(taskId)` 等任务结束。创建前的 `git ls-remote`
-预检失败会抛 `LightStarError`，`code == "project_unreachable"`。
+预检失败会抛 `PolarError`，`code == "project_unreachable"`。
 
 ### 在 PolarStar 跟踪环境和成员
 
@@ -184,9 +191,9 @@ ls.secret_delete("app-deploy")              # 被环境引用时抛 409 in_use
 
 ```python
 import os
-from lightstar import LightStar
+from polar import Polar
 
-polar = LightStar(os.environ["POLARSTAR_URL"], token=os.environ["LIGHTSTAR_TOKEN"])
+polar = Polar(os.environ["POLARSTAR_URL"], token=os.environ["LIGHTSTAR_TOKEN"])
 name = "app-env"
 env = polar.cluster_environment(name)
 print(env["state"], env.get("taskId"))
@@ -249,11 +256,11 @@ items = ls.audit(q="ci", limit=20)["items"]
 ### 错误处理
 
 ```python
-from lightstar import LightStarError, LightStarTimeout
+from polar import PolarError, PolarTimeout
 
 try:
     ls.template_delete("ubuntu")
-except LightStarError as err:
+except PolarError as err:
     # err.status：HTTP 状态码，0 表示连接失败
     # err.code  ：v1 错误信封里的稳定 code
     # err.message：服务端可读文本
@@ -261,14 +268,14 @@ except LightStarError as err:
         print("scope 不足，先看 ls.token_self()")
     elif err.not_found:
         print("模板不存在")
-except LightStarTimeout as err:
+except PolarTimeout as err:
     print("未就绪，最后一次响应：", err.last)
 ```
 
 常见 code：`invalid_name`、`invalid_file`、`checksum_mismatch`、`invalid_template`、
 `invalid_ssh_key`、`project_unreachable`、`in_use`、`protected`、`forbidden`。
 
-重试建议：只对 `LightStarError.status in (0, 502, 503, 504)` 与超时做退避重试；
+重试建议：只对 `PolarError.status in (0, 502, 503, 504)` 与超时做退避重试；
 创建类请求带上 `idempotency_key=` 再重试，避免重复建机。
 
 ## API 参考

@@ -11,13 +11,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/bootstrap"
 	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/event"
 	"github.com/danieldin95/lightstar/pkg/janitor"
+	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/network"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
@@ -35,7 +35,6 @@ var preflightProject = bootstrap.Preflight
 // asks the reachability test to return the repository's branch list.
 var preflightProjectBranches = bootstrap.PreflightWithBranches
 var createEnvironmentGuest = createInstance
-var environmentCreations sync.Map
 
 // EnvV1 manages project environments and their deploy-key secrets.
 type EnvV1 struct{}
@@ -92,20 +91,18 @@ func (EnvV1) SecretCreate(w http.ResponseWriter, r *http.Request) {
 	var secret schema.Secret
 	var err error
 	if req.Type == "ssh_public_key" {
-		secret, err = service.SERVICE.Secrets.ImportPublicKey(req.Name, req.PublicKey)
+		secret, err = service.SERVICE.Secrets.ImportPublicKeyFor(req.Name, req.PublicKey, user.Name)
 	} else {
 		if req.PublicKey != "" {
 			ErrorJson(w, http.StatusUnprocessableEntity, "invalid_type", "use ssh_public_key to import a public key")
 			return
 		}
-		secret, err = service.SERVICE.Secrets.CreateDeployKey(req.Name)
+		secret, err = service.SERVICE.Secrets.CreateDeployKeyFor(req.Name, user.Name)
 	}
 	if err != nil {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
 		return
 	}
-	_ = service.SERVICE.Secrets.SetOwner(secret.Name, user.Name)
-	secret.Owner = user.Name
 	writeJSON(w, http.StatusCreated, secret)
 }
 
@@ -209,16 +206,14 @@ func (EnvV1) SecretImport(w http.ResponseWriter, r *http.Request) {
 		err    error
 	)
 	if req.Type == "ssh_public_key" || strings.TrimSpace(req.PrivateKey) == "" {
-		secret, err = service.SERVICE.Secrets.ImportPublicKey(req.Name, req.PublicKey)
+		secret, err = service.SERVICE.Secrets.ImportPublicKeyFor(req.Name, req.PublicKey, user.Name)
 	} else {
-		secret, err = service.SERVICE.Secrets.ImportDeployKey(req.Name, req.PublicKey, req.PrivateKey)
+		secret, err = service.SERVICE.Secrets.ImportDeployKeyFor(req.Name, req.PublicKey, req.PrivateKey, user.Name)
 	}
 	if err != nil {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_secret", err.Error())
 		return
 	}
-	_ = service.SERVICE.Secrets.SetOwner(secret.Name, user.Name)
-	secret.Owner = user.Name
 	writeJSON(w, http.StatusCreated, secret)
 }
 
@@ -553,15 +548,6 @@ func resolveEnvironmentAuth(auth schema.EnvironmentAuth, field string) (string, 
 	return key, nil
 }
 
-// reserveEnvironmentCreation marks a name busy until its creation finishes, so
-// concurrent sync and async requests cannot race for the same environment name.
-func reserveEnvironmentCreation(name string) bool {
-	if _, busy := environmentCreations.LoadOrStore(name, struct{}{}); busy {
-		return false
-	}
-	return true
-}
-
 // createEnvironment validates a create request and starts the sync or async
 // creation. Both POST /api/v1/environment and the clone endpoint share it.
 func createEnvironment(w http.ResponseWriter, r *http.Request, user schema.User, req schema.Environment) {
@@ -606,7 +592,7 @@ func createEnvironment(w http.ResponseWriter, r *http.Request, user schema.User,
 	}
 	req = plan.Request
 	// Reserve names across both sync and async requests until creation finishes.
-	if !reserveEnvironmentCreation(req.Name) {
+	if !environmentOps.try(req.Name) {
 		ErrorJson(w, http.StatusConflict, "already_exists", "environment "+req.Name+" is being created")
 		return
 	}
@@ -617,7 +603,7 @@ func createEnvironment(w http.ResponseWriter, r *http.Request, user schema.User,
 		writeJSON(w, http.StatusAccepted, map[string]string{"taskId": created.Id, "status": task.StatePending, "name": req.Name})
 		return
 	}
-	defer environmentCreations.Delete(req.Name)
+	defer environmentOps.release(req.Name)
 	result, status, code, err := createProjectEnvironment(user.Name, plan, func(string, int) {})
 	if err != nil {
 		ErrorJson(w, status, code, err.Error())
@@ -626,12 +612,10 @@ func createEnvironment(w http.ResponseWriter, r *http.Request, user schema.User,
 	writeJSON(w, http.StatusCreated, result)
 }
 
-// createEnvironmentForManager creates a node-local environment on behalf of the
-// cluster manager. The owner comes from the manager's request (cluster policy),
-// and the caller's node scope is the authorization, so unlike the user API this
-// path never requires instance:rw or an administrator role. It is synchronous
-// on purpose: the manager reports the guest and SSH bundle from this response.
-func createEnvironmentForManager(owner string, req schema.NodeEnvironmentCreate) (environmentCreationResult, int, string, error) {
+// Federated resources belong to the node administrator. Older managers may
+// supply their own ACL fields, which must never grant access on this node.
+func createEnvironmentForManager(req schema.NodeEnvironmentCreate) (environmentCreationResult, int, string, error) {
+	req.Owner, req.Public = schema.DefaultOwner, false
 	plan, status, code, err := prepareEnvironmentPlan(req.Environment)
 	if err != nil {
 		return environmentCreationResult{}, status, code, err
@@ -648,11 +632,11 @@ func createEnvironmentForManager(owner string, req schema.NodeEnvironmentCreate)
 	// The manager alone owns the expiry of a federated environment.
 	plan.Request.ExpiresAt, plan.Request.TTL = "", ""
 	plan.CatalogAuth = req.CatalogAuth
-	if !reserveEnvironmentCreation(plan.Request.Name) {
+	if !environmentOps.try(plan.Request.Name) {
 		return environmentCreationResult{}, http.StatusConflict, "already_exists",
 			fmt.Errorf("environment %s is being created", plan.Request.Name)
 	}
-	defer environmentCreations.Delete(plan.Request.Name)
+	defer environmentOps.release(plan.Request.Name)
 	attachments := req.Attachments
 	if req.Attachment != nil {
 		if len(attachments) != 0 {
@@ -675,7 +659,7 @@ func createEnvironmentForManager(owner string, req schema.NodeEnvironmentCreate)
 		plan.Request.SegmentID = segment.ID
 		plan.Overlays = append(plan.Overlays, environmentOverlay{segment, a.IP})
 	}
-	return createProjectEnvironment(owner, plan, func(string, int) {})
+	return createProjectEnvironment(schema.DefaultOwner, plan, func(string, int) {})
 }
 
 // environmentPreflightTimeout bounds the synchronous access test, so an
@@ -850,7 +834,7 @@ type environmentCreationResult struct {
 }
 
 func runEnvironmentCreation(id, owner, auditUser string, plan environmentPlan) {
-	defer environmentCreations.Delete(plan.Request.Name)
+	defer environmentOps.release(plan.Request.Name)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			task.Update(id, func(item *task.Task) {
@@ -1022,6 +1006,10 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 	// single source of truth when the guest is (re)created.
 	req.Resources = schema.EnvironmentResources{Cpu: conf.MaxCpu, Mem: uint(conf.MaxMem / 1024)}
 	progress("creating", 45)
+	if !guestOps.try(conf.Name) {
+		return environmentCreationResult{}, http.StatusConflict, "guest_busy", errResourceBusy
+	}
+	defer guestOps.release(conf.Name)
 	dom, _, status, err := createEnvironmentGuest(conf)
 	if err != nil {
 		return environmentCreationResult{}, status, "create_failed", err
@@ -1030,12 +1018,13 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 	inst := compute.NewInstance(*dom)
 	ssh := sshInfoFor(dom)
 	dom.Free()
+	var metadataErr error
 	if service.SERVICE.Meta != nil {
 		labels := map[string]string{EnvironmentLabel: req.Name}
 		for key, value := range conf.Labels {
 			labels[key] = value
 		}
-		_ = service.SERVICE.Meta.Set(service.InstanceMeta{
+		metadataErr = service.SERVICE.Meta.Set(service.InstanceMeta{
 			Name:   inst.Name,
 			Owner:  owner,
 			Labels: labels,
@@ -1045,14 +1034,21 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 	req.LoginUser = loginUser
 	req.Instance = inst.UUID
 	req.InstanceName = inst.Name
+	req.Version = libstar.GenUUID()
 	req.CreatedAt = time.Now().Format(time.RFC3339)
-	if service.SERVICE.Environments == nil || service.SERVICE.Environments.Add(req) != nil {
+	if metadataErr != nil || service.SERVICE.Environments == nil || service.SERVICE.Environments.Add(req) != nil {
 		// Do not leave a guest behind when the environment cannot be recorded.
 		if dom, err := lookupGuest(inst.Name); err == nil && dom != nil {
+			if inst.UUID != "" && dom.UUID != inst.UUID {
+				dom.Free()
+				return environmentCreationResult{}, http.StatusConflict, "instance_conflict", service.ErrVersionConflict
+			}
 			if active, _ := dom.IsActive(); active {
 				_ = dom.DestroyFlags(0)
 			}
-			_, _ = deleteInstance(dom)
+			if _, err := deleteInstance(dom); err == nil && metadataErr == nil && service.SERVICE.Meta != nil {
+				_ = service.SERVICE.Meta.Del(inst.Name)
+			}
 			dom.Free()
 		}
 		return environmentCreationResult{}, http.StatusInternalServerError, "environment_store", fmt.Errorf("cannot persist the environment")
@@ -1081,6 +1077,7 @@ func (EnvV1) EnvironmentGet(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "environment belongs to another user")
 		return
 	}
+	setVersion(w, environment.Version)
 	payload := map[string]interface{}{"environment": environment}
 	dom, err := lookupGuest(environment.InstanceName)
 	if err == nil && dom != nil {
@@ -1268,6 +1265,9 @@ func (EnvV1) EnvironmentDelete(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "environment belongs to another user")
 		return
 	}
+	if !matchVersion(w, r, environment.Version, "") {
+		return
+	}
 	if status, code, err := deleteEnvironmentResources(environment); err != nil {
 		ErrorJson(w, status, code, err.Error())
 		return
@@ -1280,7 +1280,27 @@ func (EnvV1) EnvironmentDelete(w http.ResponseWriter, r *http.Request) {
 // error code for the caller's response (0 when successful), so automation task
 // cleanup can reuse the same behaviour.
 func deleteEnvironmentResources(environment schema.Environment) (int, string, error) {
+	if !environmentOps.try(environment.Name) {
+		return http.StatusConflict, "environment_busy", errEnvironmentBusy
+	}
+	defer environmentOps.release(environment.Name)
+	current, found := service.SERVICE.Environments.Get(environment.Name)
+	if !found || current.Version != environment.Version || current.Instance != environment.Instance {
+		return http.StatusConflict, "version_conflict", service.ErrVersionConflict
+	}
+	return deleteReservedEnvironment(current)
+}
+
+func deleteReservedEnvironment(environment schema.Environment) (int, string, error) {
+	if !guestOps.try(environment.InstanceName) {
+		return http.StatusConflict, "guest_busy", errResourceBusy
+	}
+	defer guestOps.release(environment.InstanceName)
 	if dom, err := lookupGuest(environment.InstanceName); err == nil && dom != nil {
+		if environment.Instance != "" && dom.UUID != environment.Instance {
+			dom.Free()
+			return http.StatusConflict, "instance_conflict", errors.New("environment guest has been replaced")
+		}
 		active, _ := dom.IsActive()
 		if active {
 			_ = dom.DestroyFlags(0)
@@ -1302,9 +1322,11 @@ func deleteEnvironmentResources(environment schema.Environment) (int, string, er
 		dom.Free()
 	}
 	if service.SERVICE.Meta != nil && environment.InstanceName != "" {
-		_ = service.SERVICE.Meta.Del(environment.InstanceName)
+		if err := service.SERVICE.Meta.Del(environment.InstanceName); err != nil {
+			return http.StatusInternalServerError, "metadata_error", err
+		}
 	}
-	if _, err := service.SERVICE.Environments.Del(environment.Name); err != nil {
+	if _, err := service.SERVICE.Environments.DeleteSnapshot(environment); err != nil {
 		return http.StatusInternalServerError, "environment_store", err
 	}
 	return 0, "", nil
@@ -1328,11 +1350,11 @@ func (EnvV1) EnvironmentRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := GetArg(r, "name")
-	if !reserveEnvironmentCreation(name) {
+	if !environmentOps.try(name) {
 		ErrorJson(w, http.StatusConflict, "environment_busy", "environment operation in progress")
 		return
 	}
-	defer environmentCreations.Delete(name)
+	defer environmentOps.release(name)
 	environment, ok := service.SERVICE.Environments.Get(name)
 	if !ok {
 		ErrorJson(w, http.StatusNotFound, "not_found", "environment not found")
@@ -1371,8 +1393,14 @@ func (EnvV1) EnvironmentRenew(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !matchVersion(w, r, environment.Version, "") {
+		return
+	}
 	environment.ExpiresAt = expiresAt
 	if err := service.SERVICE.Environments.Set(environment); err != nil {
+		if versionConflict(w, err) {
+			return
+		}
 		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
 		return
 	}

@@ -75,6 +75,7 @@ func (e *ClusterNetworks) Load(file string) error {
 			record.UpdatedAt = now
 			changed = true
 		}
+		ensureVersion(&record.Version)
 		e.Items[record.Name] = record
 	}
 	if changed {
@@ -135,6 +136,7 @@ func (e *ClusterNetworks) Add(record schema.ClusterNetworkRecord) error {
 		return ErrClusterNetworkVNIExhausted
 	}
 	copied := cloneClusterNetwork(&record)
+	ensureVersion(&copied.Version)
 	if copied.Allocations == nil {
 		copied.Allocations = make(map[string]string)
 	}
@@ -178,11 +180,37 @@ func (e *ClusterNetworks) Update(name string, fn func(*schema.ClusterNetworkReco
 	copied := cloneClusterNetwork(record)
 	fn(&copied)
 	copied.UpdatedAt = time.Now().Format(time.RFC3339)
+	copied.Version = libstar.GenUUID()
+	*record = cloneClusterNetwork(&copied)
 	if err := e.saveLocked(); err != nil {
 		*record = old
 		return err
 	}
-	*record = copied
+	return nil
+}
+
+// SetSharing updates the manager's VXLAN defaults and its access ledger
+// together. Lock order is the network store followed by the owner ledger.
+// A failed ledger commit must restore the previous in-memory and disk record.
+func (e *ClusterNetworks) SetSharing(target schema.ClusterNetworkRecord, owners *ClusterOwners, previous ClusterOwnerRecord, owner string, public bool, sharedTo, actor string) error {
+	e.Lock.Lock()
+	defer e.Lock.Unlock()
+	rec, ok := e.Items[target.Name]
+	if !ok || rec.ID != target.ID || rec.Version != target.Version {
+		return ErrVersionConflict
+	}
+	old := *rec
+	rec.Owner, rec.Public = owner, public
+	rec.Version = libstar.GenUUID()
+	rec.UpdatedAt = time.Now().Format(time.RFC3339)
+	if err := e.saveLocked(); err != nil {
+		*rec = old
+		return err
+	}
+	if err := owners.CompareAndSetSharing(previous, "network", schema.ClusterManagerNode, rec.Name, rec.Name, owner, public, sharedTo, actor); err != nil {
+		*rec = old
+		return errors.Join(err, e.saveLocked())
+	}
 	return nil
 }
 
@@ -233,13 +261,13 @@ func (e *ClusterNetworks) AllocateIP(name, key string) (string, error) {
 	if !chosen.IsValid() {
 		return "", ErrClusterNetworkIPExhausted
 	}
-	if record.Allocations == nil {
-		record.Allocations = make(map[string]string)
-	}
+	old := *record
+	*record = cloneClusterNetwork(record)
+	record.Version = libstar.GenUUID()
 	record.Allocations[key] = chosen.String()
 	record.UpdatedAt = time.Now().Format(time.RFC3339)
 	if err := e.saveLocked(); err != nil {
-		delete(record.Allocations, key)
+		*record = old
 		return "", err
 	}
 	return chosen.String(), nil
@@ -253,17 +281,25 @@ func (e *ClusterNetworks) ReleaseEnv(name, environment string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
+	old := *record
+	next := cloneClusterNetwork(record)
 	prefix := environment + "/"
 	removed := false
 	for key := range record.Allocations {
 		if strings.HasPrefix(key, prefix) {
-			delete(record.Allocations, key)
+			delete(next.Allocations, key)
 			removed = true
 		}
 	}
 	if !removed {
 		return nil
 	}
-	record.UpdatedAt = time.Now().Format(time.RFC3339)
-	return e.saveLocked()
+	next.Version = libstar.GenUUID()
+	next.UpdatedAt = time.Now().Format(time.RFC3339)
+	*record = next
+	if err := e.saveLocked(); err != nil {
+		*record = old
+		return err
+	}
+	return nil
 }

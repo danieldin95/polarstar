@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
 )
 
@@ -14,6 +15,7 @@ import (
 // from the libvirt domain XML so that an operator editing XML by hand does not
 // silently drop labels or ownership.
 type InstanceMeta struct {
+	Version    string             `json:"version,omitempty"`
 	Name       string             `json:"name"`
 	Labels     map[string]string  `json:"labels,omitempty"`
 	Owner      string             `json:"owner,omitempty"`
@@ -70,6 +72,11 @@ func (m *InstanceMetas) Load(file string) error {
 	if m.Instances == nil {
 		m.Instances = make(map[string]*InstanceMeta)
 	}
+	for _, v := range m.Instances {
+		if v != nil {
+			ensureVersion(&v.Version)
+		}
+	}
 	return nil
 }
 
@@ -82,10 +89,20 @@ func (m *InstanceMetas) Save() error {
 	return savePrivateJSON(m.File, m.Instances)
 }
 
-// Set stores metadata and persists it. The caller normally passes the
-// creation time once and leaves it untouched on later updates.
+// Set initializes metadata or replaces a previously read snapshot.
 func (m *InstanceMetas) Set(meta InstanceMeta) error {
-	if meta.Name == "" {
+	return m.UpdateIfVersion(meta.Name, meta.Version, func(current *InstanceMeta) { *current = meta })
+}
+
+// Update changes just the requested fields. The callback runs under the
+// store lock and must not perform external work or call the store again.
+func (m *InstanceMetas) Update(name string, edit func(*InstanceMeta)) error {
+	return m.UpdateIfVersion(name, "", edit)
+}
+
+// UpdateIfVersion checks an optional client snapshot before applying a field patch.
+func (m *InstanceMetas) UpdateIfVersion(name, expected string, edit func(*InstanceMeta)) error {
+	if name == "" {
 		return nil
 	}
 	m.Lock.Lock()
@@ -93,18 +110,32 @@ func (m *InstanceMetas) Set(meta InstanceMeta) error {
 	if m.Instances == nil {
 		m.Instances = make(map[string]*InstanceMeta)
 	}
-	now := time.Now().Format(time.RFC3339)
-	meta.UpdatedAt = now
-	if meta.CreatedAt == "" {
-		if old := m.Instances[meta.Name]; old != nil && old.CreatedAt != "" {
-			meta.CreatedAt = old.CreatedAt
-		} else {
-			meta.CreatedAt = now
+	old := m.Instances[name]
+	if expected != "" && (old == nil || old.Version != expected) {
+		return ErrVersionConflict
+	}
+	next := InstanceMeta{Name: name}
+	if old != nil {
+		next = old.Clone()
+	}
+	edit(&next)
+	next.Name = name
+	next.UpdatedAt = time.Now().Format(time.RFC3339)
+	if next.CreatedAt == "" {
+		next.CreatedAt = next.UpdatedAt
+		if old != nil && old.CreatedAt != "" {
+			next.CreatedAt = old.CreatedAt
 		}
 	}
-	copy := meta.Clone()
-	m.Instances[meta.Name] = &copy
+	next.Version = libstar.GenUUID()
+	saved := next.Clone()
+	m.Instances[name] = &saved
 	if err := savePrivateJSON(m.File, m.Instances); err != nil {
+		if old == nil {
+			delete(m.Instances, name)
+		} else {
+			m.Instances[name] = old
+		}
 		return err
 	}
 	return nil
@@ -123,11 +154,16 @@ func (m *InstanceMetas) Get(name string) (InstanceMeta, bool) {
 func (m *InstanceMetas) Del(name string) error {
 	m.Lock.Lock()
 	defer m.Lock.Unlock()
-	if _, ok := m.Instances[name]; !ok {
+	old, ok := m.Instances[name]
+	if !ok {
 		return nil
 	}
 	delete(m.Instances, name)
-	return savePrivateJSON(m.File, m.Instances)
+	if err := savePrivateJSON(m.File, m.Instances); err != nil {
+		m.Instances[name] = old
+		return err
+	}
+	return nil
 }
 
 func (m *InstanceMetas) List() []InstanceMeta {
@@ -154,6 +190,7 @@ func (m InstanceMeta) Apply(inst *schema.Instance) {
 			inst.Labels[key] = value
 		}
 	}
+	inst.MetadataVersion = m.Version
 	inst.Owner = schema.NormalizeOwner(m.Owner)
 	inst.CreatedAt = m.CreatedAt
 	inst.Lifecycle = m.Lifecycle

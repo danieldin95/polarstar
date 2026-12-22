@@ -163,7 +163,7 @@ func (a Audit) Get(w http.ResponseWriter, r *http.Request) {
 	if !IsAdmin(user) {
 		filter.User = user.Name
 	}
-	items, total := service.SERVICE.History.Query(filter)
+	items, total := RequestService(r).History.Query(filter)
 	list := schema.ListHistory{Items: items}
 	list.Metadata.Size = len(items)
 	list.Metadata.Total = total
@@ -181,7 +181,7 @@ func (a Audit) Meta(w http.ResponseWriter, r *http.Request) {
 		if !IsAdmin(user) {
 			// Guest sessions only get facets derived from their own records;
 			// other accounts' names, actions and nodes must not leak.
-			users, actions, nodes := auditFacetsForUser(user.Name)
+			users, actions, nodes := auditFacetsForUser(r, user.Name)
 			ResponseJson(w, struct {
 				Users   []string `json:"users"`
 				Actions []string `json:"actions"`
@@ -189,7 +189,7 @@ func (a Audit) Meta(w http.ResponseWriter, r *http.Request) {
 			}{Users: users, Actions: actions, Nodes: nodes})
 			return
 		}
-		users, actions, nodes := service.SERVICE.History.Facets()
+		users, actions, nodes := RequestService(r).History.Facets()
 		ResponseJson(w, struct {
 			Users   []string `json:"users"`
 			Actions []string `json:"actions"`
@@ -202,7 +202,7 @@ func (a Audit) Meta(w http.ResponseWriter, r *http.Request) {
 	if !userAdmin(w, r) {
 		return
 	}
-	users, actions, _ := service.SERVICE.History.Facets()
+	users, actions, _ := RequestService(r).History.Facets()
 	ResponseJson(w, struct {
 		Users   []string `json:"users"`
 		Actions []string `json:"actions"`
@@ -212,8 +212,8 @@ func (a Audit) Meta(w http.ResponseWriter, r *http.Request) {
 // auditFacetsForUser derives the user/action/node filter values from one
 // account's own records. Used by the manager's guest audit view so the meta
 // endpoint cannot enumerate other accounts or their resources.
-func auditFacetsForUser(user string) (users, actions, nodes []string) {
-	records, _ := service.SERVICE.History.Query(service.HistoryFilter{User: user, Limit: -1})
+func auditFacetsForUser(r *http.Request, user string) (users, actions, nodes []string) {
+	records, _ := RequestService(r).History.Query(service.HistoryFilter{User: user, Limit: -1})
 	uniqueActions := make(map[string]struct{})
 	uniqueNodes := make(map[string]struct{})
 	for _, record := range records {
@@ -301,7 +301,7 @@ func (a Audit) Export(w http.ResponseWriter, r *http.Request) {
 	}
 	filter.Limit = -1
 	filter.Offset = 0
-	records, _ := service.SERVICE.History.Query(filter)
+	records, _ := RequestService(r).History.Query(filter)
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="audit-`+time.Now().Format("20060102-150405")+`.csv"`)

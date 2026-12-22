@@ -20,7 +20,7 @@ func waitEnvironmentTask(t *testing.T, id string) task.Task {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		item, ok := task.Get(id)
-		_, busy := environmentCreations.Load(item.Target)
+		_, busy := environmentOps.busy.Load(item.Target)
 		if ok && !busy && (item.State == task.StateDone || item.State == task.StateFailed) {
 			return item
 		}

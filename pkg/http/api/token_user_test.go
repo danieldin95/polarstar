@@ -411,7 +411,7 @@ func TestGuestTokenOwnerScopePolicy(t *testing.T) {
 			t.Fatal("bob user missing")
 		}
 		sess := &schema.Session{Uuid: "legacy-session", User: "bob", TokenId: created.Id}
-		if applySessionToken(&guest, sess) {
+		if applySessionToken(nil, &guest, sess) {
 			t.Fatalf("legacy guest token %v session still applies", scopes)
 		}
 	}

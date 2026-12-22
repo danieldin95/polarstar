@@ -67,8 +67,8 @@ func decodeTokenRequest(w http.ResponseWriter, r *http.Request, manager bool) (t
 
 // tokenStoreReady reports whether the token store is available, writing the v1
 // error envelope when it is not.
-func tokenStoreReady(w http.ResponseWriter) bool {
-	if service.SERVICE.Tokens == nil {
+func tokenStoreReady(w http.ResponseWriter, r *http.Request) bool {
+	if RequestService(r).Tokens == nil {
 		ErrorJson(w, http.StatusInternalServerError, "token_store", "token store unavailable")
 		return false
 	}
@@ -121,11 +121,11 @@ func validateGuestTokenSubset(caller schema.User, requested []string) error {
 // createAPIToken creates a token owned by owner and writes the 201 response. The
 // plaintext value is returned exactly once; a v1 error envelope is written on
 // failure.
-func createAPIToken(w http.ResponseWriter, body tokenRequest, owner string, expires time.Time) bool {
-	if !tokenStoreReady(w) {
+func createAPIToken(w http.ResponseWriter, r *http.Request, body tokenRequest, owner string, expires time.Time) bool {
+	if !tokenStoreReady(w, r) {
 		return false
 	}
-	token, plain, err := service.SERVICE.Tokens.Create(body.Name, owner, body.Scopes, expires)
+	token, plain, err := RequestService(r).Tokens.Create(body.Name, owner, body.Scopes, expires)
 	if err != nil {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_token", err.Error())
 		return false
@@ -182,7 +182,7 @@ func (t Token) Post(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			target, exists := service.SERVICE.Users.Get(requested)
+			target, exists := RequestService(r).Users.Get(requested)
 			if !exists {
 				ErrorJson(w, http.StatusUnprocessableEntity, "unknown_user", "token owner does not exist")
 				return
@@ -201,7 +201,7 @@ func (t Token) Post(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_ = createAPIToken(w, body, owner, expires)
+	_ = createAPIToken(w, r, body, owner, expires)
 }
 
 // List returns token metadata. Administrators see every token (an optional
@@ -213,7 +213,7 @@ func (t Token) List(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !tokenStoreReady(w) {
+	if !tokenStoreReady(w, r) {
 		return
 	}
 	requested := strings.TrimSpace(GetQueryOne(r, "user"))
@@ -223,10 +223,10 @@ func (t Token) List(w http.ResponseWriter, r *http.Request) {
 				"guests may only list tokens for their own account")
 			return
 		}
-		writeTokenList(w, service.SERVICE.Tokens.List(user.Name))
+		writeTokenList(w, RequestService(r).Tokens.List(user.Name))
 		return
 	}
-	writeTokenList(w, service.SERVICE.Tokens.List(requested))
+	writeTokenList(w, RequestService(r).Tokens.List(requested))
 }
 
 // Self describes the calling API token: name, owner, scopes and expiry. It is
@@ -251,11 +251,11 @@ func (t Token) Self(w http.ResponseWriter, r *http.Request) {
 		Scopes: append([]string{}, user.Scopes...),
 		Groups: append([]string{}, user.Groups...),
 	}
-	if service.SERVICE.Tokens != nil {
+	if RequestService(r).Tokens != nil {
 		// Match the authenticated token by id first: names are not unique (a
 		// rotated service token can share its predecessor's name), and matching
 		// by name alone would report the old scopes of the wrong token.
-		for _, item := range service.SERVICE.Tokens.List(user.Name) {
+		for _, item := range RequestService(r).Tokens.List(user.Name) {
 			if user.TokenId != "" && item.Id == user.TokenId {
 				token = item
 				break
@@ -284,12 +284,12 @@ func (t Token) Delete(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_id", "token id is required")
 		return
 	}
-	if !tokenStoreReady(w) {
+	if !tokenStoreReady(w, r) {
 		return
 	}
 	if !admin && guestSelf {
 		owned := false
-		for _, item := range service.SERVICE.Tokens.List("") {
+		for _, item := range RequestService(r).Tokens.List("") {
 			if item.Id != id {
 				continue
 			}
@@ -306,7 +306,7 @@ func (t Token) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	deleted, err := service.SERVICE.Tokens.Del(id)
+	deleted, err := RequestService(r).Tokens.Del(id)
 	if err != nil {
 		ErrorJson(w, http.StatusInternalServerError, "token_store", err.Error())
 		return

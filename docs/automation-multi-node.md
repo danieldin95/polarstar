@@ -44,7 +44,7 @@
 | C5 | 集群任务 `ct-`（Phase A 已实现） | manager 用 `pkg/task` 的 `ct-` 前缀记录阶段/进度/错误码；Phase A 节点侧同步创建（无节点子任务），Phase B/C 再把节点 `t-` 关联进成员；事件聚合到 `/api/v1/cluster/events`（P2） |
 | C6 | 目录与密钥不复制 | 目标节点必须已有模板/镜像；部署密钥（secret）默认必须在目标节点存在；共享 datastore 与密钥分发是后续阶段的可选能力 |
 | C7 | 受控 overlay 是唯一例外 | 不在全局合并节点网络平面；仅自动化拓扑环境可按需创建受控 VXLAN 段，VNI 由 manager 账本分配并回收 |
-| C8 | 安全默认最小 | manager 环境自动化用 `env-automation` 用户 token；节点自动化端点用 `node:instances:r/rw`，拓扑段沿用 `node:networks:r/rw` 且只接受节点 service token；peer 由 manager 从已登记节点生成 |
+| C8 | 两端权限隔离 | 用户凭 `env-automation` 等管理面令牌访问 PolarStar。管理面独立授权，使用目标 LightStar 签发的 Admin Token 调用节点 |
 | C9 | 放置确定性 | 复用多节点设计的「硬约束过滤 + 整数打分 + tie-break」；Phase A 只支持显式 `node` 或单候选，Phase C 起声明共享网段时成员可显式跨节点放置 |
 | C10 | 分阶段交付 | A：单成员集群环境 CRUD + `ct-`；B：单节点多 VM 拓扑；C：跨节点 VXLAN 放置；D：OpenLAN/provider 插件与 HA |
 
@@ -272,7 +272,7 @@ Phase A 的 manager 侧文件：`pkg/schema/cluster_environment.go`、`pkg/servi
 | `/api/v1/node/topology/segments` | 节点 | 拓扑段创建/删除/状态（Phase C，节点 service token） | `node:networks:rw` / `node:networks:r` |
 | `/api/v1/environment`（节点本地） | 节点 | 既有单 VM 环境 API，行为不变 | `instance:rw` 等既有规则 |
 
-在 PolarStar 上给自动化账号签发 `env-automation`，展开为 `catalog:r` 和 `env:rw`。`env:rw` 继承 `guest:rw`，能管理本账号的所有客户机，包括独立实例。同一账号下的令牌共享托管环境，可为需要相互隔离的流水线分配不同账号。节点调用仍由管理面使用独立的节点 service token 完成。
+在 PolarStar 上给自动化账号签发 `env-automation`，展开为 `catalog:r` 和 `env:rw`。`env:rw` 继承 `guest:rw`，能管理本账号的所有客户机，包括独立实例。同一账号下的令牌共享托管环境，可为需要相互隔离的流水线分配不同账号。管理面完成授权后，使用目标节点的 Admin Token 调用 LightStar。用户令牌止于管理面。
 
 ```bash
 starctl --url https://polarstar.example.com:10011 token create env-ci --group env-automation --expires 24h
@@ -402,7 +402,7 @@ Phase C 网络与模板语义（2026-12-17 改造）：
 | DELETE | `/api/v1/node/automation/environments/{name}` | `node:instances:rw` | 回收成员环境；可带 `?segmentId=<ct-id>` 校验成员仍属于该次网段分配；200 `{"message":"deleted"}`；404 `not_found` |
 
 - 节点侧复用 `createProjectEnvironment`/`deleteEnvironmentResources` 的内部逻辑，不经过用户会话与 `instance:rw` 判定；节点 scope 即授权。
-- owner 由 manager 放在 body 的 `owner` 字段；空值回退为 `cluster`。Phase A 的 manager→节点调用走通用 HTTP 客户端，**尚未**附加 `X-LightStar-Cluster-Environment` 或透传 `X-LightStar-Request-Id` 到节点审计；Phase B 补齐两端 requestId 对账（manager 侧已有 requestId 审计）。
+- 管理面只发送工作负载参数。节点将联邦环境记在本地 `admin` 名下，忽略旧请求中的 `owner` 和 `public`。后台调用的请求 ID 关联仍需单独核实。
 
 ### 4.5 拓扑段 API（Phase C，已实现）
 
@@ -493,7 +493,7 @@ Phase C 实际补偿（带网段环境）：
 | 失败点 | 行为 |
 | --- | --- |
 | 段创建部分失败 | manager 删除已建段（含状态 `unknown` 的段），成员未完成创建则跳过；回收成功环境 `failed`、任务 `failed`（`segment_failed`） |
-| 成员创建失败 | 先按名称/owner/`segmentId` 核对并删除已建成员（节点 404 视为未建），再删除各节点段；回收失败环境 `partial` + `cleanup_failed` |
+| 成员创建失败 | 先按节点、名称、成员 UUID 与适用的 `segmentId` 核对并删除已建成员（节点 404 视为未建），再删除各节点段；回收失败环境 `partial` + `cleanup_failed` |
 | 节点超时/失联 | 成员在调用前标 `unknown`；失败回收时尝试按名称核对节点事实，无法确认则保留并标 `partial`，不自动跨节点重放 |
 | manager 重启 | 带网段的 `creating/deleting` 记录转 `partial`，`creating` 成员转 `unknown`；保留 VNI，等待人工重试删除/回收 |
 | 删除时回收失败 | 环境 `partial` + `cleanup_failed`，保留记录和未回收段，可重试 DELETE |
@@ -586,20 +586,24 @@ Phase B/C 目标：
 
 ## 9. 安全与审计
 
-Phase A 实际：
+**目标模型**　PolarStar 在管理面校验调用者、部署权限、资源归属和目标节点。
+后台任务、重试和清理同样只使用各目标节点的 Admin Token。节点独立执行本机凭据与
+资源校验。两端不共享用户、角色或授权规则。详细说明见
+[管理面与节点的权限边界](architecture.md#6-认证与权限)。
 
-- **scope**：manager 环境 API 接受 `env:rw` 或相应的集群读写权限（见第 4.1 节），guest 密码会话只读；节点 automation 联邦用 `node:instances:r/rw` 节点 service token（`nodeScopeAllowed`，管理员会话也放行）。**不**把 `cluster:*` 下发给节点。
-- **归属**：`owner` 由 manager 写入成员环境；manager 列表/删除接口当前对所有 manager 管理员开放（不按 owner 隐藏，与 P1 集群页一致）。节点侧环境归属仍按 owner 与实例标签判定。
-- **审计**：manager 的集群 API 走统一审计中间件（`X-LightStar-Request-Id`、node）；节点 automation 调用由节点 API 审计记录 token/动作/结果。Phase A 尚未把 requestId 透传到节点 automation 调用，两端 requestId 对账是 Phase B 目标。
-- **无 libvirt 越权**：manager 不直连节点 libvirt、不进入数据面；成员创建全部经节点公开 API。
-- **生命周期**：Phase A 显式 `node` 为 disabled/quarantined/legacy 时返回 409 `node_not_placeable`；未显式指定时简单放置已排除这些节点与 `unreachable`。`maintenance` 节点目前未单独拦截（节点侧写策略会拒绝），Phase B 把放置过滤接到 lifecycle 状态。
-- **删除**：先删除节点成员，再移除管理面记录。创建失败后再次清理时，只删除已确认实例 ID 且归属一致的成员。未收到实例 ID 的成员需在节点上核实，避免误删同名资源。
+- **凭据与归属**。PolarStar 调用前核验节点令牌的 `admin` scope。成员归属保存在
+  管理面，节点上的 owner 和公开标记无法授予管理面权限。旧记录处理见
+  [身份隔离与升级](data-model.md#身份隔离与升级)。
+- **审计**。管理面记录操作者、动作、节点和结果。节点记录本地令牌身份及操作结果。
+  通用代理使用请求 ID 关联记录，后台编排需另行验证各调用是否保留该 ID。
+- **放置与清理**。选点排除禁用、维护、排空、隔离、不可达及旧协议节点。回收时先
+  核实成员实例与网段分配，再删除节点资源和管理面记录，防止误删同名资源。
 
 Phase B/C 目标：
 
-- **节点网络端点专属**：`/api/v1/node/topology/*` 只接受 manager 注册的 service token，拒绝用户会话/用户 token；请求体校验 VNI 范围、名字（DNS label）、peer allowlist（只允许已注册节点 + 其 underlay 地址）、MTU 一致性。
+- 管理面以节点 Admin Token 调用 `/api/v1/node/topology/*`。节点检查 VNI、对端地址、MTU 和网段分配标识。
 - **VNI/命名**：VNI 由 manager 账本分配，显式值需在保留范围内且未占用；环境/成员/网络名禁止 `..`、`/`、控制字符；客户机名受节点本地名称规则约束。
-- **归属与标签**：成员带 `lightstar.io/environment=<env>`、`lightstar.io/cluster-env=<env>`、`lightstar.io/cluster-member=<member>` 标签；manager 按 owner 过滤/授权；删除/回收只允许 owner 或 admin（与节点本地规则一致）。
+- 管理面按本地归属与资源授权决定能否管理成员。节点环境标签、实例 UUID 和网段 ID 用于确认执行对象。
 - **审计**：manager 记录 `requestId`、`node`、环境/成员、阶段、结果；节点记录收到的 automation 请求（token 名、requestId、动作、结果）。两端按 `requestId` 对账；任务/事件/日志不记录 secret 私钥或明文凭据。
 - **生命周期**：`draining` 节点不接受新放置；`maintenance`/`quarantined` 节点拒绝成员创建，既有成员保留并显式报错。
 - **失败留现场**：`cleanupPolicy=keep` 时保留成员与段便于取证；`destroy` 回收后必须能在节点侧确认无残留（对账）。
@@ -645,7 +649,7 @@ starctl --url https://<manager>:10011 cluster environment clone sandbox-123 --na
 | Facts Sidecar | 每节点只读 | P2 起可订阅 `/api/v1/cluster/events` + 轮询 `/cluster/environments/{name}`，不直连节点写 |
 | 证据 | 节点 bundle | 成员级 bundle 仍由节点产生；集群级证据聚合属 P2/P3 |
 
-硬边界：AITD 的写行动仍只能经 Guard；Guard 的 PolarStar 凭据只用于环境编排（`env-automation`），不得持有节点 libvirt 凭据。节点本地 Guard 仍是该节点唯一写入口，manager 的 service token 只做节点自动化联邦（P2 的身份断言/授权快照落地后进一步收敛）。
+AITD 的写操作通过 Guard 和 PolarStar 管理面执行。Guard 只持有管理面令牌。节点 Admin Token 由 PolarStar 保管，用户权限不会下发到节点。
 
 ## 11. 阶段 A–D
 
@@ -674,7 +678,7 @@ starctl --url https://<manager>:10011 cluster environment clone sandbox-123 --na
 | R7 | secret 在多节点复制带来泄露面 | 默认要求节点已有 secret；分发能力放 Phase D 并审计/轮换；manager 不存私钥 |
 | R8 | 多成员 IPAM 冲突 | manager 按 prefix 记账分配；成员创建前检查节点内地址占用 |
 | R9 | 拓扑规模/节点数上限 | Phase C 限制单环境成员数与参与节点数（配置项），超出 422 |
-| R10 | AITD/Guard 与 manager 双写边界 | Guard 仍唯一写入口；manager 只接受环境编排；P2 断言/授权快照进一步收敛 |
+| R10 | AITD/Guard 与管理面操作边界 | Guard 经管理面发起操作，管理面授权后以目标节点的 Admin Token 执行 |
 
 **开放问题**：
 

@@ -1,3 +1,4 @@
+import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
 import {Container} from "./container.js";
 import {Permission} from "../lib/permission.js";
 import {I18N} from "../lib/i18n.js";
@@ -129,6 +130,7 @@ export class Cluster extends Container {
         // server allows their GET/HEAD requests, so the page renders the same
         // data without any write entry (add, edit, token, lifecycle, remove).
         this.writer = Permission.canWriteCluster();
+        this.selectable = this.writer || Permission.isManagerGuestSession();
         this.alive = true;
         this.current = "#index";
         this.api = new ClusterApi({silent: true});
@@ -142,7 +144,7 @@ export class Cluster extends Container {
         this.detailNode = "";
         this.editNodeName = "";
         this.removeNodeName = "";
-        // Batch selection by node name; only a writer renders the column.
+        // Guest sessions can copy selected node names without registry writes.
         this.selection = new Set();
         this.batchBusy = false;
         this.removeNodes = [];
@@ -159,7 +161,7 @@ export class Cluster extends Container {
     // renders the same registry without the per-node action menu.
     columnCount() {
         // select + node/labels/auth/id/state/version/instances/capacity/last seen + actions
-        return this.writer ? 11 : 9;
+        return 9 + Number(this.selectable) + Number(this.writer);
     }
 
     loading() {
@@ -171,8 +173,6 @@ export class Cluster extends Container {
         $(this.id("#edit-node-submit")).off("click").on("click", () => this.submitEditNode());
         $(this.id("#remove-node-submit")).off("click").on("click", () => this.submitRemoveNode());
         $(this.id("#node-confirm-submit")).off("click").on("click", () => this.submitNodeConfirm());
-        $(this.id("#add-node-auth")).off("change").on("change", () => this.toggleAuthFields("add"));
-        $(this.id("#edit-node-auth")).off("change").on("change", () => this.toggleAuthFields("edit"));
         $(this.id("#node-body"))
             .off("click.polarstar", "[data-action]")
             .on("click.polarstar", "[data-action]", (e) => {
@@ -202,6 +202,7 @@ export class Cluster extends Container {
         // Selection and the batch bar are delegated from the stable card: the
         // table head and body are replaced on every refresh.
         $(this.id("#cluster-nodes"))
+            .on("click.polarstar", "[data-copy-selection]", () => copySelection(this.selection))
             .off("change.polarstar", "#node-select-all")
             .on("change.polarstar", "#node-select-all", (e) => {
                 this.selectPage($(e.currentTarget).prop("checked"));
@@ -224,33 +225,19 @@ export class Cluster extends Container {
         this.refresh();
     }
 
-    // Service-token nodes show the token field; legacy Basic nodes show the
-    // username/password pair instead. The same helper drives both modals.
-    toggleAuthFields(prefix) {
-        const legacy = String($(this.id(`#${prefix}-node-auth`)).val() || "") === "legacy_basic";
-        $(this.id(`#${prefix}-node-token-group`)).toggleClass("d-none", legacy);
-        $(this.id(`#${prefix}-node-username-group`)).toggleClass("d-none", !legacy);
-        $(this.id(`#${prefix}-node-password-group`)).toggleClass("d-none", !legacy);
-    }
-
     openAddNode() {
         $(this.id("#add-node-error")).addClass("d-none").text("");
-        $(this.id("#add-node-name, #add-node-url, #add-node-token, #add-node-username, #add-node-password, #add-node-labels"))
+        $(this.id("#add-node-name, #add-node-url, #add-node-token, #add-node-labels"))
             .val("");
-        $(this.id("#add-node-auth")).val("service_token");
         $(this.id("#add-node-insecure")).prop("checked", false);
         $(this.id("#add-node-submit")).prop("disabled", false);
-        this.toggleAuthFields("add");
         $(this.id("#add-node-modal")).modal("show");
     }
 
     submitAddNode() {
         const name = String($(this.id("#add-node-name")).val() || "").trim();
         const url = String($(this.id("#add-node-url")).val() || "").trim();
-        const authType = String($(this.id("#add-node-auth")).val() || "service_token");
         const token = String($(this.id("#add-node-token")).val() || "").trim();
-        const username = String($(this.id("#add-node-username")).val() || "").trim();
-        const password = String($(this.id("#add-node-password")).val() || "");
         const insecure = $(this.id("#add-node-insecure")).prop("checked") === true;
         const parsed = this.parseNodeLabels($(this.id("#add-node-labels")).val());
         const fail = (message) => {
@@ -269,21 +256,11 @@ export class Cluster extends Container {
             fail(parsed.error);
             return;
         }
-        const body = {name: name, url: url, authType: authType};
-        if (authType === "legacy_basic") {
-            if (!username || !password) {
-                fail(I18N.i("legacy credentials required"));
-                return;
-            }
-            body.username = username;
-            body.password = password;
-        } else {
-            if (!token) {
-                fail(I18N.i("api token"));
-                return;
-            }
-            body.token = token;
+        if (!token) {
+            fail(I18N.i("auth service token"));
+            return;
         }
+        const body = {name, url, token, authType: "service_token"};
         if (insecure) {
             body.insecure = true;
         }
@@ -405,6 +382,7 @@ export class Cluster extends Container {
     }
 
     batchDefinitions() {
+        if (!this.writer) return [];
         return [
             {
                 action: "enable", label: "enable", icon: "bi-play-circle",
@@ -450,6 +428,7 @@ export class Cluster extends Container {
     }
 
     batchButtonsHTML() {
+        if (!this.writer) return copySelectionButton();
         return this.batchDefinitions().map((def) => {
             const tone = def.danger ? "btn-outline-danger" : "btn-outline-dark";
             return `<button type="button" class="btn ${tone} btn-sm" data-batch-action="${def.action}" disabled>
@@ -519,15 +498,7 @@ export class Cluster extends Container {
             const eligible = this.eligibleBatchNodes(def).nodes.length;
             button.prop("disabled", this.batchBusy || count === 0 || eligible === 0);
         });
-        const boxes = $(this.id("#node-body")).find(".js-select");
-        const checked = boxes.filter(":checked");
-        const all = $(this.id("#node-select-all"));
-        if (all.length > 0) {
-            all.prop({
-                checked: boxes.length > 0 && checked.length === boxes.length,
-                indeterminate: checked.length > 0 && checked.length < boxes.length,
-            });
-        }
+        syncSelectAll($(this.id("#node-select-all")), $(this.id("#node-body")).find(".js-select"));
     }
 
     batchName(nodes) {
@@ -636,6 +607,7 @@ export class Cluster extends Container {
                     <i class="bi bi-hdd-rack" aria-hidden="true"></i>
                     {{'no cluster nodes' | i}}
                 </td></tr>`));
+            this.updateBatchBar();
             return;
         }
         if (visible.length === 0) {
@@ -650,7 +622,7 @@ export class Cluster extends Container {
         $(this.id("#node-body")).html(this.compile(`
             {{each items v}}
             <tr class="js-node-row" data-name="{{v.name}}">
-                ${this.writer ? `<td class="cell-select"><input type="checkbox" class="js-select"
+                ${this.selectable ? `<td class="cell-select"><input type="checkbox" class="js-select"
                         data-name="{{v.name}}" aria-label="{{'select row' | i}}"></td>` : ""}
                 <td class="cell-node-name">
                     <a class="btn btn-link btn-sm p-0 js-node-detail"
@@ -1077,16 +1049,12 @@ export class Cluster extends Container {
         this.editNodeName = name;
         $(this.id("#edit-node-error")).addClass("d-none").text("");
         $(this.id("#edit-node-url")).val(node.url || "");
-        $(this.id("#edit-node-auth")).val(node.authType || "service_token");
         $(this.id("#edit-node-token")).val("");
-        $(this.id("#edit-node-username")).val(node.username || "");
-        $(this.id("#edit-node-password")).val("");
         $(this.id("#edit-node-insecure")).prop("checked", node.insecure === true);
         $(this.id("#edit-node-labels")).val(node.labelsText || "");
         $(this.id("#edit-node-role")).val(node.role || "");
         $(this.id("#edit-node-tenant")).val(node.tenant || "");
         $(this.id("#edit-node-submit")).prop("disabled", false);
-        this.toggleAuthFields("edit");
         $(this.id("#edit-node-modal")).modal("show");
     }
 
@@ -1115,11 +1083,7 @@ export class Cluster extends Container {
         const name = this.editNodeName;
         const node = this.nodeByName(name) || {};
         const url = String($(this.id("#edit-node-url")).val() || "").trim();
-        const authType = String($(this.id("#edit-node-auth")).val() || "service_token");
-        const legacy = authType === "legacy_basic";
         const token = String($(this.id("#edit-node-token")).val() || "").trim();
-        const username = String($(this.id("#edit-node-username")).val() || "").trim();
-        const password = String($(this.id("#edit-node-password")).val() || "");
         const insecure = $(this.id("#edit-node-insecure")).prop("checked") === true;
         const role = String($(this.id("#edit-node-role")).val() || "").trim();
         const tenant = String($(this.id("#edit-node-tenant")).val() || "").trim();
@@ -1140,27 +1104,13 @@ export class Cluster extends Container {
         if (url !== (node.url || "")) {
             body.url = url;
         }
-        if (authType !== (node.authType || "service_token")) {
-            body.authType = authType;
-        }
-        // Switching from a service token to legacy Basic needs credentials;
-        // once the node is legacy, the stored password can be kept.
-        if (legacy && !node.legacy && (!username || !password)) {
-            fail(I18N.i("legacy credentials required"));
-            return;
-        }
-        if (!legacy && node.legacy && !token) {
-            fail(I18N.i("api token"));
+        if (node.legacy && !token) {
+            fail(I18N.i("auth service token"));
             return;
         }
         if (token) {
+            body.authType = "service_token";
             body.token = token;
-        }
-        if (username && username !== (node.username || "")) {
-            body.username = username;
-        }
-        if (password) {
-            body.password = password;
         }
         // insecure is tri-state in the API: absent keeps it, so send the
         // explicit checked value only when the checkbox actually changed.
@@ -1243,9 +1193,7 @@ export class Cluster extends Container {
         });
     }
 
-    // The manager calls this node with its service token; a missing scope is
-    // what surfaces as node_auth or capability_missing in aggregated reads, so
-    // show the token's own view of its permissions.
+    // Show the registered token scopes even when the admin check fails.
     openNodeToken(name) {
         $(this.id("#node-token-name")).text(name);
         $(this.id("#node-token-token-name")).text("—");
@@ -1325,7 +1273,7 @@ export class Cluster extends Container {
                         </div>
                     </div>
                 </div>
-                ${this.writer ? `<div id="node-batch-bar" class="polarstar-batch d-none" role="region"
+                ${this.selectable ? `<div id="node-batch-bar" class="polarstar-batch d-none" role="region"
                      aria-label="{{'batch actions' | i}}">
                     <span id="node-batch-count" class="polarstar-batch-count">0</span>
                     <span id="node-batch-buttons" class="btn-group btn-group-sm">
@@ -1339,7 +1287,7 @@ export class Cluster extends Container {
                         <table class="table table-striped">
                         <thead>
                         <tr>
-                            ${this.writer ? `<th class="cell-select"><input id="node-select-all" type="checkbox"
+                            ${this.selectable ? `<th class="cell-select"><input id="node-select-all" type="checkbox"
                                     aria-label="{{'select all rows' | i}}" disabled></th>` : ""}
                             <th>{{'node name' | i}}</th>
                             <th>{{'labels' | i}}</th>
@@ -1382,27 +1330,10 @@ export class Cluster extends Container {
                                    placeholder="https://10.0.0.11:10010">
                             <small class="form-text text-muted">{{'node address' | i}}</small>
                         </div>
-                        <div class="form-group">
-                            <label for="add-node-auth">{{'auth type' | i}}</label>
-                            <select id="add-node-auth" class="form-control">
-                                <option value="service_token">{{'auth service token' | i}}</option>
-                                <option value="legacy_basic">{{'auth legacy basic' | i}}</option>
-                            </select>
-                            <small class="form-text text-muted">{{'auth type hint' | i}}</small>
-                        </div>
                         <div id="add-node-token-group" class="form-group">
-                            <label for="add-node-token">{{'api token' | i}}</label>
+                            <label for="add-node-token">{{'auth service token' | i}}</label>
                             <input id="add-node-token" type="password" class="form-control"
                                    autocomplete="new-password" placeholder="lst_...">
-                        </div>
-                        <div id="add-node-username-group" class="form-group d-none">
-                            <label for="add-node-username">{{'username' | i}}</label>
-                            <input id="add-node-username" type="text" class="form-control" autocomplete="off">
-                        </div>
-                        <div id="add-node-password-group" class="form-group d-none">
-                            <label for="add-node-password">{{'password' | i}}</label>
-                            <input id="add-node-password" type="password" class="form-control"
-                                   autocomplete="new-password">
                         </div>
                         <div class="form-group d-flex align-items-center">
                             <input id="add-node-insecure" type="checkbox" class="mr-2">
@@ -1438,28 +1369,11 @@ export class Cluster extends Container {
                             <input id="edit-node-url" type="text" class="form-control" autocomplete="off"
                                    placeholder="https://10.0.0.11:10010">
                         </div>
-                        <div class="form-group">
-                            <label for="edit-node-auth">{{'auth type' | i}}</label>
-                            <select id="edit-node-auth" class="form-control">
-                                <option value="service_token">{{'auth service token' | i}}</option>
-                                <option value="legacy_basic">{{'auth legacy basic' | i}}</option>
-                            </select>
-                        </div>
                         <div id="edit-node-token-group" class="form-group">
-                            <label for="edit-node-token">{{'api token' | i}}</label>
+                            <label for="edit-node-token">{{'auth service token' | i}}</label>
                             <input id="edit-node-token" type="password" class="form-control"
                                    autocomplete="new-password" placeholder="lst_...">
                             <small class="form-text text-muted">{{'leave blank to keep token' | i}}</small>
-                        </div>
-                        <div id="edit-node-username-group" class="form-group d-none">
-                            <label for="edit-node-username">{{'username' | i}}</label>
-                            <input id="edit-node-username" type="text" class="form-control" autocomplete="off">
-                        </div>
-                        <div id="edit-node-password-group" class="form-group d-none">
-                            <label for="edit-node-password">{{'password' | i}}</label>
-                            <input id="edit-node-password" type="password" class="form-control"
-                                   autocomplete="new-password">
-                            <small class="form-text text-muted">{{'leave blank to keep password' | i}}</small>
                         </div>
                         <div class="form-group d-flex align-items-center">
                             <input id="edit-node-insecure" type="checkbox" class="mr-2">

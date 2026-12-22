@@ -21,7 +21,7 @@ func TestManagerAutomationToken(t *testing.T) {
 		Name: "node-a", URL: server.URL, Status: schema.NodeStatus{State: schema.NodeStateReady},
 	})
 	catalogNode, _ := fakeFederationNode(t, map[string]http.HandlerFunc{
-		"GET /api/v1/token/self":     jsonReply(schema.ListToken{}),
+		"GET /api/v1/token/self":     jsonReply(schema.ListToken{Scopes: []string{"admin"}}),
 		"GET /api/v1/node/templates": jsonReply(schema.ListTemplate{Items: []schema.Template{{Name: "ci-template"}}}),
 		"GET /api/v1/node/images":    jsonReply(schema.ListImage{Items: []schema.Image{{Name: "ci-image"}}}),
 		"GET /api/v1/secret":         jsonReply(schema.ListSecret{Items: []schema.Secret{{Name: "ci-key"}}}),
@@ -129,10 +129,10 @@ func TestAutomationFailedEnvironmentCleanup(t *testing.T) {
 	const base = "/api/v1/node/automation/environments/lab-"
 	node, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
 		"GET " + base + "reused": jsonReply(environmentCreationResult{
-			Environment: schema.Environment{Owner: "bob", Instance: "new"},
+			Environment: schema.Environment{Name: "lab-reused", Owner: "bob", Instance: "new"},
 		}),
 		"GET " + base + "ours": jsonReply(environmentCreationResult{
-			Environment: schema.Environment{Owner: "admin", Instance: "confirmed"},
+			Environment: schema.Environment{Name: "lab-ours", Owner: "node-admin", Instance: "confirmed"},
 		}),
 		"DELETE " + base + "ours": jsonReply(map[string]string{"message": "deleted"}),
 	})

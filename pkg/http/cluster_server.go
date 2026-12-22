@@ -11,9 +11,8 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// NewClusterServer builds the PolarStar listener. It shares the process and
-// configuration with the node, but owns a separate port, API namespace and
-// dashboard; the node dashboard never serves manager endpoints.
+// NewClusterServer builds the PolarStar listener. Embedded and standalone
+// listeners both use PolarStar credentials and the manager API namespace.
 func NewClusterServer(listen, staticDir, authFile string) *Server {
 	h := NewServer(listen, staticDir, authFile)
 	h.clusterOnly = true
@@ -130,6 +129,7 @@ func (ClusterUI) Index(w http.ResponseWriter, r *http.Request) {
 		Initial             string
 		RoleLabel           string
 		RoleClass           string
+		CanChangePassword   bool
 		OpenLANEnabled      bool
 		OpenLANConfigurable bool
 	}{
@@ -138,6 +138,7 @@ func (ClusterUI) Index(w http.ResponseWriter, r *http.Request) {
 		Initial:             initial,
 		RoleLabel:           roleLabel,
 		RoleClass:           roleClass,
+		CanChangePassword:   user.Token == "",
 		OpenLANEnabled:      public.Type == "admin" && api.OpenLANEnabled(),
 		OpenLANConfigurable: public.Type == "admin" && api.OpenLANConfigurable(),
 	}

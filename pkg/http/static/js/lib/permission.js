@@ -324,6 +324,12 @@ export class Permission {
             ((this.has("env:rw") || this.isManagerGuestSession()) && own);
     }
 
+    static canDeployEnvironment(parameters) {
+        return parameters.public === true
+            ? this.canWriteEnvironments()
+            : this.canWriteEnvironments(parameters.owner || "");
+    }
+
     static canReadEnvironments() {
         return this.canReadCluster() || this.has("env:rw");
     }

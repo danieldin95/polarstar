@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,17 +154,28 @@ func TestImageDownloadConcurrentSameFile(t *testing.T) {
 	dir := withImageDatastore(t)
 	router := v1Router()
 
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Query().Get("slow") != "" {
-			time.Sleep(300 * time.Millisecond)
+			close(started)
+			<-release
 		}
 		_, _ = w.Write([]byte("image payload " + r.URL.Query().Get("slow")))
 	}))
 	defer source.Close()
 
+	defer unblock()
 	slow := downloadTask(t, router, password, source.URL+"/dl.raw?slow=1", "dl.raw")
+	select {
+	case <-started:
+	case <-time.After(15 * time.Second):
+		t.Fatal("first download did not start")
+	}
 	fast := downloadTask(t, router, password, source.URL+"/dl.raw?fast", "dl.raw")
-	done, failed := waitTask(t, slow), waitTask(t, fast)
+	failed := waitTask(t, fast)
+	unblock()
+	done := waitTask(t, slow)
 
 	for _, item := range []task.Task{done, failed} {
 		switch item.State {

@@ -60,8 +60,10 @@ func (e *ClusterEnvironments) Load(file string) error {
 			}
 			record.Error = "manager restarted before the environment operation finished"
 			record.UpdatedAt = time.Now().Format(time.RFC3339)
+			record.Version = libstar.GenUUID()
 			interrupted = true
 		}
+		ensureVersion(&record.Version)
 		e.Items[record.Name] = record
 	}
 	if interrupted {
@@ -129,6 +131,7 @@ func (e *ClusterEnvironments) allocateLocked(networks []schema.EnvironmentNetwor
 func cloneNetworks(networks []schema.EnvironmentNetwork) []schema.EnvironmentNetwork {
 	out := slices.Clone(networks)
 	for i := range out {
+		out[i].Remotes = slices.Clone(out[i].Remotes)
 		out[i].Segments = slices.Clone(out[i].Segments)
 	}
 	return out
@@ -143,8 +146,8 @@ func (e *ClusterEnvironments) Add(record schema.ClusterEnvironmentRecord) error 
 	if _, exists := e.Items[record.Name]; exists {
 		return os.ErrExist
 	}
-	copy := record
-	copy.Networks = cloneNetworks(record.Networks)
+	copy := cloneDeployment(record)
+	ensureVersion(&copy.Version)
 	if err := e.allocateLocked(copy.Networks); err != nil {
 		return err
 	}
@@ -163,7 +166,7 @@ func (e *ClusterEnvironments) Get(name string) (schema.ClusterEnvironmentRecord,
 	if !ok {
 		return schema.ClusterEnvironmentRecord{}, false
 	}
-	copy := *record
+	copy := cloneDeployment(*record)
 	copy.Owner = schema.NormalizeOwner(copy.Owner)
 	return copy, true
 }
@@ -176,7 +179,7 @@ func (e *ClusterEnvironments) List(owner string) []schema.ClusterEnvironmentReco
 		if owner != "" && schema.NormalizeOwner(record.Owner) != owner {
 			continue
 		}
-		copy := *record
+		copy := cloneDeployment(*record)
 		copy.Owner = schema.NormalizeOwner(copy.Owner)
 		out = append(out, copy)
 	}
@@ -191,13 +194,32 @@ func (e *ClusterEnvironments) Update(name string, fn func(*schema.ClusterEnviron
 	if !ok {
 		return os.ErrNotExist
 	}
+	return e.updateLocked(record, fn)
+}
+
+// SetVisibility applies to the authorised deployment even if its source was
+// deleted. Never publish a different deployment that reused the same name.
+func (e *ClusterEnvironments) SetVisibility(target schema.ClusterEnvironmentRecord, public bool, sharedTo string) error {
+	e.Lock.Lock()
+	defer e.Lock.Unlock()
+	record, ok := e.Items[target.Name]
+	if !ok || record.EnvRevision == 0 || record.Environment != target.Environment ||
+		record.EnvID != target.EnvID || record.TaskID != target.TaskID || schema.NormalizeOwner(record.Owner) != target.Owner {
+		return os.ErrNotExist
+	}
+	if record.Version != target.Version {
+		return ErrVersionConflict
+	}
+	return e.updateLocked(record, func(item *schema.ClusterEnvironmentRecord) { item.Public, item.SharedTo = public, sharedTo })
+}
+
+func (e *ClusterEnvironments) updateLocked(record *schema.ClusterEnvironmentRecord, fn func(*schema.ClusterEnvironmentRecord)) error {
 	old := *record
-	// Readers hold member snapshots after releasing the store lock. Publish a
-	// new slice so a concurrent create or guest removal cannot change one.
-	record.Members = slices.Clone(record.Members)
-	record.Networks = cloneNetworks(record.Networks)
-	fn(record)
-	record.UpdatedAt = time.Now().Format(time.RFC3339)
+	next := cloneDeployment(old)
+	fn(&next)
+	next.UpdatedAt = time.Now().Format(time.RFC3339)
+	next.Version = libstar.GenUUID()
+	*record = cloneDeployment(next)
 	if err := e.saveLocked(); err != nil {
 		*record = old
 		return err
@@ -230,4 +252,20 @@ func (e *ClusterEnvironments) ensureDir() error {
 		return err
 	}
 	return nil
+}
+
+// MemberOwner resolves deployments written before the instance ledger was
+// populated. A node-local username or a reused guest name is never sufficient.
+func (e *ClusterEnvironments) MemberOwner(node, uuid string) string {
+	e.Lock.RLock()
+	defer e.Lock.RUnlock()
+	for _, record := range e.Items {
+		for _, m := range record.Members {
+			if uuid != "" && m.Node == node && m.Instance == uuid && m.State == "ready" &&
+				schema.NormalizeOwner(m.Owner) == schema.NormalizeOwner(record.Owner) {
+				return schema.NormalizeOwner(record.Owner)
+			}
+		}
+	}
+	return schema.DefaultOwner
 }

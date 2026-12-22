@@ -30,6 +30,15 @@ func WithCookieScope(ctx context.Context, scope string) context.Context {
 	return context.WithValue(ctx, cookieScopeKey{}, scope)
 }
 
+// RequestService chooses credentials from the listener set by Middleware.
+// No client header, cookie name or URL can select another identity store.
+func RequestService(r *http.Request) *service.Service {
+	if r != nil && r.Context().Value(cookieScopeKey{}) == CookieScopeCluster {
+		return service.Manager
+	}
+	return &service.SERVICE
+}
+
 func sessionCookieNames(r *http.Request) (string, string) {
 	if r != nil && r.Context().Value(cookieScopeKey{}) == CookieScopeCluster {
 		return "polarstar_token", "polarstar_user"
@@ -211,18 +220,23 @@ func normalizeResourceOwner(owner string) string {
 	return schema.NormalizeOwner(owner)
 }
 
-// AuthenticateTokenValue resolves a plaintext API token to its owner user and
+// AuthenticateTokenValue resolves a token on the default listener.
+func AuthenticateTokenValue(plain string) (schema.User, schema.Token, bool) {
+	return AuthenticateRequestToken(nil, plain)
+}
+
+// AuthenticateRequestToken resolves a plaintext API token to its owner user and
 // returns the matching token metadata. The returned user carries the transient
 // Token/TokenId/Scopes identity used by scope checks and audit logging.
-func AuthenticateTokenValue(plain string) (schema.User, schema.Token, bool) {
-	if service.SERVICE.Tokens == nil {
+func AuthenticateRequestToken(req *http.Request, plain string) (schema.User, schema.Token, bool) {
+	if RequestService(req).Tokens == nil {
 		return schema.User{}, schema.Token{}, false
 	}
-	token, ok := service.SERVICE.Tokens.Get(plain)
+	token, ok := RequestService(req).Tokens.Get(plain)
 	if !ok {
 		return schema.User{}, schema.Token{}, false
 	}
-	user, ok := service.SERVICE.Users.Get(token.User)
+	user, ok := RequestService(req).Users.Get(token.User)
 	if !ok {
 		return schema.User{}, schema.Token{}, false
 	}
@@ -246,11 +260,11 @@ func AuthenticateToken(plain string) (schema.User, bool) {
 
 // applySessionToken revalidates the API token a session was created from. A
 // revoked or expired token must invalidate every session derived from it.
-func applySessionToken(user *schema.User, sess *schema.Session) bool {
-	if service.SERVICE.Tokens == nil {
+func applySessionToken(req *http.Request, user *schema.User, sess *schema.Session) bool {
+	if RequestService(req).Tokens == nil {
 		return false
 	}
-	token, ok := service.SERVICE.Tokens.GetByID(sess.TokenId)
+	token, ok := RequestService(req).Tokens.GetByID(sess.TokenId)
 	if !ok || token.User != user.Name {
 		return false
 	}
@@ -268,11 +282,12 @@ func GetUser(req *http.Request) (schema.User, bool) {
 	if plain, ok := BearerToken(req); ok {
 		// A malformed or revoked Bearer token must not fall through to
 		// cookie/Basic authentication: the caller asked for token auth.
-		return AuthenticateToken(plain)
+		user, _, valid := AuthenticateRequestToken(req, plain)
+		return user, valid
 	}
 	tokenName, _ := sessionCookieNames(req)
 	if token, err := req.Cookie(tokenName); err == nil {
-		sess := service.SERVICE.Session.Get(token.Value)
+		sess := RequestService(req).Session.Get(token.Value)
 		if sess == nil || sess.Value != "" || sess.User == "" || sess.AuthVersion == "" {
 			return schema.User{}, false
 		}
@@ -280,13 +295,13 @@ func GetUser(req *http.Request) (schema.User, bool) {
 		if err != nil || !time.Now().Before(expires) {
 			return schema.User{}, false
 		}
-		user, ok := service.SERVICE.Users.Get(sess.User)
+		user, ok := RequestService(req).Users.Get(sess.User)
 		if !ok || user.AuthVersion != sess.AuthVersion {
 			return schema.User{}, false
 		}
 		// Sessions created by a token login are only valid while that token
 		// still exists; a revoked or expired token drops the session.
-		if sess.TokenId != "" && !applySessionToken(&user, sess) {
+		if sess.TokenId != "" && !applySessionToken(req, &user, sess) {
 			return schema.User{}, false
 		}
 		user.Password, user.PasswordHash = "", ""
@@ -297,7 +312,7 @@ func GetUser(req *http.Request) (schema.User, bool) {
 	if !ok {
 		return schema.User{}, false
 	}
-	user, ok := service.SERVICE.Users.Authenticate(name, pass)
+	user, ok := RequestService(req).Users.Authenticate(name, pass)
 	if ok {
 		user.Password, user.PasswordHash = "", ""
 		return user, true
@@ -308,7 +323,7 @@ func GetUser(req *http.Request) (schema.User, bool) {
 	if !strings.HasPrefix(pass, service.TokenPlainPrefix) {
 		return schema.User{}, false
 	}
-	tokenUser, _, tok := AuthenticateTokenValue(pass)
+	tokenUser, _, tok := AuthenticateRequestToken(req, pass)
 	if !tok || (name != "" && name != tokenUser.Name) {
 		return schema.User{}, false
 	}
@@ -353,7 +368,7 @@ func UpdateCookie(w http.ResponseWriter, req *http.Request, user schema.User) {
 	if len(user.Scopes) > 0 {
 		sess.Scopes = append([]string{}, user.Scopes...)
 	}
-	service.SERVICE.Session.Mod(sess)
+	RequestService(req).Session.Mod(sess)
 	tokenName, userName := sessionCookieNames(req)
 	http.SetCookie(w, &http.Cookie{
 		Name:     tokenName,
@@ -379,8 +394,8 @@ func UpdateCookie(w http.ResponseWriter, req *http.Request, user schema.User) {
 func ClearSession(w http.ResponseWriter, req *http.Request) error {
 	tokenName, userName := sessionCookieNames(req)
 	if token, err := req.Cookie(tokenName); err == nil {
-		service.SERVICE.Session.Del(token.Value)
-		if err := service.SERVICE.Session.Save(); err != nil {
+		RequestService(req).Session.Del(token.Value)
+		if err := RequestService(req).Session.Save(); err != nil {
 			return err
 		}
 	}

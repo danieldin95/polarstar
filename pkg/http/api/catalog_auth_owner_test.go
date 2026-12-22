@@ -49,7 +49,7 @@ func TestClusterEnvironmentCreateUsesOwnerCatalogAuth(t *testing.T) {
 
 	var mu sync.Mutex
 	var received []*schema.NodeEnvironmentCreate
-	nodeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nodeServer := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/node/automation/environments" {
 			var body schema.NodeEnvironmentCreate
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -62,7 +62,7 @@ func TestClusterEnvironmentCreateUsesOwnerCatalogAuth(t *testing.T) {
 			mu.Unlock()
 			body.Instance = "uuid-" + body.Name
 			body.InstanceName = body.Name
-			body.Owner = body.Owner
+			body.Owner = schema.DefaultOwner
 			writeTestJSON(t, w, map[string]interface{}{"environment": body.Environment})
 			return
 		}
@@ -98,7 +98,7 @@ func TestClusterEnvironmentCreateUsesOwnerCatalogAuth(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		last := received[len(received)-1]
-		if last.Name != name || last.Owner != "bob" {
+		if last.Name != name || last.Owner != "" || last.Public {
 			t.Fatalf("node request = %+v", last)
 		}
 		return last

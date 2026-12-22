@@ -56,7 +56,7 @@ func newVXLANTestNode(t *testing.T, name string, log *vxlanCallLog) (*vxlanTestN
 		envs: make(map[string]schema.Environment), segments: make(map[int]schema.TopologySegment),
 		attachments: make(map[string]schema.EnvironmentAttachment), templates: make(map[string]schema.Template),
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		node.log.add(node.name + " " + r.Method + " " + r.URL.RequestURI())
 		node.serve(t, w, r)
 	}))

@@ -33,6 +33,10 @@ func (c *networkTemplateConflict) Error() string {
 // Only a template conflict permits a force retry. In particular, an active
 // environment can also return network_in_use but is never forceable.
 func writeNetworkConflict(w http.ResponseWriter, r *http.Request, err error) bool {
+	if err == errResourceBusy {
+		ErrorJson(w, http.StatusConflict, "network_busy", err.Error())
+		return true
+	}
 	var conflict *networkTemplateConflict
 	if !errors.As(err, &conflict) {
 		return false

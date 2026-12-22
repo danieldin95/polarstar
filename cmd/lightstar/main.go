@@ -104,6 +104,15 @@ func main() {
 		libstar.Error("load credentials: %v", err)
 		os.Exit(1)
 	}
+	if cfg.ClusterListen != "" {
+		manager, err := service.NewEmbeddedManager(cfg.ConfDir)
+		if err != nil {
+			libstar.Error("load embedded PolarStar credentials: %v", err)
+			os.Exit(1)
+		}
+		service.Manager = manager
+		go manager.Loop()
+	}
 	go service.SERVICE.Loop()
 	task.Init(cfg.ConfDir+"/tasks.json", 1000)
 	bundleDir := cfg.BundleDir
@@ -148,7 +157,7 @@ func main() {
 	// Start
 	go h.Start()
 	if cfg.ClusterListen != "" {
-		clusterServer := http.NewClusterServer(cfg.ClusterListen, cfg.StaticDir, authFile)
+		clusterServer := http.NewClusterServer(cfg.ClusterListen, cfg.StaticDir, service.Manager.Path+"/auth.json")
 		if _, err := os.Stat(cfg.CrtDir); !os.IsNotExist(err) {
 			clusterServer.SetCert(cfg.CrtDir+"/key", cfg.CrtDir+"/crt")
 		}

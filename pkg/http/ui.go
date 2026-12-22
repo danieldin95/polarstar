@@ -125,10 +125,10 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 			ok    bool
 		)
 		if tokenLogin {
-			user, ident, ok = api.AuthenticateTokenValue(value)
+			user, ident, ok = api.AuthenticateRequestToken(r, value)
 			ok = ok && service.ValidateTokenScopesForRole(ident.Scopes, manager) == nil
 		} else {
-			user, ok = service.SERVICE.Users.Authenticate(name, pass)
+			user, ok = api.RequestService(r).Users.Authenticate(name, pass)
 		}
 		if ok {
 			token, err := service.NewToken()
@@ -156,7 +156,7 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 				Action: "auth.login",
 				Target: user.Name,
 			}
-			service.SERVICE.History.Add(his)
+			api.RequestService(r).History.Add(his)
 			sess := &schema.Session{
 				Uuid:        token,
 				User:        user.Name,
@@ -169,9 +169,9 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 				sess.Scopes = append([]string{}, ident.Scopes...)
 			}
 			user.Session = sess.Uuid // using newer session
-			service.SERVICE.Session.Add(sess)
-			if err := service.SERVICE.Session.Save(); err != nil {
-				service.SERVICE.Session.Del(sess.Uuid)
+			api.RequestService(r).Session.Add(sess)
+			if err := api.RequestService(r).Session.Save(); err != nil {
+				api.RequestService(r).Session.Del(sess.Uuid)
 				http.Error(w, "cannot save session", http.StatusInternalServerError)
 				return
 			}
@@ -184,7 +184,7 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 		} else {
 			data.Error = "Invalid username or password."
 		}
-		service.SERVICE.History.Add(&schema.History{
+		api.RequestService(r).History.Add(&schema.History{
 			User:   name,
 			Date:   time.Now().Format(time.RFC3339),
 			Method: r.Method,
@@ -198,7 +198,7 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 	}
 	if r.Method == http.MethodGet {
 		if user, ok := api.GetUser(r); ok {
-			service.SERVICE.History.Add(&schema.History{
+			api.RequestService(r).History.Add(&schema.History{
 				User:   user.Name,
 				Date:   time.Now().Format(time.RFC3339),
 				Method: r.Method,

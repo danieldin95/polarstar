@@ -1,7 +1,8 @@
+import {visibilityText as formatVisibility, bindVisibility, readVisibility} from "../widget/common/visibility.js";
 import {openSSH} from "../widget/instance/polarstarssh.js";
 import {EnvironmentDeployWid} from "../widget/automation/environmentdeploy.js";
 import {isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
-    readInstanceLabels, sourceLabel} from "../widget/automation/environmentfields.js";
+    readInstanceLabels, sourceLabel, visibilitySelect} from "../widget/automation/environmentfields.js";
 import {readDataDisks, renderDataDisks} from "../widget/automation/environmentdisks.js";
 import {architectureLabel} from "../lib/architecture.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
@@ -18,6 +19,7 @@ import {diagnosticsDialog, LOG_REFRESH_MS} from "../widget/instance/diagnostics.
 import {EnvironmentImportWid} from "../widget/automation/environmentimport.js";
 import {EnvironmentBundlesWid} from "../widget/automation/environmentbundles.js";
 import {SavedSSHKeysWid} from "../widget/automation/savedsshkeys.js";
+import {OwnerDialog} from "../widget/common/ownerdialog.js";
 
 // Map provisioning and bootstrap states onto the shared guest status classes.
 function environmentStateClass(state) {
@@ -202,6 +204,8 @@ function normalizeEnvironment(item) {
         item = Object.assign({}, item.parameters, {
             name: item.name,
             owner: item.owner,
+            public: item.public === true, sharedTo: item.sharedTo || "", version: item.version,
+            deployment: false,
             revision: item.revision,
             source: item.source || null,
             deploymentCount: Number(item.deploymentCount) || 0,
@@ -218,7 +222,12 @@ function normalizeEnvironment(item) {
         });
     }
     const managed = item.managed === true;
-    const canReadGuest = Permission.canReadGuests();
+    const owner = item.owner ? String(item.owner) : "";
+    const writable = Permission.canWriteEnvironments(owner);
+    const visibility = item.public === true ? "public" : "private";
+    const visibilityText = formatVisibility(item);
+    // Public deployment access alone grants no guest, log or evidence access.
+    const canReadGuest = Permission.canReadGuests() && (writable || Permission.has("cluster:r"));
     const members = (Array.isArray(item.members) ? item.members : [])
         .map((member) => environmentMember(member, canReadGuest, item.owner));
     const first = members[0] || {};
@@ -231,7 +240,6 @@ function normalizeEnvironment(item) {
     const detailHref = environment
         ? `#/deployments/${encodeURIComponent(environment)}/${encodeURIComponent(name)}` : envHref;
     const networks = Array.isArray(item.networks) ? item.networks : [];
-    const owner = item.owner ? String(item.owner) : "";
     const template = item.template ? String(item.template) : (item.image ? String(item.image) : "");
     const project = item.project || {};
     const projectURL = project.url ? String(project.url) : "";
@@ -279,7 +287,7 @@ function normalizeEnvironment(item) {
     const bundleMembers = (managed ? members : [environmentMember(item, canReadGuest)])
         .filter((member) => member.instance && member.node && member.state !== "deleted");
     const ownerSession = Permission.isManagerGuestSession() && owner === $("hyper").attr("user");
-    const canCapture = bundleMembers.length > 0 && (Permission.canWriteGuests() || ownerSession);
+    const canCapture = bundleMembers.length > 0 && writable && (Permission.canWriteGuests() || ownerSession);
     const canReadBundles = bundleMembers.length > 0 && (canCapture || Permission.has("cluster:r"));
     const taskID = item.taskId ? String(item.taskId) : "";
     const error = item.error ? String(item.error) : (first.error || "");
@@ -298,7 +306,11 @@ function normalizeEnvironment(item) {
         revision: Number(item.revision || item.envRevision) || 0,
         deploymentCount: Number(item.deploymentCount) || 0,
         source: item.source || null,
-        writable: Permission.canWriteEnvironments(owner),
+        writable,
+        canDeploy: item.definition === true && Permission.canDeployEnvironment(item),
+        public: item.public === true, sharedTo: item.sharedTo || "", version: item.version,
+        visibilityText,
+        visibilityClass: item.public ? "badge badge-success" : item.sharedTo ? "badge badge-info" : "badge badge-secondary",
         name,
         node: node || "—",
         local: node === "localhost",
@@ -343,7 +355,8 @@ function normalizeEnvironment(item) {
         updatedText: item.updatedAt ? formatShortTime(String(item.updatedAt)) : (createdAt ? formatShortTime(createdAt) : "—"),
         // Filter the list by any member's guest name/UUID and networks, not
         // only the primary record-level instance.
-        search: [node, name, environment, owner, template, projectURL, projectRef, instanceName, instance, state, taskID,
+        search: [node, name, environment, owner, visibility, visibilityText, template, projectURL, projectRef,
+            instanceName, instance, state, taskID,
             ...instances.flatMap((entry) => [entry.text, entry.title]),
             ...networks.map((net) => net.name),
             ...members.flatMap(member => [member.name, member.template, member.image, member.labelsText, ...member.networks])]
@@ -353,6 +366,17 @@ function normalizeEnvironment(item) {
 
 const BUNDLES_MODAL = `<div id="env-bundles-modal" class="modal detail-modal" tabindex="-1" role="dialog"
     aria-labelledby="env-bundles-title" aria-hidden="true"></div>`;
+
+const VISIBILITY_CELL = `
+    <td class="text-nowrap">
+        <span class="{{v.visibilityClass}}">{{v.visibilityText}}</span>
+        {{if v.writable}}
+        <button type="button" data-action="visibility" class="btn btn-link btn-sm p-0 ml-1"
+                aria-haspopup="dialog" aria-label="{{'set visibility' | i}} · {{v.name}}" title="{{'set visibility' | i}}">
+            <i class="bi bi-pencil" aria-hidden="true"></i>
+        </button>
+        {{/if}}
+    </td>`;
 
 const BUNDLES_LABEL = `{{if canCapture}}
     <i class="bi bi-camera" aria-hidden="true"></i>{{'capture evidence' | i}}
@@ -368,6 +392,10 @@ const EXPIRY_METRIC_TEMPLATE = `
         </span>
         <span class="res-metric-value">{{expiresAt}}</span>
     </div>`;
+
+const OWNER_FACTS = `
+    <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>
+    <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd><span class="{{visibilityClass}}">{{visibilityText}}</span></dd></div>`;
 
 const ENVIRONMENT_PARAMETERS_TEMPLATE = `
     <section class="card env-detail-card">
@@ -396,7 +424,7 @@ const ENVIRONMENT_PARAMETERS_TEMPLATE = `
                 </div>
             </div>
             <dl class="res-facts">
-                <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>
+                ${OWNER_FACTS}
                 {{if createdAt}}<div class="res-fact"><dt>{{'created at' | i}}</dt><dd title="{{createdAt}}">{{createdText}}</dd></div>{{/if}}
                 {{if updatedAt && updatedAt !== createdAt}}<div class="res-fact"><dt>{{'updated at' | i}}</dt><dd title="{{updatedAt}}">{{updatedText}}</dd></div>{{/if}}
                 <div class="res-fact"><dt>{{'ssh public keys' | i}}</dt><dd>{{parameters.sshCount}}</dd></div>
@@ -470,13 +498,13 @@ const DEPLOYMENT_STATUS_TEMPLATE = `
                 <div class="res-metric">
                     <span class="res-metric-label">{{'created at' | i}}</span>
                     <span class="res-metric-value" title="{{createdAt}}">{{createdText}}</span>
-                    <span class="res-metric-sub">{{'owner' | i}} · {{owner}}</span>
                 </div>
                 {{/if}}
                 {{if expiresAt}}
                 ${EXPIRY_METRIC_TEMPLATE}
                 {{/if}}
             </div>
+            <dl class="res-facts">${OWNER_FACTS}</dl>
             {{if error}}<div class="alert alert-danger mt-2 mb-0 text-break" role="alert">{{error}}</div>{{/if}}
         </div>
     </section>`;
@@ -575,11 +603,37 @@ class EnvironmentPage extends PolarStarPage {
 
     destroy() {
         super.destroy();
+        OwnerDialog.close();
         hideModal(this.formModal("#env-import-modal"));
         hideModal(this.formModal("#select-parameters-modal"));
         hideModal(this.formModal("#environment-deploy-modal"));
         hideModal(this.formModal("#envLogModal"));
         hideModal(this.formModal("#env-bundles-modal"));
+    }
+
+    onAction(button) {
+        if (button.attr("data-action") === "visibility") {
+            const name = button.closest("tr").attr("data-name");
+            this.openVisibility(this.items.find(item => item.name === name));
+        }
+    }
+
+    openVisibility(item) {
+        if (!item?.writable) return;
+        const kind = item.deployment ? "deployment" : "env configuration";
+        OwnerDialog.open({kind, name: item.name, owner: item.owner, public: item.public, sharedTo: item.sharedTo}, {
+            visibilityOnly: true,
+            privateHint: "environment private hint",
+            publicHint: item.deployment ? "deployment public hint" : "parameters public hint",
+            onSubmit: (_, publicValue, sharedTo, done, fail) => this.api.setEnvironmentVisibility(
+                item.environment || item.name, item.deployment ? item.name : "", publicValue, sharedTo, done, fail, item.version),
+            onSuccess: () => {
+                if (!this.alive) return;
+                Alert.success(this.api.tasks, I18N.i("visibility updated"));
+                this.refresh();
+            },
+            onError: err => Alert.danger(this.api.tasks, this.reason(err)),
+        });
     }
 
     openBundles(item, trigger) {
@@ -756,7 +810,7 @@ class EnvironmentPage extends PolarStarPage {
         });
     }
 
-    confirmDelete(name, onDeleted, showError, environment = this.environment) {
+    confirmDelete(name, onDeleted, showError, environment = this.environment, version = this.view?.version) {
         const remove = environment
             ? this.api.deleteEnvironmentDeployment.bind(this.api, environment)
             : this.api.deleteEnvironment.bind(this.api);
@@ -778,21 +832,21 @@ class EnvironmentPage extends PolarStarPage {
                     return;
                 }
                 let message = this.reason(err);
-                if (Number(err && err.status) === 409) {
+                if (Number(err && err.status) === 409 && err.responseJSON?.error?.code !== "version_conflict") {
                     message = I18N.i(environment ? "delete environment while creating" : "environment in use");
                 }
                 if (showError) {
                     showError(message);
                 }
                 Alert.danger(this.api.tasks, message);
-            });
+            }, version);
         });
     }
 
     // Retry a failed managed environment from its stored definition. The
     // button stays disabled until the manager answers; callers refresh their
     // view on success and surface the error on failure.
-    retryEnvironment(name, button, onQueued, onError) {
+    retryEnvironment(name, button, onQueued, onError, version = this.view?.version) {
         if (!name || !button) {
             return;
         }
@@ -820,7 +874,7 @@ class EnvironmentPage extends PolarStarPage {
             } else {
                 Alert.danger(this.api.tasks, message);
             }
-        });
+        }, version);
     }
 
     // Both entry points edit a fresh copy of the selected environment.
@@ -1107,7 +1161,7 @@ export class Environments extends EnvironmentPage {
                 e.stopPropagation();
                 const button = $(e.currentTarget);
                 const name = String(button.attr("data-environment-retry") || "");
-                this.retryEnvironment(name, button, () => this.refresh());
+                this.retryEnvironment(name, button, () => this.refresh(), undefined, this.items.find(item => item.name === name)?.version);
             });
         if (!this.writer) {
             return;
@@ -1137,6 +1191,7 @@ export class Environments extends EnvironmentPage {
                             <th>{{'name' | i}}</th>
                             <th>{{'state' | i}}</th>
                             <th>{{'owner' | i}}</th>
+                            <th>{{'visibility' | i}}</th>
                             <th>{{'instances' | i}}</th>
                             <th>{{'template or image' | i}}</th>
                             <th>{{'project' | i}}</th>
@@ -1145,7 +1200,7 @@ export class Environments extends EnvironmentPage {
     }
 
     columnCount() {
-        return 9 + (this.writer ? 1 : 0);
+        return 10 + (this.writer ? 1 : 0);
     }
 
     // Batch delete only applies to manager-owned environments that are not in
@@ -1159,7 +1214,7 @@ export class Environments extends EnvironmentPage {
             filter: (item) => item.managed === true &&
                 item.state !== "creating" && item.state !== "deleting",
             run: (item, done, fail) => {
-                this.api.deleteEnvironment(item.name, () => done(), (err) => fail(err));
+                this.api.deleteEnvironment(item.name, () => done(), (err) => fail(err), item.version);
             },
             confirm: {
                 title: "confirm delete environment",
@@ -1222,6 +1277,7 @@ export class Environments extends EnvironmentPage {
                     {{else}}—{{/if}}
                 </td>
                 <td>{{v.owner}}</td>
+                ${VISIBILITY_CELL}
                 <td data-env-instances>
                     {{if v.parameters && v.parameters.rows.length}}
                     {{v.parameters.rows.length}}
@@ -1310,7 +1366,7 @@ export class Environments extends EnvironmentPage {
                 } else if (action === "delete") {
                     modal.one("hidden.bs.modal", () => {
                         if (this.alive) {
-                            this.confirmDelete(state.item.name, () => this.refresh());
+                            this.confirmDelete(state.item.name, () => this.refresh(), undefined, this.environment, state.item.version);
                         }
                     });
                     hideModal(modal);
@@ -1590,7 +1646,7 @@ export class Environments extends EnvironmentPage {
                                     </div>
                                     <small class="form-text text-muted mb-2 mt-0" id="env-ttl-hint">{{'environment ttl hint' | i}}</small>
                                     <div class="form-row">
-                                        <div class="form-group col-md-8 mb-0">
+                                        <div class="form-group col-md-5 mb-0">
                                             <label for="create-env-template" class="col-form-label-sm">{{'template or image' | i}}</label>
                                             <select id="create-env-template" name="template"
                                                     class="form-control form-control-sm" required></select>
@@ -1603,7 +1659,13 @@ export class Environments extends EnvironmentPage {
                                                 <option value="full">{{'full clone' | i}}</option>
                                             </select>
                                         </div>
+                                        <div class="form-group col-md-3 mb-0">
+                                            <label for="create-env-visibility" class="col-form-label-sm">{{'visibility' | i}}</label>
+                                            ${visibilitySelect("create-env-visibility")}
+                                        </div>
                                     </div>
+                                    <div id="create-env-share"></div>
+                                    <small id="create-env-visibility-hint" class="form-text text-muted" hidden>{{'parameters public hint' | i}}</small>
                                     <small class="form-text text-muted">{{'placement at deployment' | i}}</small>
                                     <div class="form-group mb-0 mt-2">
                                         <label for="create-env-first-labels" class="col-form-label-sm">{{'first instance labels' | i}}</label>
@@ -1820,6 +1882,7 @@ export class Environments extends EnvironmentPage {
                 this.updateCreateHostnames();
             });
         modal.find("#create-env-add-network").off("click").on("click", () => this.addCreateNetwork());
+        bindVisibility(modal, "create-env");
         modal.find("#create-env-networks").off("click", "[data-remove-network]")
             .on("click", "[data-remove-network]", (e) => {
                 $(e.currentTarget).closest("[data-env-network-row]").remove();
@@ -2210,6 +2273,8 @@ export class Environments extends EnvironmentPage {
         if (form.length > 0 && typeof form[0].reset === "function") {
             form[0].reset();
         }
+        modal.find("#create-env-shared-to").val("");
+        modal.find("#create-env-visibility").val("private").trigger("change");
         modal.find("[data-environment-error]").addClass("d-none").text("");
         modal.find("#create-env-members").empty();
         modal.find("#create-env-networks").empty();
@@ -2636,7 +2701,7 @@ export class Environments extends EnvironmentPage {
         const errorBox = modal.find("[data-environment-error]");
         errorBox.addClass("d-none").text("");
         this.setFormBusy("#create-modal", true);
-        this.api.createEnvironment({name, parameters: body}, (resp) => {
+        this.api.createEnvironment({name, ...readVisibility(modal, "create-env"), parameters: body}, (resp) => {
             if (!this.alive) {
                 return;
             }
@@ -2726,7 +2791,7 @@ export class Deployments extends EnvironmentPage {
         this.openModal(modal);
         this.api.environments(resp => {
             if (!this.alive || !modal[0].isConnected) return;
-            const items = (resp.items || []).filter(item => Permission.canWriteEnvironments(item.owner));
+            const items = (resp.items || []).filter(item => Permission.canDeployEnvironment(item));
             modal.find("[data-select-hint]").prop("hidden", !items.length);
             modal.find("[data-select-empty]").prop("hidden", !!items.length);
             select.empty().append(new Option(I18N.i(items.length ? "select environment parameters" : "no cluster environments"), ""));
@@ -2748,22 +2813,28 @@ export class Deployments extends EnvironmentPage {
     }
 
     headers() {
-        return `<th>{{'name' | i}}</th><th>{{'state' | i}}</th>
-            <th>{{'owner' | i}}</th><th>{{'node' | i}}</th>
+        return `${this.selectHeader()}<th>{{'name' | i}}</th><th>{{'state' | i}}</th>
+            <th>{{'owner' | i}}</th><th>{{'visibility' | i}}</th><th>{{'node' | i}}</th>
             <th>{{'instance' | i}}</th><th>{{'task' | i}}</th><th>{{'updated at' | i}}</th>`;
     }
 
     columnCount() {
-        return 7;
+        return 8 + Number(this.selectable);
+    }
+
+    rowKey(row) {
+        return JSON.stringify([row.attr("data-environment"), row.attr("data-name")]);
     }
 
     renderRows(items) {
         $(this.id("#table-body")).html(this.compile(`
             {{each items v}}
             <tr class="js-row" data-name="{{v.name}}" data-environment="{{v.environment}}">
+                ${this.selectable ? `<td class="cell-select"><input class="js-select" type="checkbox"
+                    aria-label="{{'select row' | i}}"></td>` : ""}
                 <td><a href="{{v.detailHref}}">{{v.name}}</a></td>
                 <td><span class="{{v.stateClass}}" data-state="{{v.state}}">{{v.stateLabel}}</span></td>
-                <td>{{v.owner}}</td><td>{{v.node}}</td>
+                <td>{{v.owner}}</td>${VISIBILITY_CELL}<td>{{v.node}}</td>
                 <td>{{each v.instances inst idx}}{{if idx}}, {{/if}}
                     {{if inst.href}}<a href="{{inst.href}}">{{inst.text}}</a>{{else}}{{inst.text}}{{/if}}
                 {{/each}}</td>
@@ -2973,7 +3044,9 @@ export class EnvironmentDetail extends EnvironmentPage {
         });
         this.bindActions();
         if (view.definition) this.loadInstanceSizes(view);
-        else this.loadTask(view.taskID, $(this.id("#env-task-state")));
+        else if (view.owner === $("hyper").attr("user") || Permission.has("admin")) {
+            this.loadTask(view.taskID, $(this.id("#env-task-state")));
+        }
     }
 
     loadInstanceSizes(view) {
@@ -3005,8 +3078,8 @@ export class EnvironmentDetail extends EnvironmentPage {
 
     get detailTemplate() {
         return `
-        {{if writable || canReadBundles}}
-        <div class="card-body-hdl" {{if writable}}id="env-actions"{{/if}}>
+        {{if writable || canDeploy || canReadBundles}}
+        <div class="card-body-hdl" {{if writable || canDeploy}}id="env-actions"{{/if}}>
             <span class="text-nowrap">
                 {{if deployment && writable}}
                 <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
@@ -3020,10 +3093,17 @@ export class EnvironmentDetail extends EnvironmentPage {
                 {{/if}}
             </span>
             {{if writable}}
-                {{if definition}}
+                <button data-action="visibility" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
+                    <i class="bi bi-eye" aria-hidden="true"></i>{{'set visibility' | i}}
+                </button>
+            {{/if}}
+            {{if canDeploy}}
                 <button data-action="deploy" type="button" class="btn btn-outline-success btn-sm">
                     <i class="bi bi-play-fill" aria-hidden="true"></i>{{'deploy' | i}}
                 </button>
+            {{/if}}
+            {{if writable}}
+                {{if definition}}
                 <button data-action="clone" type="button" class="btn btn-outline-info btn-sm">
                     <i class="bi bi-files" aria-hidden="true"></i>{{'clone environment' | i}}
                 </button>
@@ -3089,17 +3169,18 @@ export class EnvironmentDetail extends EnvironmentPage {
         <section class="card env-detail-card">
             <h3 class="card-header"><i class="bi bi-play-circle" aria-hidden="true"></i>{{'deployments' | i}}</h3>
             <div class="card-body card-body-tbl"><table class="table table-striped">
-                <thead><tr><th>{{'name' | i}}</th><th>{{'state' | i}}</th><th>{{'task' | i}}</th>
+                <thead><tr><th>{{'name' | i}}</th><th>{{'state' | i}}</th><th>{{'visibility' | i}}</th><th>{{'task' | i}}</th>
                     <th>{{'node' | i}}</th><th>{{'instance' | i}}</th><th></th></tr></thead>
                 <tbody>
                 {{if !deployments || deployments.length === 0}}
-                <tr><td colspan="6" class="text-center text-muted">{{'no deployments' | i}}</td></tr>
+                <tr><td colspan="7" class="text-center text-muted">{{'no deployments' | i}}</td></tr>
                 {{/if}}
                 {{each deployments deployment}}
                 <tr data-deployment="{{deployment.name}}">
                     <td><a href="{{deployment.detailHref}}">{{deployment.name}}</a><div class="small text-muted">Env v{{deployment.revision}}</div></td>
                     <td><span class="{{deployment.stateClass}}" data-state="{{deployment.state}}">{{deployment.stateLabel}}</span>
                         {{if deployment.error}}<div class="small text-danger">{{deployment.error}}</div>{{/if}}</td>
+                    <td><span class="{{deployment.visibilityClass}}">{{deployment.visibilityText}}</span></td>
                     <td><code>{{deployment.taskID || '—'}}</code></td><td>{{deployment.node}}</td>
                     <td>{{each deployment.instances inst idx}}{{if idx}}, {{/if}}{{inst.text}}{{/each}}</td>
                     <td class="text-nowrap">
@@ -3156,6 +3237,7 @@ export class EnvironmentDetail extends EnvironmentPage {
             if (this.alive && trigger.isConnected) trigger.focus({preventScroll: true});
         });
         days.on("input", () => error.addClass("d-none").text(""));
+        const version = this.view?.version;
         modal.find("form").on("submit", event => {
             event.preventDefault();
             if (days.prop("disabled") || !days[0].reportValidity()) return;
@@ -3172,7 +3254,7 @@ export class EnvironmentDetail extends EnvironmentPage {
                 controls.prop("disabled", false);
                 error.removeClass("d-none").text(this.reason(err));
                 days.trigger("focus").select();
-            });
+            }, version);
         });
         this.openModal(modal);
     }
@@ -3190,20 +3272,25 @@ export class EnvironmentDetail extends EnvironmentPage {
                 const deployment = String(button.closest("[data-deployment]").attr("data-deployment") || "");
                 const action = String(button.attr("data-deployment-action") || "");
                 if (!deployment) return;
+                const version = this.view?.deployments?.find(item => item.name === deployment)?.version;
                 if (action === "retry") {
                     button.prop("disabled", true);
                     this.api.retryEnvironmentDeployment(this.name, deployment, () => this.refresh(),
-                        (err) => { button.prop("disabled", false); $(this.id("#env-error")).removeClass("d-none").text(this.reason(err)); });
+                        (err) => { button.prop("disabled", false); $(this.id("#env-error")).removeClass("d-none").text(this.reason(err)); }, version);
                 } else if (action === "delete") {
                     this.confirmDelete(deployment, () => this.refresh(), (message) => {
                         $(this.id("#env-error")).removeClass("d-none").text(message);
-                    }, this.name);
+                    }, this.name, version);
                 }
             });
     }
 
     onAction(button) {
         const action = String(button.attr("data-action") || "");
+        if (action === "visibility") {
+            this.openVisibility(this.view);
+            return;
+        }
         if (action === "renew") {
             this.openRenew(button[0]);
             return;

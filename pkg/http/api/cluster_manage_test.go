@@ -30,6 +30,10 @@ func fakeFederationNode(t *testing.T, routes map[string]http.HandlerFunc) (*http
 	t.Helper()
 	captured := make(chan capturedRequest, 64)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == nodeTokenSelfPath && routes["GET "+nodeTokenSelfPath] == nil {
+			jsonReply(schema.ListToken{Scopes: []string{"admin"}})(w, r)
+			return
+		}
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		// Handlers below often need the body too; keep it readable.
 		r.Body = io.NopCloser(bytes.NewReader(body))

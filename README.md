@@ -34,7 +34,13 @@ LIGHTSTAR_SOCKET=/var/run/libvirt \
   docker compose -f docker/docker-compose.yml up -d --no-build lightstar
 ```
 
-- **PolarStar 多节点管理** · 打开 `http://<宿主机>:10011/ui`，使用各节点签发的 `node-service` 令牌[注册节点](docker/README.zh-CN.md#polarstar集群管理面容器)，包括本机。
+内嵌 PolarStar 首次启动会创建独立的管理员账号。若未预置管理面账号文件，执行以下命令设置密码，并保存命令输出。
+
+```bash
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
+```
+
+- **PolarStar 多节点管理** · 打开 `http://<宿主机>:10011/ui`，使用各节点签发的 `admin` 令牌[注册节点](docker/README.zh-CN.md#polarstar集群管理面容器)，包括本机。
 - **LightStar 单机环境** · 打开 `http://<宿主机>:10010/ui`，直接管理本机资源。
 
 已配置证书时使用 HTTPS。首次登录后请立即修改管理员密码。初始登录、数据目录和独立部署步骤见[容器部署指南](docker/README.zh-CN.md)。

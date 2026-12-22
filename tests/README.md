@@ -10,6 +10,26 @@ administrator access to the test server.
 `tests/scenario.sh` is the entry point and owns setup, cleanup, and the summary.
 The checks are split into `tests/scenarios/{access,dashboard,bridge,datastore,network,guest}.sh`.
 
+## PolarStar and LightStar concurrency regression
+
+Run the standalone script from the repository root. The optional argument sets
+the number of repetitions and defaults to one.
+
+```bash
+tests/scenarios/concurrency.sh 2
+```
+
+Use Bash, Python 3 and a Go toolchain with race detection, CGO and a C compiler.
+The race tests cover guest creation, renewal during deletion, expiry sweeps,
+competing downloads, access changes, snapshot isolation and failed writes.
+LightStar uses a simulated hypervisor. The script also launches a temporary
+PolarStar on a loopback port. Parallel HTTP clients compete to create, edit and
+share a definition. The script checks the persisted winner and rejects stale
+changes after a same-name replacement. It cleans up the process and directory
+on exit. No server credentials, registered nodes or running libvirt are needed.
+When Node.js 22 or later is available, the script also checks how the dashboard
+client sends versions and handles legacy responses without them.
+
 ## PolarStar node-manager lifecycle
 
 `tests/polarstar-node-manager.sh` drives the PolarStar manager API through a
@@ -141,7 +161,7 @@ and share fixtures through the entry (`IMAGE_NAME`, `TPL_NAME`, `VM_NAME`,
 | `diagnostics.sh` | Guest/environment diagnostics, log index + sha256, persistent/live drift, evidence bundle capture/read/delete and the forensics alias |
 | `cli.sh` | starctl passthrough for tokens, images, templates, guests, port maps, secrets and environments |
 | `upload.sh` | Local multipart image upload, URL preflight (including the loopback/link-local address policy) and asynchronous URL download (with `--image-url`) |
-| `sdk.sh` | Runs `python/lightstar` against the same server and fixtures (`sdk_check.py`) |
+| `sdk.sh` | Runs `python/polar` against the same server and fixtures (`sdk_check.py`) |
 | `gaps.sh` | Probes designed-but-unimplemented endpoints and reports them as SKIP |
 
 ### Run
@@ -235,7 +255,7 @@ Template reference protection is covered by `go test -mod=vendor ./pkg/http/api 
 | WebSSH private key login | standalone Node case | Ed25519/RSA key parsing (OpenSSH, PKCS#1, PKCS#8), RFC 8032 vectors, RSA signatures identical to OpenSSL for `rsa-sha2-256`/`ssh-rsa`, generated userauth packet parsed independently and verified over `session-id + request`, public/encrypted/ECDSA keys rejected, page loads the login card assets |
 | starctl passthrough | `cli` | `version`, `health`, `token create/list/delete`, `image register/list/delete`, `template create --network`/list/delete, `guest create --template/--label/--ssh-key`, show/list/wait/ssh/address set+show+clear/portmap add/list/remove, remove --force, `task list`, `secret create/list/delete`, `environment list/show/ssh/wait` (+create/delete with a git fixture) |
 | Image upload + download | `upload` | Local file uploaded as multipart into the fixture datastore (201, sha256/format verified, duplicate 409, checksum mismatch 422 without leaving a file), URL preflight (`reachable=false` on an unreachable URL, 422 `invalid_url` for non-HTTP), asynchronous download task (`202 taskId`, `done` + registered image with `--image-url`, 422 `url_unreachable` otherwise), and `?purge=true` removal of the stored file |
-| Python SDK | `sdk` | `python/lightstar` runs against the same server/fixtures: health, authenticated health, token self (SKIP until the endpoint is deployed), image/template/guest list against the fixtures, guest status + SSH bundle, environment/task lists, audit query, and the v1 error envelope mapping (404 `not_found`); the module SKIPs when `python3` or `python/lightstar` is missing |
+| Python SDK | `sdk` | `python/polar` runs against the same server/fixtures: health, authenticated health, token self (SKIP until the endpoint is deployed), image/template/guest list against the fixtures, guest status + SSH bundle, environment/task lists, audit query, and the v1 error envelope mapping (404 `not_found`); the module SKIPs when `python3` or `python/polar` is missing |
 | Environment facts | `diagnostics`, `cli` | Diagnostics `classifier/errorClass/stage/envSide/suggestedAction/capturedAt`; log index entries with `sha256`/`size`/`url` and console download; drift `equal/changes/checks`; bundle 201 with `snapshotId`/entries, manifest + entry download, guest list, delete, `forensics` alias; environment diagnostics/drift naming the environment |
 | Not implemented yet | `gaps` | TTL renew, janitor/`POST /api/v1/gc`, `GET /metrics`, `DELETE /api/v1/instance?label=...`, live snapshots: probed once, always reported as SKIP with the observed HTTP status |
 
@@ -329,7 +349,7 @@ temporary deploy-key cleanup after failures.
 
 `tests/dashboard-polarstar.mjs` loads the standalone PolarStar shell with a mock
 manager API and checks the administrator write surface, the manager-local audit
-trail and the read-only guest shell. On the administrator side it covers row
+trail and owner-scoped guest actions. On the administrator side it covers row
 selection and the per-page batch bar, the create/owner/delete dialogs, the
 detail pages of the five node-scoped pages (Guests, Networks, Datastores,
 Catalog and Environments), per-node request fan-out and the partial-failure
@@ -337,6 +357,7 @@ summary. It needs Node.js 22+ and Chrome/Chromium:
 
 ```bash
 make test-polarstar
+node tests/dashboard-polarstar.mjs --guest-selection
 LIGHTSTAR_TEST_CHROME=/path/to/chromium node tests/dashboard-polarstar.mjs
 LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 make test-polarstar
 ```

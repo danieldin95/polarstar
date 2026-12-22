@@ -326,7 +326,7 @@ func TestClusterCreateInstanceForwarding(t *testing.T) {
 
 	// The embedded Instance must survive JSON decoding and be forwarded with
 	// instance fields only (the manager-only node field is not sent to nodes).
-	body := `{"node":"node-a","name":"web-1","description":"demo","maxCpu":2,` +
+	body := `{"node":"node-a","owner":"bob","public":true,"sharedTo":"other","name":"web-1","description":"demo","maxCpu":2,` +
 		`"maxMem":2097152,"template":"tpl-a","labels":{"env":"test"}}`
 	w := call("/api/v1/cluster/instances", body)
 	if w.Code != http.StatusCreated {
@@ -350,6 +350,14 @@ func TestClusterCreateInstanceForwarding(t *testing.T) {
 	var forwarded map[string]interface{}
 	if err := json.Unmarshal([]byte(request.Body), &forwarded); err != nil {
 		t.Fatalf("forwarded body %q: %v", request.Body, err)
+	}
+	for _, field := range []string{"owner", "public", "sharedTo"} {
+		if _, ok := forwarded[field]; ok {
+			t.Fatalf("%s leaked into node request: %v", field, forwarded)
+		}
+	}
+	if created.Owner != "bob" {
+		t.Fatalf("unexpected manager owner: %q", created.Owner)
 	}
 	if _, hasNode := forwarded["node"]; hasNode {
 		t.Fatalf("node field leaked into the node request: %v", forwarded)
@@ -432,7 +440,7 @@ func TestClusterCreateNetworkForwarding(t *testing.T) {
 		return serveAPI(router, basicRequest("POST", "http://lightstar/api/v1/cluster/networks", "admin", password, body))
 	}
 
-	body := `{"node":"node-a","name":"net-a","bridge":"br0","mode":"nat",` +
+	body := `{"node":"node-a","owner":"bob","public":true,"sharedTo":"other","name":"net-a","bridge":"br0","mode":"nat",` +
 		`"address":"10.10.0.1","netmask":"255.255.255.0","dns":["192.0.2.53"],"domain":"lab.lan"}`
 	w := call(body)
 	if w.Code != http.StatusCreated {
@@ -453,6 +461,14 @@ func TestClusterCreateNetworkForwarding(t *testing.T) {
 	var forwarded map[string]interface{}
 	if err := json.Unmarshal([]byte(request.Body), &forwarded); err != nil {
 		t.Fatalf("forwarded body %q: %v", request.Body, err)
+	}
+	for _, field := range []string{"owner", "public", "sharedTo"} {
+		if _, ok := forwarded[field]; ok {
+			t.Fatalf("%s leaked into node request: %v", field, forwarded)
+		}
+	}
+	if created.Owner != "bob" {
+		t.Fatalf("unexpected manager owner: %q", created.Owner)
 	}
 	if _, hasNode := forwarded["node"]; hasNode {
 		t.Fatalf("node field leaked into the node request: %v", forwarded)

@@ -113,8 +113,8 @@ func catalogAuthOwner(w http.ResponseWriter, r *http.Request, user schema.User) 
 			"administrator access required to manage another account's Codex auth")
 		return "", false
 	}
-	if service.SERVICE.Users != nil {
-		if _, exists := service.SERVICE.Users.Get(requested); !exists {
+	if RequestService(r).Users != nil {
+		if _, exists := RequestService(r).Users.Get(requested); !exists {
 			ErrorJson(w, http.StatusUnprocessableEntity, "unknown_user", "account does not exist")
 			return "", false
 		}
@@ -122,12 +122,12 @@ func catalogAuthOwner(w http.ResponseWriter, r *http.Request, user schema.User) 
 	return requested, true
 }
 
-func catalogAuthStore(w http.ResponseWriter) *service.CatalogAuths {
-	if service.SERVICE.CatalogAuths == nil {
+func catalogAuthStore(w http.ResponseWriter, r *http.Request) *service.CatalogAuths {
+	if RequestService(r).CatalogAuths == nil {
 		ErrorJson(w, http.StatusServiceUnavailable, "catalog_store", "catalog auth store is not available")
 		return nil
 	}
-	return service.SERVICE.CatalogAuths
+	return RequestService(r).CatalogAuths
 }
 
 // Status returns the public metadata of the targeted account's agent
@@ -141,7 +141,7 @@ func (t CatalogAuth) Status(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}
@@ -185,7 +185,7 @@ func (t CatalogAuth) SetCodex(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}
@@ -232,7 +232,7 @@ func (t CatalogAuth) SetActive(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}
@@ -253,7 +253,7 @@ func (t CatalogAuth) ClearCodex(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}
@@ -280,7 +280,7 @@ func (t CatalogAuth) SetDeepSeek(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}
@@ -303,7 +303,7 @@ func (t CatalogAuth) ClearDeepSeek(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}
@@ -326,7 +326,7 @@ func (t CatalogAuth) Export(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}
@@ -378,7 +378,7 @@ func catalogAuthDownload(w http.ResponseWriter, r *http.Request, provider string
 	if !ok {
 		return
 	}
-	store := catalogAuthStore(w)
+	store := catalogAuthStore(w, r)
 	if store == nil {
 		return
 	}

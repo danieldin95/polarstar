@@ -71,12 +71,7 @@ func guestAttachmentAllowed(w http.ResponseWriter, r *http.Request, node schema.
 			writeDetailError(w, err)
 			return false
 		}
-		fallback := ""
-		if node.Name == schema.LocalNodeName {
-			fallback = network.Owner
-		}
-		owner := clusterResourceOwner(clusterResourceNetwork, node.Name, network.Name, fallback)
-		public := clusterResourcePublic(clusterResourceNetwork, node.Name, network.Name, network.Public)
+		owner, public, _ := clusterResourceAccess(clusterResourceNetwork, node.Name, network.Name, "", false)
 		if network.Name == port.Network && network.Bridge == port.Source && clusterResourceVisibleWithPublic(user, owner, public) {
 			return true
 		}

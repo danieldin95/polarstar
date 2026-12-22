@@ -1,3 +1,4 @@
+import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {removeClusterNetwork} from "../widget/network/removal.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {I18N} from "../lib/i18n.js";
@@ -499,7 +500,7 @@ export class Networks extends PolarStarPage {
             }
             holder.empty();
             this.setEditError(this.reason(err));
-        });
+        }, this.editItem.version);
     }
 
     setEditError(message) {
@@ -533,7 +534,7 @@ export class Networks extends PolarStarPage {
             }
             this.setFormBusy("#edit-modal", false);
             this.setEditError(this.reason(err));
-        });
+        }, this.editItem.version);
     }
 
     headers() {
@@ -551,7 +552,7 @@ export class Networks extends PolarStarPage {
 
     columnCount() {
         // select + node, name, owner, visibility, state, mode, bridge, address + actions
-        return this.writer ? 10 : 8;
+        return 8 + Number(this.selectable) + Number(this.writer);
     }
 
     fetch(done, fail) {
@@ -645,9 +646,10 @@ export class Networks extends PolarStarPage {
                 uuid: item.uuid ? String(item.uuid) : "",
                 name,
                 owner,
-                public: item.public === true,
-                visibilityText: I18N.i(item.public ? "public" : "private"),
-                visibilityClass: item.public ? "badge badge-success" : "badge badge-secondary",
+                public: item.public === true, sharedTo: item.sharedTo || "", accessVersion: item.accessVersion, version: item.version,
+                sharedReadOnly: sharedReadOnly(item),
+                visibilityText: visibilityText(item),
+                visibilityClass: item.public ? "badge badge-success" : item.sharedTo ? "badge badge-info" : "badge badge-secondary",
                 detailHref: managed ? "" : `#/networks/${encodeURIComponent(node)}/${encodeURIComponent(name)}`,
                 state,
                 stateClass: stateClass(state),
@@ -667,7 +669,7 @@ export class Networks extends PolarStarPage {
                 active,
                 canStart: !managed && !active,
                 canStop: !managed && active,
-                    search: [node, name, owner, item.public ? "public" : "private", mode, type, bridge, address, state, item.provider || "",
+                    search: [node, name, owner, item.public ? "public" : "private", visibilityText(item), mode, type, bridge, address, state, item.provider || "",
                     item.vni || "", segmentNodes.join(" "), (item.remotes || []).join(" ")]
                     .join(" ").toLowerCase(),
             };
@@ -685,8 +687,8 @@ export class Networks extends PolarStarPage {
             {{each items v}}
             <tr class="js-row" data-search="{{v.search}}" data-name="{{v.name}}"
                 data-node="{{v.node}}" data-state="{{v.state}}">
-                ${this.writer ? `<td class="cell-select"><input class="js-select" type="checkbox"
-                        aria-label="{{'select row' | i}}"></td>` : ""}
+                ${this.selectable ? `<td class="cell-select">{{if !v.sharedReadOnly || copyOnly}}<input class="js-select" type="checkbox"
+                        aria-label="{{'select row' | i}}">{{/if}}</td>` : ""}
                 <td class="cell-node-name text-nowrap" title="{{v.nodeTitle}}">
                     <span class="node-name">{{v.node}}</span>
                     {{if v.local}}<span class="node-role-badge is-local">{{'local' | i}}</span>{{/if}}
@@ -698,7 +700,7 @@ export class Networks extends PolarStarPage {
                 <td title="{{v.modeTitle}}">{{v.mode}}</td>
                 <td>{{v.bridge}}</td>
                 <td title="{{v.addressTitle}}">{{v.address}}</td>
-                ${this.writer ? `<td class="text-nowrap">
+                ${this.writer ? `<td class="text-nowrap">{{if !v.sharedReadOnly}}
                     <div class="table-row-actions">
                         <button type="button" class="btn btn-outline-dark btn-sm table-row-more"
                                 aria-haspopup="true" aria-expanded="false"
@@ -731,15 +733,16 @@ export class Networks extends PolarStarPage {
                             </button>
                         </div>
                     </div>
-                </td>` : ""}
+                {{/if}}</td>` : ""}
             </tr>
             {{/each}}
             <tr id="filter-empty" class="d-none">
                 <td colspan="${this.columnCount()}" class="text-center text-muted">{{'no matching entries' | i}}</td>
-            </tr>`, {items: items}));
+            </tr>`, {items, copyOnly: !this.writer}));
     }
 
     batchDefinitions() {
+        if (!this.writer) return [];
         return [
             {
                 action: "start", label: "start", icon: "bi-play-fill",
@@ -758,7 +761,7 @@ export class Networks extends PolarStarPage {
                     prompt: "are you sure you want to remove",
                     hint: "delete network warning",
                 },
-                run: (item, done, fail) => removeClusterNetwork(this, item.name, item.node, done, fail),
+                run: (item, done, fail) => removeClusterNetwork(this, item.name, item.node, done, fail, item.version),
             },
         ];
     }
@@ -779,11 +782,11 @@ export class Networks extends PolarStarPage {
                 name: item.name,
                 node: item.node,
                 owner: item.owner === "—" ? "" : item.owner,
-                public: item.public === true,
+                public: item.public === true, sharedTo: item.sharedTo || "",
                 kind: "network",
             }, {
-                onSubmit: (owner, publicValue, done, fail) =>
-                    this.api.setResourceOwner("network", item.name, item.node, owner, publicValue, done, fail),
+                onSubmit: (owner, publicValue, sharedTo, done, fail) =>
+                    this.api.setResourceOwner("network", item.name, item.node, owner, publicValue, sharedTo, done, fail, item.accessVersion),
                 onSuccess: () => this.refresh(),
                 onError: (err) => Alert.danger(this.api.tasks, this.reason(err)),
             });
@@ -811,7 +814,7 @@ export class Networks extends PolarStarPage {
                 name: item.name,
                 hint: "delete network warning",
             }, () => this.perform((done, fail) =>
-                removeClusterNetwork(this, item.name, item.node, done, fail)));
+                removeClusterNetwork(this, item.name, item.node, done, fail, item.version)));
             break;
         }
     }

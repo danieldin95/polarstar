@@ -141,6 +141,10 @@ func (InstanceV1) ExportImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !beginGuest(w, dom) {
+		return
+	}
+	defer releaseGuest(dom)
 	state, arch, disks, err := guestExportSource(dom)
 	if err != nil {
 		ErrorJson(w, http.StatusInternalServerError, "export_failed", err.Error())
@@ -199,6 +203,10 @@ func (InstanceV1) ExportImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !volumeOps.begin(w, target) {
+		return
+	}
+	defer volumeOps.release(target)
 	if err := copyGuestDisk(source, target); err != nil {
 		removeUnusedImageFile(req.Datastore, req.File, target)
 		ErrorJson(w, http.StatusInternalServerError, "export_failed", err.Error())
@@ -211,13 +219,11 @@ func (InstanceV1) ExportImage(w http.ResponseWriter, r *http.Request) {
 		File:        req.File,
 		OsFamily:    req.OsFamily,
 		DefaultUser: req.DefaultUser,
-	}, target, "")
+	}, target, "", user.Name)
 	if err != nil {
 		removeUnusedImageFile(req.Datastore, req.File, target)
 		ErrorJson(w, status, code, err.Error())
 		return
 	}
-	_ = service.SERVICE.Images.SetOwner(image.Name, user.Name)
-	image.Owner = user.Name
 	writeJSON(w, http.StatusCreated, image)
 }

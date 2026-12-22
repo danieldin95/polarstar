@@ -390,7 +390,7 @@ func ValidateTokenScopesForOwner(ownerType string, scopes []string) error {
 }
 
 // ValidateTokenScopesForRole checks an expanded token against a listener.
-// The embedded manager and the node share a token and session store.
+// Check listener-specific scopes even for imported or older tokens.
 func ValidateTokenScopesForRole(scopes []string, manager bool) error {
 	for _, scope := range scopes {
 		if scope == ScopeAdmin {

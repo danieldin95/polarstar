@@ -90,8 +90,6 @@ func (up Upload) Post(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
 	}
-	storageChanges.Lock()
-	defer storageChanges.Unlock()
 	path, err := pol.TargetPath()
 	if directory := r.URL.Query().Get("directory"); directory != "" {
 		path, err = pol.DirectoryPath(directory)
@@ -100,6 +98,11 @@ func (up Upload) Post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	target := filepath.Join(path, handler.Filename)
+	if !volumeOps.begin(w, target) {
+		return
+	}
+	defer volumeOps.release(target)
 	temp, err := os.CreateTemp(path, ".upload-*")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -114,7 +117,10 @@ func (up Upload) Post(w http.ResponseWriter, r *http.Request) {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Link(temp.Name(), filepath.Join(path, handler.Filename))
+		// Hold the datastore-wide lock only while publishing the file.
+		storageChanges.Lock()
+		err = os.Link(temp.Name(), target)
+		storageChanges.Unlock()
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

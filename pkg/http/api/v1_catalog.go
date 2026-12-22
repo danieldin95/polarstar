@@ -169,20 +169,22 @@ func (Catalog) ImageCreate(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_file", err.Error())
 		return
 	}
-	image, status, code, err := registerImage(req, path, "")
+	if !volumeOps.begin(w, path) {
+		return
+	}
+	defer volumeOps.release(path)
+	image, status, code, err := registerImage(req, path, "", user.Name)
 	if err != nil {
 		ErrorJson(w, status, code, err.Error())
 		return
 	}
-	_ = service.SERVICE.Images.SetOwner(image.Name, user.Name)
-	image.Owner = user.Name
 	writeJSON(w, http.StatusCreated, image)
 }
 
 // registerImage validates an existing datastore file and records it as an
 // image. sum may be precomputed by the upload/download path; an empty sum makes
 // the helper hash the file itself.
-func registerImage(req imageRequest, path, sum string) (schema.Image, int, string, error) {
+func registerImage(req imageRequest, path, sum, owner string) (schema.Image, int, string, error) {
 	arch, err := schema.NormalizeArch(req.Arch)
 	if err != nil {
 		return schema.Image{}, http.StatusUnprocessableEntity, "invalid_arch", err
@@ -216,6 +218,7 @@ func registerImage(req imageRequest, path, sum string) (schema.Image, int, strin
 			fmt.Errorf("image %s already exists", req.Name)
 	}
 	image := schema.Image{
+		Owner:       owner,
 		Name:        req.Name,
 		Arch:        arch,
 		Datastore:   req.Datastore,

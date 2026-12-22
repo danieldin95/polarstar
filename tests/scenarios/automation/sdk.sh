@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by tests/automation.sh.
 #
-# Capability check for the Python SDK in python/lightstar. It runs the same
+# Capability check for the Python SDK in python/polar. It runs the same
 # client a user would import against the same server and fixtures, so a change
 # that breaks the SDK is caught by the automation run instead of by consumers.
 
@@ -13,8 +13,8 @@ scenario_sdk() {
         module_end
         return
     fi
-    if [[ ! -f "$ROOT/python/lightstar/client.py" ]]; then
-        skip "Python SDK checks (python/lightstar is missing)"
+    if [[ ! -f "$ROOT/python/polar/client.py" ]]; then
+        skip "Python SDK checks (python/polar is missing)"
         module_end
         return
     fi

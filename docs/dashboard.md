@@ -121,6 +121,12 @@ live counts for guest instances, datastores and virtual networks, a fixed `2` on
 not counted in the rail. Instance, datastore, and network lists have search
 boxes; bulk selection only includes the rows currently visible.
 
+Guests signed in to PolarStar with a password can select the VMs, environment
+definitions, instance templates, images and deploy keys they own and can manage.
+Select all skips other accounts' resources on these pages. Guests can also
+select nodes, networks, datastores, volumes and deployments to copy their names,
+or tasks to copy their IDs. Selection grants no additional write access.
+
 The Dashboard home also shows cards: resource counters for guests, datastores,
 networks and virtual ports (a guest account sees only guests and ports), host
 processor/memory gauges, a **Host information** card (hypervisor, host URI,
@@ -177,6 +183,13 @@ instance list already honours both). The same sampled data is available from
 `starctl guest usage`.
 
 ## Roles and user management
+
+After signing in to PolarStar with a password, guests and administrators can
+open the account menu at the bottom left and select **Change password**.
+Enter the current password, then enter and confirm the new password (up to
+72 bytes). Saving ends all PolarStar sessions for that account. Sign in again
+with the new password. API tokens and LightStar accounts remain unchanged.
+Token-based sessions do not show this action.
 
 LightStar has two roles. Administrators see every host, guest, datastore,
 network, and device, and manage accounts from the **Users** page: create a
@@ -400,6 +413,11 @@ place instead of being scattered across the Dashboard:
 | **Project Environments** | Create a guest from a **Guest Template** plus a git project. The template supplies image, CPU, memory and initial user, so those fields are not duplicated; the dialog asks for the project, the Git ref (branch, tag or Gerrit patch set), deploy key, the user's SSH keys and the clone mode (linked by default, full for a guest that does not depend on the template image). GitHub, Gerrit and other Git URLs are detected automatically: the guest path is derived from the repository name and initial user, an existing deploy key is selected for SSH URLs, and provider-specific guidance is shown. **Test access** runs the same repository preflight with the selected key before creation and reports reachability inline. The server preflights the repository, cloud-init clones the project on first boot, and the SSH panel opens for remote access. **Actions → Clone environment** (also available in the detail dialog) opens the same dialog pre-filled from the selected environment, so a duplicate only needs a new name; the server copies the project, git ref, template, clone mode, deploy key, SSH keys and post-create commands, then clones the repository and bootstraps a fresh guest. The optional **Automation repository** section accepts a separate git repository for the `.star/auto` stage scripts (URL, git ref, guest path, scripts directory and deploy key). It is preflighted and cloned in its own `clone-auto` bootstrap stage; an empty automation deploy key reuses the project deploy key. The stage scripts still run in the project checkout and receive `AUTO` pointing at the automation scripts directory. |
 | **Deploy Keys** | Generate repository deploy keys or import SSH login public keys by pasting a key or choosing a `.pub` file. View, copy and download any public key later; see its type and fingerprint, and delete unused records. |
 | **Task Center** | Inspect background operations such as template instantiation and environment creation, including state, progress, failure reason and the created instances. |
+
+In PolarStar, open **Image Library → Add image**, choose a node and datastore,
+then select **Register existing file → Select file**. Browse folders or search
+the current folder by name. Selecting a file fills in its relative path.
+You can also enter the path manually. Changing the node or datastore clears it.
 
 In **Guest Templates**, select one template and choose **Actions → Clone template**,
 or click **Clone template** in its details. This requires `template:rw`.
@@ -773,7 +791,7 @@ Service-token metadata stays private.
 | --- | --- |
 | Node | Name (links to the **Node details** page `#/cluster/<name>`) and URL. The CPU architecture (such as `x86_64` or `aarch64`) appears beside the name when the node reports it. |
 | Labels | `key=value` labels; also searchable from the toolbar filter. |
-| Auth | **Service token** or **Legacy basic**, plus an **Insecure** badge when TLS verification is skipped for that node |
+| Auth | **LightStar admin token**, plus an **Insecure** badge when TLS verification is skipped for that node |
 | Node ID | The node identity reported by the node |
 | Status | **Ready**, **Degraded**, **Unreachable**, **Legacy**, **Disabled**, **Draining**, **Maintenance**, **Quarantined** or **Unknown**, with the node's message in the tooltip |
 | Version | The node version, with commit and date in the tooltip |
@@ -782,8 +800,7 @@ Service-token metadata stays private.
 | Last seen | Last successful probe, in browser local time with the UTC offset |
 | Actions | Per-node menu (write access only) |
 
-**Add node** registers a node with a name, URL, authentication (**Service
-token** with a token, or **Legacy basic** with username and password), an
+**Add node** registers a node with a name, URL, a **LightStar admin token**, an
 optional **Insecure** TLS switch for self-signed lab nodes, and `key=value`
 labels, one per line. The credential is write-only: the manager seals it in its
 registry and never shows it again.
@@ -791,8 +808,7 @@ registry and never shows it again.
 The actions menu offers **Details**, **Edit**, **Token permissions**, lifecycle
 actions, **Disable**/**Enable** and **Remove**:
 
-- **Edit** changes the URL, authentication, credential (leave the password or
-  token blank to keep the stored one), **Insecure**, `role`, `tenant` and labels;
+- **Edit** changes the URL and admin token (leave the token blank to keep the stored one), **Insecure**, `role`, `tenant` and labels;
   the node name is immutable. Saving with nothing changed reports **No changes
   to save**.
 - **Token permissions** shows the service token as the node itself sees it:
@@ -814,8 +830,7 @@ lifecycle actions ask once for the whole batch, remove reuses its dialog with a
 batch name and the optional **Force unregister** switch, and the operations run
 sequentially with a `succeeded/failed` summary.
 
-Legacy 2.0.1 nodes use HTTP Basic and stay read-only: they are probed for
-health and version but do not take part in aggregated reads or writes. A
+Upgrade legacy nodes and use **Edit** to replace Basic credentials with an admin token. A
 read-only session sees the same registry without **Add node**, the selection
 column, the batch bar, the actions column or any lifecycle entry.
 
@@ -847,16 +862,12 @@ the first error. Selection covers the current page only and is cleared by
 filtering, paging, refreshing and after a batch.
 
 **Set owner** opens the shared owner & visibility dialog used by guests,
-catalog resources, networks and datastores. The owner is stored in PolarStar's
-ownership ledger (an empty owner falls back to `admin`); only administrators
-can reassign it, while owner-scoped tokens keep the owner field read-only and
-can still change visibility for resources they manage. **Private** resources
-are visible to the owner and administrators; **Public** resources are readable
-by any signed-in account but remain writable only by the owner or an
-administrator. Every resource list (guests, catalog templates/images/deploy
-keys, networks and datastores) includes a **Visibility** column showing the
-current Private/Public state. Ownership drives what a guest-role account can see
-(see [Read-only access](#read-only-access)).
+catalog resources, networks and datastores. Only administrators can transfer
+ownership. An owner with management access can select **Private** and use
+**Shared to** to grant one other account read access. Clear the recipient
+and save to revoke access. **Public** makes the resource visible to every
+account with the relevant read permission and clears the recipient.
+The **Visibility** column shows the current setting and any named reader.
 
 The guest detail page (`#/guests/<node>/<uuid>`) shows the newest sampled CPU
 and memory usage next to the vCPU and memory configuration, disk and interface
@@ -1027,6 +1038,20 @@ a datastore is not available from PolarStar; use the node Dashboard.
 Select **Environments** in the sidebar to open **Project Deployments**.
 Choose **Add Deployment**, select a saved set of **Environment Parameters** and
 click **Next** to edit a copy. Only the final **Deploy** button starts a run.
+
+**Project Deployments** and **Environment Parameters** each default to **Private**.
+Use **Shared to** under **Private** for one read-only viewer. A deployment has its own visibility and does not inherit the parameter set’s reader.
+Choose visibility during creation, click the pencil in the **Visibility** column,
+or choose **Set visibility** on the detail page. Search either list for **Public**
+or **Private**. Guests and tokens with `env:rw` can select public parameters in
+**Add Deployment** or click **Deploy** on the parameter detail page. The caller
+owns the new deployment, which defaults to private. Edits in the wizard apply
+only to this run. Templates, images and deploy keys require the caller's own
+access. A private **Shared to** grant only allows viewing the parameters.
+A public parameter set counts and lists only deployments the viewer can
+see. A public deployment shows its configuration snapshot. The source parameters,
+guests and logs retain their own permissions. Check repository URLs and startup
+commands for sensitive information before sharing.
 
 The second tab, **Environment Parameters**, lists reusable configurations
 and their instances without assigning nodes.

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
 )
 
@@ -42,6 +43,7 @@ func (e *ClusterEnvironmentDefinitions) Load(file string) error {
 		if record.Revision < 1 {
 			record.Revision = 1
 		}
+		ensureVersion(&record.Version)
 		e.Items[record.Name] = record
 	}
 	return nil
@@ -75,7 +77,8 @@ func (e *ClusterEnvironmentDefinitions) Add(record schema.ClusterEnvironmentDefi
 	if _, exists := e.Items[record.Name]; exists {
 		return os.ErrExist
 	}
-	copy := record
+	copy := cloneDefinition(record)
+	ensureVersion(&copy.Version)
 	e.Items[record.Name] = &copy
 	if err := e.saveLocked(); err != nil {
 		delete(e.Items, record.Name)
@@ -91,7 +94,7 @@ func (e *ClusterEnvironmentDefinitions) Get(name string) (schema.ClusterEnvironm
 	if !ok {
 		return schema.ClusterEnvironmentDefinition{}, false
 	}
-	copy := *record
+	copy := cloneDefinition(*record)
 	copy.Owner = schema.NormalizeOwner(copy.Owner)
 	return copy, true
 }
@@ -104,7 +107,7 @@ func (e *ClusterEnvironmentDefinitions) List(owner string) []schema.ClusterEnvir
 		if owner != "" && schema.NormalizeOwner(record.Owner) != owner {
 			continue
 		}
-		copy := *record
+		copy := cloneDefinition(*record)
 		copy.Owner = schema.NormalizeOwner(copy.Owner)
 		out = append(out, copy)
 	}
@@ -112,32 +115,61 @@ func (e *ClusterEnvironmentDefinitions) List(owner string) []schema.ClusterEnvir
 	return out
 }
 
-func (e *ClusterEnvironmentDefinitions) Replace(name string,
+func (e *ClusterEnvironmentDefinitions) Replace(target schema.ClusterEnvironmentDefinition,
 	request schema.ClusterEnvironmentDefinitionRequest) (schema.ClusterEnvironmentDefinition, error) {
 	e.Lock.Lock()
 	defer e.Lock.Unlock()
-	record, ok := e.Items[name]
-	if !ok {
-		return schema.ClusterEnvironmentDefinition{}, os.ErrNotExist
+	record, ok := e.Items[target.Name]
+	if !ok || !sameDefinition(record, target) || (request.Version != "" && request.Version != record.Version) {
+		return schema.ClusterEnvironmentDefinition{}, ErrVersionConflict
 	}
 	old := *record
-	record.Source = request.Source
+	if request.Public != nil || request.SharedTo != "" {
+		record.Public = request.Public != nil && *request.Public
+		record.SharedTo = request.SharedTo
+	}
+	record.Source = clonePtr(request.Source)
 	record.Parameters = append(json.RawMessage(nil), request.Parameters...)
 	record.Revision++
+	record.Version = libstar.GenUUID()
 	record.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	if err := e.saveLocked(); err != nil {
 		*record = old
 		return schema.ClusterEnvironmentDefinition{}, err
 	}
-	return *record, nil
+	return cloneDefinition(*record), nil
 }
 
-func (e *ClusterEnvironmentDefinitions) Del(name string) (bool, error) {
+// SetVisibility only changes sharing. The saved parameters keep their revision.
+func (e *ClusterEnvironmentDefinitions) SetVisibility(target schema.ClusterEnvironmentDefinition, public bool, sharedTo string) error {
+	e.Lock.Lock()
+	defer e.Lock.Unlock()
+	record, ok := e.Items[target.Name]
+	if !ok || !sameDefinition(record, target) {
+		return ErrVersionConflict
+	}
+	old := *record
+	record.Public, record.SharedTo = public, sharedTo
+	record.Version = libstar.GenUUID()
+	record.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := e.saveLocked(); err != nil {
+		*record = old
+		return err
+	}
+	return nil
+}
+
+func sameDefinition(current *schema.ClusterEnvironmentDefinition, target schema.ClusterEnvironmentDefinition) bool {
+	return current.ID == target.ID && schema.NormalizeOwner(current.Owner) == target.Owner && current.Version == target.Version
+}
+
+func (e *ClusterEnvironmentDefinitions) Del(target schema.ClusterEnvironmentDefinition) (bool, error) {
+	name := target.Name
 	e.Lock.Lock()
 	defer e.Lock.Unlock()
 	record, ok := e.Items[name]
-	if !ok {
-		return false, nil
+	if !ok || !sameDefinition(record, target) {
+		return false, ErrVersionConflict
 	}
 	delete(e.Items, name)
 	if err := e.saveLocked(); err != nil {

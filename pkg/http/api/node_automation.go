@@ -4,23 +4,17 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
 	"github.com/gorilla/mux"
 )
 
-// NodeAutomation is the node-side half of cluster environment federation. A
-// PolarStar cluster manager owns the cluster-level environment record (name,
-// placement, topology) and calls these endpoints with its node service token to
-// materialise and retire the node-local environment (one guest and its spec).
-//
-// The handlers deliberately reuse the user API's validation and creation path
-// (prepareEnvironmentPlan/createProjectEnvironment/deleteEnvironmentResources)
-// so a cluster-managed environment behaves exactly like one created from the
-// node's own Automation Center. The node service scope is the authorization
-// here: an instance:rw scope or the administrator role is not required.
+// NodeAutomation manages the node-local members of a cluster deployment.
+// PolarStar calls these endpoints with the registered LightStar admin token
+// and keeps ownership and visibility in its own store. LightStar assigns
+// federated environments to its local admin. Direct LightStar API clients
+// are still authorized against the individual node scopes below.
 type NodeAutomation struct{}
 
 func (NodeAutomation) Router(router *mux.Router) {
@@ -28,10 +22,6 @@ func (NodeAutomation) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/node/automation/environments/{name}", NodeAutomation{}.EnvironmentGet).Methods("GET")
 	router.HandleFunc("/api/v1/node/automation/environments/{name}", NodeAutomation{}.EnvironmentDelete).Methods("DELETE")
 }
-
-// defaultAutomationOwner is recorded when the manager does not set an owner, so
-// node-side views and RBAC keep a stable attribution for federated work.
-const defaultAutomationOwner = "cluster"
 
 // EnvironmentCreate materialises a cluster environment on this node. The body is
 // the same schema.Environment POST /api/v1/environment accepts. Creation is
@@ -50,11 +40,7 @@ func (NodeAutomation) EnvironmentCreate(w http.ResponseWriter, r *http.Request) 
 	if (req.Attachment != nil || len(req.Attachments) > 0) && !nodeScopeAllowed(w, r, service.ScopeNodeNetworksRW) {
 		return
 	}
-	owner := strings.TrimSpace(req.Owner)
-	if owner == "" {
-		owner = defaultAutomationOwner
-	}
-	result, status, code, err := createEnvironmentForManager(owner, req)
+	result, status, code, err := createEnvironmentForManager(req)
 	if err != nil {
 		ErrorJson(w, status, code, err.Error())
 		return
@@ -78,6 +64,7 @@ func (NodeAutomation) EnvironmentGet(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusNotFound, "not_found", "environment not found")
 		return
 	}
+	setVersion(w, environment.Version)
 	payload := map[string]interface{}{"environment": environment}
 	if dom, err := lookupGuest(environment.InstanceName); err == nil && dom != nil {
 		payload["ssh"] = sshInfoFor(dom)
@@ -103,8 +90,15 @@ func (NodeAutomation) EnvironmentDelete(w http.ResponseWriter, r *http.Request) 
 		ErrorJson(w, http.StatusNotFound, "not_found", "environment not found")
 		return
 	}
+	if uuid := r.URL.Query().Get("instance"); uuid != "" && uuid != environment.Instance {
+		ErrorJson(w, http.StatusConflict, "instance_conflict", "environment member has changed")
+		return
+	}
 	if id := r.URL.Query().Get("segmentId"); id != "" && id != environment.SegmentID {
 		ErrorJson(w, http.StatusConflict, "segment_conflict", "member allocation has changed")
+		return
+	}
+	if !matchVersion(w, r, environment.Version, "") {
 		return
 	}
 	if status, code, err := deleteEnvironmentResources(environment); err != nil {

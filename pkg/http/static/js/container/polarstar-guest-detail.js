@@ -1,3 +1,4 @@
+import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {copyValue, openSSH, sshWebLink} from "../widget/instance/polarstarssh.js";
 import {I18N} from "../lib/i18n.js";
 import {Alert} from "../lib/alert.js";
@@ -227,7 +228,7 @@ export class GuestDetail extends PolarStarPage {
             stateLabel: stateLabel(state),
             titleText: inst.title || "—",
             ownerText: inst.owner || "—",
-            visibilityText: inst.public ? I18N.i("public") : I18N.i("private"),
+            visibilityText: visibilityText(inst),
             cpuModeText: inst.cpuMode || "—",
             createdAtText: inst.createdAt || "—",
             labelsText: labels || "—",
@@ -244,11 +245,12 @@ export class GuestDetail extends PolarStarPage {
             canDelete: state === "shutoff",
             canConsole: state === "running" && Array.isArray(inst.graphics) && inst.graphics.length > 0,
         });
-        view.canOperate = this.writer || guestOperator;
-        view.clusterWriter = this.writer || guestOperator;
-        view.showConsole = this.writer || (guestOwner && view.canConsole);
-        view.showSSH = this.writer || guestOwner;
-        view.showDiagnostics = this.writer || Permission.has("cluster:r") || guestOperator;
+        const writer = this.writer && !sharedReadOnly(inst);
+        view.canOperate = writer || guestOperator;
+        view.clusterWriter = writer || guestOperator;
+        view.showConsole = writer || (guestOwner && view.canConsole);
+        view.showSSH = writer || guestOwner;
+        view.showDiagnostics = !sharedReadOnly(inst) && (writer || Permission.has("cluster:r") || guestOperator);
         // A manager guest password session sees every VM action; actions it
         // cannot perform stay visibly disabled instead of disappearing.
         view.showAllActions = Permission.isManagerGuestSession();
@@ -279,7 +281,7 @@ export class GuestDetail extends PolarStarPage {
     // list is the manager aggregate filtered to the owning node, so the dialog
     // never posts a node-local datastore name to the wrong node.
     setupExport(disks, state, name) {
-        if (!this.writer) {
+        if (!this.writer || sharedReadOnly(this.instance)) {
             this.exportWid = null;
             return;
         }
@@ -823,7 +825,7 @@ export class GuestDetail extends PolarStarPage {
 
     onAction(button) {
         const action = String(button.attr("data-action") || "");
-        if (!action || button.prop("disabled")) {
+        if (!action || button.prop("disabled") || sharedReadOnly(this.instance)) {
             return;
         }
         if (!this.writer && !this.guestOwner &&
@@ -842,7 +844,7 @@ export class GuestDetail extends PolarStarPage {
                 uuid: this.uuid,
                 name: inst.name || this.uuid,
                 owner: inst.owner || "",
-                public: inst.public === true,
+                public: inst.public === true, sharedTo: inst.sharedTo || "", accessVersion: inst.accessVersion,
             });
             return;
         }

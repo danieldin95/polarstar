@@ -27,19 +27,12 @@ export class ClusterApi extends V1Api {
         this.getJSON("/nodes", done, fail);
     }
 
-    // Registers a node. The body follows schema.ClusterNode:
-    // {name, url, authType: "service_token"|"legacy_basic", token?,
-    //  username?, password?, insecure?, labels?}. The service token and the
-    // legacy Basic password are write-only: they are sealed in nodes.json by
-    // the manager and never echoed back. Legacy nodes are read-only.
+    // Register with the target node's write-only admin bearer token.
     addNode(body, done, fail) {
         this.postJSON("/nodes", body, done, fail);
     }
 
-    // Edit a node. Only the fields present in body change; an empty token or
-    // password keeps the stored credential and the name is immutable.
-    // Accepted: {url?, token?, labels?, insecure?:bool, authType?,
-    //            username?, password?, role?, tenant?, capacity?}.
+    // Omit token to keep the stored credential. The node name is immutable.
     // insecure=false is sent explicitly to turn TLS verification back on.
     updateNode(name, body, done, fail) {
         this.request("PATCH", `/nodes/${segment(name)}`, body, done, fail);
@@ -166,16 +159,20 @@ export class ClusterApi extends V1Api {
 
     // Updates the manager-side owner and public visibility of one guest. An
     // empty owner clears the assignment (legacy records normalize to admin).
-    setInstanceOwner(uuid, node, owner, publicValue, done, fail) {
+    setInstanceOwner(uuid, node, owner, publicValue, sharedTo, done, fail, version) {
         const body = {owner: String(owner || "").trim()};
+        if (version) body.version = version;
         if (typeof publicValue === "boolean") body.public = publicValue;
+        if (sharedTo) body.sharedTo = sharedTo;
         this.putJSON(`/cluster/instances/${segment(uuid)}/owner?node=${segment(node)}`, body, done, fail);
     }
 
-    setResourceOwner(resource, id, node, owner, publicValue, done, fail) {
+    setResourceOwner(resource, id, node, owner, publicValue, sharedTo, done, fail, version) {
         const query = node ? `?node=${segment(node)}` : "";
         const body = {owner: String(owner || "").trim()};
+        if (version) body.version = version;
         if (typeof publicValue === "boolean") body.public = publicValue;
+        if (sharedTo) body.sharedTo = sharedTo;
         this.putJSON(`/cluster/${segment(resource)}/${segment(id)}/owner${query}`, body, done, fail);
     }
 
@@ -251,9 +248,9 @@ export class ClusterApi extends V1Api {
         this.putJSON(`/cluster/networks/${segment(name)}/dns?node=${segment(node)}`, body, done, fail);
     }
 
-    deleteNetwork(name, node, done, fail, force = false) {
+    deleteNetwork(name, node, done, fail, force = false, version) {
         const path = `/cluster/networks/${segment(name)}?node=${segment(node)}`;
-        this.deleteJSON(path + (force ? "&force=true" : ""), done, fail);
+        this.deleteJSON(path + (force ? "&force=true" : ""), done, fail, version);
     }
 
     // Storage pools across every reachable node.
@@ -435,6 +432,14 @@ export class ClusterApi extends V1Api {
         this.getJSON(`/cluster/envs/${segment(name)}/deployments`, done, fail);
     }
 
+    setEnvironmentVisibility(name, deployment, publicValue, sharedTo, done, fail, version) {
+        const run = deployment ? `/deployments/${segment(deployment)}` : "";
+        const body = {public: publicValue};
+        if (version) body.version = version;
+        if (sharedTo) body.sharedTo = sharedTo;
+        this.putJSON(`/cluster/envs/${segment(name)}${run}/visibility`, body, done, fail);
+    }
+
     environmentPlacement(name, done, fail) {
         this.postJSON(`/cluster/envs/${segment(name)}/placement`, {}, done, fail);
     }
@@ -452,22 +457,22 @@ export class ClusterApi extends V1Api {
         this.getJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/log${query}`, done, fail);
     }
 
-    deleteEnvironmentDeployment(name, deployment, done, fail) {
-        this.deleteJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}`, done, fail);
+    deleteEnvironmentDeployment(name, deployment, done, fail, version) {
+        this.deleteJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}`, done, fail, version);
     }
 
-    retryEnvironmentDeployment(name, deployment, done, fail) {
-        this.postJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/retry`, {}, done, fail);
+    retryEnvironmentDeployment(name, deployment, done, fail, version) {
+        this.postJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/retry`, {}, done, fail, version);
     }
 
-    renewEnvironmentDeployment(name, deployment, ttl, done, fail) {
-        this.postJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/renew`, {ttl}, done, fail);
+    renewEnvironmentDeployment(name, deployment, ttl, done, fail, version) {
+        this.postJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/renew`, {ttl}, done, fail, version);
     }
 
     // Removes the environment and its members. The manager rejects a delete
     // with 409 while the environment is still being created.
-    deleteEnvironment(name, done, fail) {
-        this.deleteJSON(`/cluster/envs/${segment(name)}`, done, fail);
+    deleteEnvironment(name, done, fail, version) {
+        this.deleteJSON(`/cluster/envs/${segment(name)}`, done, fail, version);
     }
 
     // Copies an environment definition to a new name; the copy is a 202 task.
@@ -483,8 +488,8 @@ export class ClusterApi extends V1Api {
         this.postJSON("/cluster/environments/" + segment(name) + "/renew", {ttl}, done, fail);
     }
 
-    retryEnvironment(name, done, fail) {
-        this.postJSON(`/cluster/environments/${segment(name)}/retry`, {}, done, fail);
+    retryEnvironment(name, done, fail, version) {
+        this.postJSON(`/cluster/environments/${segment(name)}/retry`, {}, done, fail, version);
     }
 
     // Cluster tasks (ct- prefix) aggregate the member stages of an environment
@@ -515,8 +520,8 @@ export class ClusterApi extends V1Api {
 
     // Edits the participating nodes (and optional extra remotes) of a
     // manager-owned VXLAN network.
-    updateNetwork(name, body, done, fail) {
-        this.putJSON(`/cluster/networks/${segment(name)}`, body, done, fail);
+    updateNetwork(name, body, done, fail, version) {
+        this.putJSON(`/cluster/networks/${segment(name)}`, body, done, fail, version);
     }
 
     // Manager-side node health summary; the page uses generatedAt as the

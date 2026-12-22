@@ -371,7 +371,7 @@ func TestNodeRequestJSONForwarding(t *testing.T) {
 	if probe := asProbeError(err); probe.code != "node_error" {
 		t.Fatalf("POST failure code = %+v", probe)
 	}
-	err = nodeRequestJSON(schema.ClusterNode{URL: deadNodeURL(t)}, http.MethodDelete,
+	err = nodeRequestJSON(schema.ClusterNode{URL: deadNodeURL(t), Token: "lst_structural"}, http.MethodDelete,
 		"/api/v1/node/instances/uuid-1", nil, nil)
 	if err == nil {
 		t.Fatal("DELETE to a dead node returned no error")

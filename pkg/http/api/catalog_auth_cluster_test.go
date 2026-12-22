@@ -45,7 +45,7 @@ func TestClusterEnvironmentCreatePassesCatalogAuth(t *testing.T) {
 
 	var mu sync.Mutex
 	var received *schema.NodeEnvironmentCreate
-	nodeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nodeServer := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/node/automation/environments" {
 			var body schema.NodeEnvironmentCreate
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

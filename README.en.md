@@ -34,7 +34,13 @@ LIGHTSTAR_SOCKET=/var/run/libvirt \
   docker compose -f docker/docker-compose.yml up -d --no-build lightstar
 ```
 
-- **PolarStar for multiple hosts** · Open `http://<host>:10011/ui` and [register each node](docker/README.md#polarstar-the-cluster-manager-container), including the local host, with its own `node-service` token.
+Embedded PolarStar creates a separate admin account. Unless you provisioned its own account file, set the password after the first start and save the command output.
+
+```bash
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
+```
+
+- **PolarStar for multiple hosts** · Open `http://<host>:10011/ui` and [register each node](docker/README.md#polarstar-the-cluster-manager-container), including the local host, with its own `admin` token.
 - **LightStar for a single host** · Open `http://<host>:10010/ui` to manage local resources directly.
 
 Use HTTPS when certificates are configured. Change the administrator password immediately after signing in. See the [container guide](docker/README.md) for initial access, data directories and standalone manager deployment.

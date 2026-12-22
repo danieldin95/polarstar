@@ -2,8 +2,8 @@
 // dialogs, per-node request fan-out and the partial-failure summary for an
 // administrator, the manager-local audit trail (rail entry, live search
 // toolbar, rows-per-page pager, row action menu and the record dialog), then the
-// read-only guest shell (no Users tab, no write entry, data views still
-// readable and no admin-only API calls). Uses a local mock manager API with the
+// guest shell (owner-scoped writes, no Users tab and no admin-only API
+// calls). Uses a local mock manager API with the
 // repository's real page and jQuery/Bootstrap assets, so no LightStar service or
 // libvirt is required.
 // Node.js 22+ and Chrome/Chromium; override its path with LIGHTSTAR_TEST_CHROME
@@ -43,6 +43,7 @@ function renderShell(role, scopes = "") {
         /\{\{\s*if eq \.User\.Type "admin"\s*\}\}([\s\S]*?)\{\{\s*end\s*\}\}/g,
         (_, block) => (admin ? block : ""));
     return html
+        .replace(/\{\{ if \.CanChangePassword \}\}([\s\S]*?)\{\{ end \}\}/g, scopes ? "" : "$1")
         .replaceAll("{{.OpenLANEnabled}}", String(admin))
         .replaceAll("{{.OpenLANConfigurable}}", String(admin))
         .replaceAll("{{.User.Name}}", admin ? "admin" : "guest")
@@ -58,6 +59,8 @@ function renderShell(role, scopes = "") {
 }
 let nodeBState = "ready";
 let nodeBURL;
+const sharedEnvironments = new Map();
+const publicEnvironments = new Set(["shared/deployments/run-b"]);
 let deploymentReport = "# AGREE\n\n## 验证证据\n\n" +
     "| Case | Result |\n| --- | --- |\n| 11 | `passed` |\n\n> [Verified](https://example.org/)\n\n~~~sh\nexit 0\n~~~\n\n" +
     "- case passed <unsafe>\n".repeat(90) +
@@ -763,6 +766,14 @@ const server = createServer(async (req, res) => {
         reply(res, {code: 0, message: "success"});
         return;
     }
+    if (req.method === "PUT" && pathname.startsWith("/api/v1/cluster/envs/") && pathname.endsWith("/visibility")) {
+        const key = pathname.slice("/api/v1/cluster/envs/".length, -"/visibility".length);
+        const payload = JSON.parse(body);
+        if (payload.public) publicEnvironments.add(key);
+        else publicEnvironments.delete(key);
+        sharedEnvironments.set(key, payload.sharedTo || "");
+        return reply(res, payload);
+    }
     if (req.method === "POST" && pathname === "/api/v1/cluster/envs" && JSON.parse(body).name === "taken") {
         return reply(res, {error: {code: "already_exists", message: "environment already exists"}}, 409);
     }
@@ -837,6 +848,24 @@ const server = createServer(async (req, res) => {
             ]});
         return;
     }
+    if (pathname === "/api/v1/cluster/datastores/store-b/volumes" && url.searchParams.get("node") === "node-b") {
+        const directory = url.searchParams.get("directory");
+        if (directory === "unavailable") {
+            reply(res, {error: {message: "Directory unavailable"}}, 503);
+        } else {
+            reply(res, {items: directory ? [] : [{name: "empty", type: "dir"}, {name: "unavailable", type: "dir"}]});
+        }
+        return;
+    }
+    if (pathname === "/api/v1/cluster/datastores/datastore%4001/volumes" && url.searchParams.get("node") === "node-a") {
+        const directory = url.searchParams.get("directory") || "";
+        const contents = {
+            "": [{name: "images", type: "dir"}, {name: "root.raw", type: "file"}],
+            images: [{name: "base.qcow2", type: "file", capacity: 1073741824}, {name: "other.raw", type: "file"}],
+        };
+        reply(res, {items: contents[directory] || []});
+        return;
+    }
     if (pathname === "/api/v1/cluster/datastores/store-a/volumes") {
         if (url.searchParams.get("directory") === "dir-1") {
             reply(res, {metadata: meta(), items: [
@@ -877,7 +906,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && (pathname.startsWith("/api/v1/cluster/envs") ||
         pathname === "/api/v1/cluster/deployments")) {
         const envs = ["shared", "other"].map((name, i) => ({
-            name, owner: "admin", revision: 3, createdAt:"2026-12-21T03:36:58Z",
+            name, owner: "admin", public: publicEnvironments.has(name), sharedTo: sharedEnvironments.get(name), revision: 3, createdAt:"2026-12-21T03:36:58Z",
             source: i ? {url:"https://example.org/env.git", path:"env.other.json"} : undefined,
             parameters: i ? {template:"ubuntu", members:[]} : {
                 template:"ubuntu-24.04", ttl:"4h", dataDisks:[{sizeGiB:8}],
@@ -886,14 +915,16 @@ const server = createServer(async (req, res) => {
                 networks:[{name:"app-net",prefix:"10.16.0.0/24",provider:"vxlan-mesh",mtu:1450}],
             }, deploymentCount: i ? 1 : 2,
         }));
+        if (role === "guest" && process.argv.includes("--guest-selection")) envs[1].owner = "guest";
         const runs = ["run-a", "run-b", "run-c"].map((name, i) => ({
             ...environments[0], name, owner: "admin", environment: i === 2 ? "other" : "shared",
+            public: publicEnvironments.has(`${i === 2 ? "other" : "shared"}/deployments/${name}`),
             envRevision: i + 1, spec: {},
         }));
         const [, , , , resource, env, child, run] = pathname.split("/");
         if (resource === "deployments") {
-            const items = runs.map(({name, environment, envRevision, owner, members, taskId, state}) =>
-                ({name, environment, envRevision, owner, members, taskId,
+            const items = runs.map(({name, environment, envRevision, owner, public: visible, members, taskId, state}) =>
+                ({name, environment, envRevision, owner, public: visible, members, taskId,
                     state: name === "run-b" ? "failed" : name === "run-c" ? "creating" : state}));
             return reply(res, {items, total: items.length});
         }
@@ -905,6 +936,7 @@ const server = createServer(async (req, res) => {
             return reply(res, {log: `${run} / ${url.searchParams.get("member")}`});
         }
         return reply(res, {...environments[0], name: run, owner: "admin",
+            public: publicEnvironments.has(`${env}/deployments/${run}`),
             envRevision: items.find(item => item.name === run)?.envRevision,
             members: environments[0].members.map((member, i) => ({
                 ...member, ips: ["10.77.0." + (i + 2)], node: i ? "node-b" : "node-a",
@@ -1366,9 +1398,9 @@ checks: try {
         {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
     await send("Page.navigate", {url}, sessionId);
     await waitFor("$('#table-body .js-row').length === 3");
-    const settle = () => evaluate(`Promise.all(document.getAnimations()
-        .filter(animation => animation instanceof CSSTransition)
-        .map(animation => animation.finished))`);
+    // Theme changes can cancel an in-flight transition and reject its finished
+    // promise. Check the currently active transitions before measuring colours.
+    const settle = () => waitFor("!document.getAnimations().some(animation => animation instanceof CSSTransition)");
     // Compare rendered colours instead of pinning a particular palette.
     const luminance = color => color.match(/\d+/g).slice(0, 3).reduce((sum, value, i) => {
         const channel = Number(value) / 255;
@@ -1381,6 +1413,217 @@ checks: try {
         assert.ok((Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 4.5,
             `${selector} has low contrast: ${ink} on ${fill}`);
     };
+    async function checkImageLibrary() {
+        await evaluate("$('#catalog-tabs .devices-tab[data-tab=images]').click()");
+        await waitFor("$('#catalog-body').text().includes('ubuntu.img')");
+        await check("images tab shows Add image", `
+            $('#catalog-add-button').length === 1 &&
+            $('#catalog-add-button').text().includes('Add image')`);
+        await click("#catalog-add-button");
+        await waitFor("$('#catalog-add-image-modal').hasClass('show') && " +
+            "$('#catalog-add-image-node option').length === 2 && " +
+            "$('#catalog-add-image-datastore option').first().val() === 'datastore@01'");
+        await check("Add image dialog loads only running datastores", `
+            $('#catalog-add-image-datastore option').map((i, el) => el.value).get().join(',') === 'datastore@01' &&
+            $('#catalog-add-image-upload-pane').hasClass('d-none') === false &&
+            $('#catalog-add-image-register-pane').hasClass('d-none') === true &&
+            $('#catalog-add-image-submit').prop('disabled') === false`);
+        // The datastore dropdown is node-local; node-b exposes one active pool, so
+        // the upload target follows the node selection.
+        await evaluate("$('#catalog-add-image-node').val('node-b').trigger('change')");
+        await waitFor("$('#catalog-add-image-datastore').val() === 'store-b'");
+        await check("image datastore list follows the selected node", `
+            $('#catalog-add-image-datastore option').map((i, el) => el.value).get().join(',') === 'store-b' &&
+            $('#catalog-add-image-submit').prop('disabled') === false`);
+        await evaluate("$('#catalog-add-image-node').val('node-a').trigger('change')");
+        await waitFor("$('#catalog-add-image-datastore option').map((i, el) => el.value).get().join(',') === " +
+            "'datastore@01'");
+        await evaluate(`(() => {
+            const input = $('#catalog-add-image-file')[0];
+            const transfer = new DataTransfer();
+            transfer.items.add(new File(["tiny"], "tiny.img", {type: "application/octet-stream"}));
+            input.files = transfer.files;
+            $('#catalog-add-image-name').val('tiny');
+            $('#catalog-add-image-arch').val('aarch64');
+            $('#catalog-add-image-os').val('linux');
+            $('#catalog-add-image-user').val('root');
+            return input.files.length === 1;
+        })()`);
+        await click("#catalog-add-image-submit");
+        {
+            const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
+                item.path.includes("/proxy/api/v1/image/upload")), "image upload");
+            const post = tally.find((item) => item.method === "POST" &&
+                item.path.includes("/proxy/api/v1/image/upload"));
+            const parsed = new URL("http://mock" + post.path);
+            assert.equal(parsed.pathname, "/api/v1/nodes/node-a/proxy/api/v1/image/upload");
+            assert.equal(parsed.searchParams.get("name"), "tiny");
+            assert.equal(parsed.searchParams.get("datastore"), "datastore@01");
+            assert.equal(parsed.searchParams.get("file"), "tiny.img");
+            assert.equal(parsed.searchParams.get("arch"), "aarch64");
+            assert.equal(parsed.searchParams.get("osFamily"), "linux");
+            assert.equal(parsed.searchParams.get("defaultUser"), "root");
+            assert.match(post.contentType, /multipart\/form-data; boundary=/, "multipart content type");
+            assert.ok(post.body.includes('name="file"'), "multipart file part missing");
+            assert.ok(post.body.includes('filename="tiny.img"'), "multipart file name missing");
+        }
+        await waitFor("$('#catalog-add-image-modal').hasClass('show') === false");
+        await waitFor(`${toastText}.includes('Image created')`);
+        console.log("PASS add image uploads multipart with the node/datastore query");
+
+        await click("#catalog-add-button");
+        await waitFor("$('#catalog-add-image-modal').hasClass('show') && " +
+            "$('#catalog-add-image-datastore option').first().val() === 'datastore@01'");
+        await evaluate("$('#catalog-add-image-register-mode').prop('checked', true).trigger('change')");
+        await check("register mode offers the datastore file picker", `
+            $('#catalog-add-image-upload-pane').hasClass('d-none') &&
+            $('#catalog-add-image-register-pane').hasClass('d-none') === false &&
+            $('#catalog-add-image-browse').text().includes('Select file') &&
+            $('#catalog-add-image-submit').prop('disabled')`);
+        await click("#catalog-add-image-browse");
+        await waitFor("$('#catalog-add-image-browser [data-file-type=dir]').text() === 'images'");
+        await click("#catalog-add-image-browser [data-file-type=file]");
+        await check("root file selection fills the relative path", "$('#catalog-add-image-path').val() === 'root.raw'");
+        await evaluate("$('#catalog-add-image-node').val('node-b').trigger('change')");
+        await waitFor("$('#catalog-add-image-datastore').val() === 'store-b'");
+        await check("changing the node clears the selected file", `
+            !$('#catalog-add-image-path').val() && $('#catalog-add-image-submit').prop('disabled')`);
+        await click("#catalog-add-image-browse");
+        await waitFor("$('#catalog-add-image-browser [title=empty]').length");
+        await click("#catalog-add-image-browser [title=empty]");
+        await waitFor("$('#catalog-add-image-browser').text().includes('This directory is empty.')");
+        await click("#catalog-add-image-browser [data-file-up]");
+        await waitFor("$('#catalog-add-image-browser [title=unavailable]').length");
+        await click("#catalog-add-image-browser [title=unavailable]");
+        await waitFor("$('#catalog-add-image-browser .text-danger').text().includes('Directory unavailable')");
+        await evaluate("$('#catalog-add-image-path').val('manual.raw').trigger('input')");
+        await check("manual paths still work when directory browsing fails", "!$('#catalog-add-image-submit').prop('disabled')");
+        await evaluate("$('#catalog-add-image-datastore').trigger('change')");
+        await check("changing the datastore clears the old path and browser", `
+            !$('#catalog-add-image-path').val() && $('#catalog-add-image-browser').hasClass('d-none')`);
+        await evaluate("$('#catalog-add-image-node').val('node-a').trigger('change')");
+        await waitFor("$('#catalog-add-image-datastore').val() === 'datastore@01'");
+        await click("#catalog-add-image-browse");
+        await waitFor("$('#catalog-add-image-browser [data-file-type=dir]').length");
+        await click("#catalog-add-image-browser [data-file-type=dir]");
+        await waitFor("$('#catalog-add-image-browser [data-file-type=file]').length === 2");
+        await click("#catalog-add-image-browser [data-file-up]");
+        await waitFor("$('#catalog-add-image-browser [data-file-type=dir]').length");
+        await click("#catalog-add-image-browser [data-file-type=dir]");
+        await waitFor("$('#catalog-add-image-browser [data-file-type=file]').length === 2");
+        await evaluate("$('#catalog-add-image-browser input').val('BASE').trigger('input')");
+        await check("search filters the selected directory", "$('#catalog-add-image-browser [data-file-type=file]').length === 1");
+        await click("#catalog-add-image-browser [data-file-type=file]");
+        await check("nested selection closes the picker and enables registration", `
+            $('#catalog-add-image-path').val() === 'images/base.qcow2' &&
+            $('#catalog-add-image-browser').hasClass('d-none') && !$('#catalog-add-image-submit').prop('disabled')`);
+        await evaluate(`$('#catalog-add-image-name').val('registered');
+            $('#catalog-add-image-arch').val('x86_64');
+            $('#catalog-add-image-os').val('linux');
+            $('#catalog-add-image-user').val('ubuntu')`);
+        await click("#catalog-add-image-submit");
+        {
+            const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
+                item.path === "/api/v1/nodes/node-a/proxy/api/v1/image"), "image register");
+            const post = tally.find((item) => item.method === "POST" &&
+                item.path === "/api/v1/nodes/node-a/proxy/api/v1/image");
+            assert.deepEqual(JSON.parse(post.body), {
+                datastore: "datastore@01", file: "images/base.qcow2",
+                name: "registered", arch: "x86_64", osFamily: "linux", defaultUser: "ubuntu",
+            });
+        }
+        await waitFor("$('#catalog-add-image-modal').hasClass('show') === false");
+        console.log("PASS add image registers an existing datastore file with JSON");
+    }
+
+    if (process.argv.includes("--image-library")) {
+        await evaluate("location.hash = '#/catalog'");
+        await waitFor("$('#catalog-tabs .devices-tab[data-tab=images]').length");
+        await checkImageLibrary();
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
+    if (process.argv.includes("--guest-selection")) {
+        await send("Page.navigate", {url: guestUrl}, sessionId);
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#table-body tr[data-uuid=g-3] .js-select').length");
+        await click("#on-all");
+        await check("guest selects and operates only owned VMs", `
+            $('#table-body .js-select:checked').length === 1 &&
+            $('#table-body tr[data-uuid=g-3] .js-select').prop('checked') &&
+            $('#batch-buttons [data-batch-action=shutdown]:enabled').length === 1 &&
+            $('#batch-buttons [data-batch-action=delete]:disabled').length === 1 && !$('#create').length`);
+        await click("#batch-clear");
+        await check("clear resets VM selection", "!$('#on-all:checked,#batch-bar:visible').length");
+        await click("#on-all");
+        await click("#batch-buttons [data-batch-action=shutdown]");
+        const actions = await waitRequests(items => count(items, "POST", "/instances/g-3/action") === 1,
+            "guest batch shutdown");
+        await waitFor("!$('#batch-bar:visible').length");
+        assert.deepEqual(actions.filter(item => item.method === "POST" && item.path.endsWith("/action"))
+            .map(item => [item.path, JSON.parse(item.body).action]),
+            [["/api/v1/cluster/instances/g-3/action", "shutdown"]]);
+
+        await evaluate(`Object.defineProperty(navigator, "clipboard", {configurable: true,
+            value: {writeText: async text => { window.__selectionText = text; }}}); true`);
+        const verifyCopy = async (bar, boxes) => {
+            await evaluate("window.__selectionText = null");
+            await click(bar + " [data-copy-selection]");
+            await check(bar + " copies the selected values", `
+                window.__selectionText === $('${boxes}:checked').closest('tr').map((i, row) =>
+                    row.dataset.name || row.dataset.volume || row.dataset.id).get().join('\\n')`);
+        };
+
+        for (const [route, body, all, bar] of [
+            ["cluster", "#node-body", "#node-select-all", "#node-batch-bar"],
+            ["networks", "#table-body", "#on-all", "#batch-bar"],
+            ["datastores", "#table-body", "#on-all", "#batch-bar"],
+            ["deployments", "#table-body", "#on-all", "#batch-bar"],
+            ["datastores/node-a/store-a?tab=volumes", "#ds-volume-body", "#ds-volume-all", "#ds-volume-batch"],
+        ]) {
+            await evaluate(`location.hash = '#/${route}'`);
+            const boxes = body + " input[type=checkbox]";
+            await waitFor(`$('${boxes}:visible').length >= 2 && $('${bar} [data-copy-selection]').length`);
+            await click(boxes);
+            await check(route + " supports partial selection", `$('${all}').prop('indeterminate') === true`);
+            await click(all);
+            await check(route + " allows select-all and copy without writes", `
+                $('${boxes}:checked').length === $('${boxes}').length &&
+                $('${bar}:visible').length === 1 && !$('${bar} [data-batch-action], #ds-volume-delete').length`);
+            await verifyCopy(bar, boxes);
+            await click(all);
+            await check(route + " clears selection", `!$('${boxes}:checked, ${bar}:visible').length`);
+        }
+        await evaluate("location.hash = '#/environments'");
+        await waitFor("$('#table-body tr[data-name=other] .js-select').length === 1");
+        await click("#on-all");
+        await check("environment selection excludes other accounts", `
+            $('#table-body .js-select:checked').length === 1 &&
+            !$('#table-body tr[data-name=shared] .js-select').length`);
+
+        await evaluate("location.hash = '#/catalog'");
+        await waitFor("$('#catalog-tabs [data-tab=templates]').length");
+        for (const [tab, owned] of [["templates", "ubuntu-24.10"], ["images", "ubuntu"], ["secrets", "login-key"]]) {
+            await click(`#catalog-tabs [data-tab=${tab}]`);
+            await waitFor(`$('#catalog-body tr[data-name="${owned}"] .js-select:enabled').length === 1`);
+            await click("#catalog-select-all");
+            await check(tab + " select-all targets owned entries only", `
+                $('#catalog-body .js-select:checked').length === 1 &&
+                $('#catalog-body tr[data-name="${owned}"] .js-select').prop('checked') &&
+                $('#catalog-batch-buttons [data-batch-action=delete]:enabled').length === 1`);
+            await click("#catalog-batch-clear");
+        }
+        await click("#catalog-tabs [data-tab=tasks]");
+        await waitFor("$('#catalog-body tr[data-id] .js-select:enabled').length");
+        await click("#catalog-select-all");
+        await check("guest task selection has no delete", `
+            $('#catalog-batch-bar [data-copy-selection]').length === 1 && !$('#catalog-batch-buttons [data-batch-action]').length`);
+        await verifyCopy("#catalog-batch-bar", "#catalog-body .js-select");
+        await send("Page.navigate", {url: new URL("/reader#/catalog?tab=images", url).href}, sessionId);
+        await waitFor("$('#catalog-body tr[data-name=ubuntu]').length");
+        await check("read-only tokens keep their read-only catalog", "!$('#catalog-select-all,#catalog-batch-bar').length");
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
     if (process.argv.includes("--theme")) {
         const checkTableFrame = (theme, container) => check(
             theme + " " + container + " insets the table and closes the final row", `(() => {
@@ -1580,9 +1823,20 @@ checks: try {
             await evaluate("$('#catalog-filter').val('').trigger('input'); $('#catalog-page-size').val(10).trigger('change')");
             await click("#catalog-page-next a");
         }
+        catalogAuthOwners.admin.codex.configured = true;
+        catalogAuthOwners.admin.active = "codex";
         await click("#catalog-tabs [data-tab=auth]");
         await waitFor("$('#catalog-auth-panel').is(':visible') && !$('#catalog-pager:visible').length");
         await waitFor("$('[data-auth-test]:enabled').length === 2 && $('[data-auth-model=codex]').val()");
+        await check("active Codex card and In use badge have borders without a background tint", `(() => {
+            const active = $('[data-auth-card=codex].is-active');
+            const other = $('[data-auth-card=deepseek]');
+            const badge = active.find('[data-auth-in-use]:visible');
+            return active.css('border-color') !== other.css('border-color') &&
+                active.css('background-color') === other.css('background-color') &&
+                active.children('.card-body').css('background-color') === other.children('.card-body').css('background-color') &&
+                badge.css('background-color') === 'rgba(0, 0, 0, 0)' && badge.css('border-style') === 'solid';
+        })()`);
         await check("both provider tests identify the manager before testing", `
             $('[data-auth-test]:visible').toArray().every(el =>
                 el.innerText.includes('Test Access') && el.innerText.includes('PolarStar · ' + location.host))`);
@@ -1949,8 +2203,59 @@ checks: try {
             $('#environment-tabs .is-active').css('border-bottom-color') === $('#refresh').css('border-bottom-color') &&
             $('#environment-tabs .is-active .bi').css('color') === $('#refresh').css('color')`);
         await checkEnvironmentTab();
+        const publish = async (trigger, name, path) => {
+            await click(trigger);
+            await waitFor("$('#owner-modal.show').length && !$('#owner-modal').data('bs.modal')._isTransitioning");
+            await check("visibility changes keep the owner fixed for " + name, `
+                $('#owner-guest-name').text() === '${name}' && $('#owner-input').prop('readonly') &&
+                $('#owner-visibility-private').prop('checked') && $('#owner-input').val() === 'admin'`);
+            await evaluate("$('#owner-visibility-public').prop('checked', true).trigger('change')");
+            await click("#owner-save");
+            await waitFor("!$('#owner-modal:visible,.modal-backdrop').length");
+            await waitFor(`${toastText}.includes('Visibility updated')`);
+            await click('#lightstar-toast [data-text="Visibility updated"] .lstar-toast-close');
+            const put = requests.findLast(r => r.method === "PUT" && r.path.endsWith("/visibility"));
+            assert.equal(put.path, "/api/v1/cluster/envs/" + path + "/visibility");
+            assert.deepEqual(JSON.parse(put.body), {public: true});
+        };
+        await check("deployment visibility is separate for each run", `
+            $('#page-card thead').text().includes('Visibility') &&
+            $('#table-body [data-name=run-a] .badge').text() === 'Private' &&
+            $('#table-body [data-name=run-b] .badge').text() === 'Public'`);
+        await evaluate("$('#filter').val('public').trigger('input')");
+        await check("deployment search includes visibility", `
+            $('#table-body .js-row').length === 1 && $('#table-body [data-name=run-b]').length === 1`);
+        await evaluate("$('#filter').val('').trigger('input')");
         await click("#environment-tabs [data-tab=environments]");
         await waitFor("$('#table-body tr[data-name=shared]').length === 1");
+        await check("parameters list has a visibility column", `
+            $('#page-card thead th').length === 11 && $('#page-card thead').text().includes('Visibility') &&
+            $('#table-body [data-name=shared] .badge').text() === 'Private'`);
+        const shareRow = "#table-body [data-name=shared] [data-action=visibility]";
+        await click(shareRow);
+        await waitFor("$('#owner-modal.show select#owner-shared-to:visible option').length === 2 && !$('#owner-modal').data('bs.modal')._isTransitioning");
+        await check("Private can grant only one other account read access", `
+            !$('#owner-shared-to').prop('multiple') && !$('#owner-shared-to').val() &&
+            !$('#owner-shared-to option[value=admin]').length && $('#owner-shared-to option[value=bob]').length &&
+            $('#owner-share').text().includes('view')`);
+        await evaluate("$('#owner-shared-to').val('bob').trigger('change')");
+        await click("#owner-save");
+        await waitFor("!$('#owner-modal:visible,.modal-backdrop').length && $('#table-body [data-name=shared] .badge').text().includes('bob')");
+        assert.deepEqual(JSON.parse(requests.findLast(r => r.path.endsWith("/visibility")).body),
+            {public: false, sharedTo: "bob"});
+        await click('#lightstar-toast [data-text="Visibility updated"] .lstar-toast-close');
+        await click(shareRow);
+        await waitFor("$('#owner-modal.show #owner-shared-to').val() === 'bob' && !$('#owner-modal').data('bs.modal')._isTransitioning");
+        await evaluate("$('#owner-visibility-public').prop('checked',true).trigger('change')");
+        await check("switching to public hides and clears the recipient", `
+            !$('#owner-shared-to').is(':visible') && !$('#owner-shared-to').val()`);
+        await evaluate("$('#owner-visibility-private').prop('checked',true).trigger('change')");
+        await click("#owner-save");
+        await waitFor("!$('#owner-modal:visible,.modal-backdrop').length && $('#table-body [data-name=shared] .badge').text() === 'Private'");
+        assert.deepEqual(JSON.parse(requests.findLast(r => r.path.endsWith("/visibility")).body), {public:false});
+        await click('#lightstar-toast [data-text="Visibility updated"] .lstar-toast-close');
+        await publish(shareRow, "shared", "shared");
+        await waitFor("$('#table-body [data-name=shared] .badge').text() === 'Public'");
         await checkEnvironmentTab();
         await check("dark parameter actions match Refresh", `
             $('#create').css('background-color') === $('#refresh').css('background-color')`);
@@ -2050,13 +2355,18 @@ checks: try {
         await waitFor("!$('#create-modal:visible,.modal-backdrop').length");
         nodeBURL = "https://127.0.0.1:10010";
         await click("#create");
-        await waitFor("$('#create-env-template:enabled option').length > 0");
+        await waitFor("$('#create-modal.show #create-env-template:enabled option').length > 0");
         await click("#create-env-add-member");
         await check("saving parameters does not ask for placement", `
             $('#create-modal [data-env-member-row]').length === 1 &&
             !$('#create-env-node,#create-modal [name=memberNode]').length`);
-        await evaluate(`$('#create-env-name').val('auto-lab').trigger('input');
+        await check("new parameters default to private with no reader", `
+            $('#create-env-visibility').val() === 'private' && !$('#create-env-shared-to').val() &&
+            $('#create-env-shared-to option[value=bob]').length === 1`);
+        await evaluate(`$('#create-env-visibility').val('public').trigger('change');
+            $('#create-env-name').val('auto-lab').trigger('input');
             $('#create-modal [name=memberName]').val('worker').trigger('input')`);
+        await check("the parameter wizard explains public access", "$('#create-env-visibility-hint').is(':visible')");
         await click("#env-wizard-next");
         await waitFor("$('#create-env-project').is(':visible')");
         await check("Create Environment starts the repository step with Project URL and has no manifest fields", `
@@ -2112,6 +2422,8 @@ checks: try {
         await click("#env-wizard-submit");
         await waitFor("!$('#create-modal').is(':visible')");
         const saved = JSON.parse(requests.findLast(r => r.method === "POST" && r.path.endsWith("/cluster/envs")).body);
+        assert.equal(saved.public, true);
+        assert.ok(!("public" in saved.parameters));
         assert.ok(!("source" in saved));
         assert.deepEqual(saved.parameters.project, {
             url: projectURL, ref: patchRef, auth: {type: "ssh_deploy_key", secretRef: "ci-key"},
@@ -2122,6 +2434,9 @@ checks: try {
         await waitFor(`$('#table-body a[href="#/environments/shared"]').length === 1`);
         await click('#table-body a[href="#/environments/shared"]');
         await waitFor("$('#env-actions [data-action=deploy]').length");
+        await check("public parameters keep each deployment's own visibility", `
+            $('#env-parameters .badge').text() === 'Public' && $('#env-actions [data-action=visibility]').length &&
+            $('[data-deployment=run-a] .badge').text() === 'Private' && $('[data-deployment=run-b] .badge').text() === 'Public'`);
         await check("dark Deploy and Clone are neutral and Delete stays distinct", `
             ['deploy', 'clone'].every(action => $('#env-actions [data-action='+action+']').css('background-color') ===
                 $('#refresh').css('background-color')) &&
@@ -2153,6 +2468,9 @@ checks: try {
             return JSON.parse(requests.findLast(r => r.method === "POST" && r.path.endsWith("/deployments")).body);
         };
         await openPlacement();
+        await check("a deployment from public parameters defaults to private with no reader", `
+            $('#deploy-visibility').val() === 'private' && !$('#deploy-shared-to').val() &&
+            $('#deploy-shared-to option[value=bob]').length === 1`);
         await check("Deploy starts with Previous disabled and Next visible", `
             $('[data-deploy-prev]').is(':disabled') && $('[data-deploy-next]').is(':visible') &&
             !$('[data-deploy-submit]').is(':visible') && $('[data-deploy-tab=basics]').hasClass('active')`);
@@ -2173,8 +2491,10 @@ checks: try {
         await evaluate("$('#deploy-ttl').val('8h'); $('#deploy-node-1').val('node-a')");
         await click("[data-deploy-reset]");
         await check("reset restores the copy and clears placement", "$('#deploy-ttl').val() === '4h' && !$('#deploy-node-1').val()");
-        await evaluate(`$('#deploy-node-0').val('node-b'); $('#deploy-node-1').val('node-a');
+        await evaluate(`$('#deploy-visibility').val('public').trigger('change');
+            $('#deploy-node-0').val('node-b'); $('#deploy-node-1').val('node-a');
             $('#deploy-ttl').val('6h'); $('#deploy-clone-0').val('full'); $('#deploy-prefix-0').val('10.17.0.0/24')`);
+        await check("the deployment wizard explains public access", "$('#deploy-visibility-hint').is(':visible')");
         await click("[data-deploy-next]");
         await check("Next opens the repository step without submitting", `
             $('[data-deploy-panel=project]').is(':visible') && $('[data-deploy-prev]').is(':enabled') &&
@@ -2212,6 +2532,8 @@ checks: try {
         await click("#deployment-keys [data-add-saved-key]");
         await evaluate("$('#deploy-post').val('./custom')");
         const firstRun = await deploy();
+        assert.equal(firstRun.public, true);
+        assert.ok(!("public" in firstRun.parameters));
         assert.deepEqual(firstRun.memberNodes,{db:"node-b",web:"node-a"});
         assert.equal(firstRun.name,"shared-1");
         assert.equal(firstRun.envId,"saved-id");
@@ -2234,6 +2556,7 @@ checks: try {
         await click("[data-deploy-auto]");
         await click('[data-deploy-tab="guest"]');
         const nextRun = await deploy();
+        assert.equal(nextRun.public, false);
         assert.equal(nextRun.memberNodes, undefined);
         assert.equal(nextRun.parameters.project.ref, "main");
         assert.equal(nextRun.parameters.members[0].clone, undefined);
@@ -2273,19 +2596,21 @@ checks: try {
         await check("inactive Guest VM and Catalog logos are muted", `
             $('.polarstar-tab-logo').filter((_, img) => getComputedStyle(img).filter.includes('grayscale')).length === 2`);
         await check("project deployments omit the Env column and keep deployment and instance links", `
-            $('#page-card thead th').length === 7 &&
-            $('#table-body tr[data-name=run-c] td').length === 7 &&
+            $('#page-card thead th').length === 8 &&
+            $('#table-body tr[data-name=run-c] td').length === 8 &&
             !$('#table-body a[href^="#/environments/"]').length &&
             $('#table-body a[href="#/deployments/other/run-c"]').text() === 'run-c' &&
             $('#table-body tr[data-name=run-a]').text().includes('node-a') &&
             $('#table-body tr[data-name=run-a] a[href="#/guests/node-a/g-4"]').text().includes('db-2')`);
         await evaluate("$('#filter').val('no-such-run').trigger('input')");
-        await check("the empty deployment row spans all seven columns",
-            "$('#table-body td').attr('colspan') === '7'");
+        await check("the empty deployment row spans all eight columns",
+            "$('#table-body td').attr('colspan') === '8'");
         await evaluate("$('#filter').val('other').trigger('input')");
         await waitFor("$('#table-body .js-row').length === 1");
         await click('#table-body a[href="#/deployments/other/run-c"]');
         await waitFor("$('#env-title').text() === 'run-c' && $('#env-subtitle a').length");
+        await publish("#env-actions [data-action=visibility]", "run-c", "other/deployments/run-c");
+        await waitFor("$('#deployment-status .badge').text() === 'Public'");
         await waitFor("$('#env-task-state').text() === 'Completed (100%)'");
         await check("deployment details lead with runtime data and identify the source revision", `
             $('#env-subtitle').text() === 'Deployment · other · v3' &&
@@ -2518,12 +2843,48 @@ checks: try {
         await check("read-only users cannot add deployments", "!$('#add-deployment').length");
         await send("Page.navigate", {url: new URL("/reader#/environments", url).href}, sessionId);
         await waitFor("$('#table-body tr[data-name=shared]').length");
-        await check("read-only users cannot import parameters", "!$('#env-import').length");
+        await check("read-only users cannot import parameters or change visibility", `
+            !$('#env-import, #table-body [data-action=visibility]').length &&
+            $('#page-card thead th').length === 10 && $('#table-body [data-name=shared] .badge').text() === 'Public'`);
+        await send("Page.navigate", {url: new URL("/reader#/environments/shared", url).href}, sessionId);
+        await waitFor("$('#env-title').text() === 'shared' && $('#env-parameter-instances').length");
+        await check("read-only users cannot deploy public parameters", "!$('#env-actions').length");
+        await send("Page.navigate", {url: new URL("/guest#/deployments/other/run-c", url).href}, sessionId);
+        await waitFor("$('#deployment-status .badge').text() === 'Public'");
+        await check("a public run grants no guest access or write controls", `
+            !$('#env-actions,[data-member-log],[data-member-ssh],[data-environment-bundles],#deployment-instances a').length`);
+        sharedEnvironments.set("other", "guest");
+        await send("Page.navigate", {url: new URL("/guest#/environments/other", url).href}, sessionId);
+        await waitFor("$('#env-title').text() === 'other' && $('#env-parameter-instances').length");
+        await check("a private share grants no deployment or edit actions", "!$('#env-actions').length");
+        await send("Page.navigate", {url: new URL("/guest#/environments/shared", url).href}, sessionId);
+        await waitFor("$('#env-title').text() === 'shared' && $('#env-parameter-instances').length");
+        await check("guests can only deploy from another owner's public parameters", `
+            $('#env-actions [data-action]').length === 1 && $('#env-actions [data-action=deploy]').is(':visible')`);
+        await openPlacement();
+        await check("guest deployment from public parameters starts private", `
+            $('#deploy-visibility').val() === 'private' && !$('#deploy-shared-to').val()`);
+        await click("#environment-deploy-modal .modal-footer [data-dismiss=modal]");
+        await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");
         await send("Page.navigate", {url: new URL("/guest#/deployments", url).href}, sessionId);
         await waitFor("$('#add-deployment').is(':visible')");
         await click("#add-deployment");
+        await waitFor("$('#deploy-environment:enabled option[value=shared]').length");
+        await check("the guest picker includes public parameters and excludes private shares", `
+            !$('#deploy-environment option[value=other]').length && $('#deploy-environment option[value=shared]').length === 1`);
+        await evaluate("$('#deploy-environment').val('shared').trigger('change')");
+        await click("#select-parameters-modal [type=submit]");
+        await waitFor("$('#environment-deploy-modal.show #deploy-ttl').val() === '4h'");
+        await click('[data-deploy-tab="guest"]');
+        await click("#environment-deploy-modal [data-deploy-submit]");
+        await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");
+        const guestRun = requests.findLast(r => r.role === "guest" && r.method === "POST" && r.path.endsWith("/deployments"));
+        assert.equal(guestRun.path, "/api/v1/cluster/envs/shared/deployments");
+        assert.equal(JSON.parse(guestRun.body).public, false);
+        publicEnvironments.delete("shared");
+        await click("#add-deployment");
         await waitFor("$('#select-parameters-modal [data-select-empty]').is(':visible')");
-        await check("the picker excludes other owners and links to parameters when empty", `
+        await check("revoking public access removes the option and shows the empty link", `
             !$('#deploy-environment option[value=shared], #deploy-environment option[value=other]').length &&
             $('#select-parameters-modal [type=submit]').prop('disabled')`);
         await click("#select-parameters-modal [data-select-empty]");
@@ -2531,6 +2892,9 @@ checks: try {
         nodeBState = "unreachable";
         await click("#create");
         await waitFor("$('#create-env-project-node:enabled').val() === 'node-a'");
+        await check("a guest can share with one named account without a user directory request", `
+            $('#create-env-shared-to').is('input[type=text]') && !$('#create-env-shared-to').prop('multiple')`);
+        assert.ok(!requests.some(r => r.role === "guest" && r.path.split("?")[0] === "/api/user"));
         await check("a guest can test on the only ready node", `
             $('#create-env-project-node option').length === 1 && $('#create-env-auto-node').val() === 'node-a' &&
             $('#create-modal [data-test-project]').text().trim() === 'Test access (node-a)'`);
@@ -2545,6 +2909,13 @@ checks: try {
         await waitFor("location.hash === '#/dashboard' && $('#polarstar-tabs').length");
         await check("users without Env read access see neither deployment stats nor navigation", `
             !$('#dashboard-deployments, [data-tab=deployments], [data-tab=environments]').length`);
+        guests[0].sharedTo = "guest";
+        await send("Page.navigate", {url:new URL("/owner-admin#/guests", url).href}, sessionId);
+        await waitFor("$('#table-body [data-uuid=g-1]').length");
+        await check("a guest write token cannot select or operate a shared VM", `
+            $('#table-body [data-uuid=g-1]').text().includes('Shared to · guest') &&
+            !$('#table-body [data-uuid=g-1] .js-select, #table-body [data-uuid=g-1] [data-action]:enabled').length &&
+            $('#table-body [data-uuid=g-3] .js-select').length === 1`);
         assert.equal(browserErrors, 0, "browser exceptions");
         break checks;
     }
@@ -5937,88 +6308,7 @@ checks: try {
     await waitFor("!$('#catalog-add-template-modal').hasClass('show')");
     console.log("PASS clone submits edited defaults as an independent template");
 
-    await evaluate("$('#catalog-tabs .devices-tab[data-tab=images]').click()");
-    await waitFor("$('#catalog-body').text().includes('ubuntu.img')");
-    await check("images tab shows Add image", `
-        $('#catalog-add-button').length === 1 &&
-        $('#catalog-add-button').text().includes('Add image')`);
-    await click("#catalog-add-button");
-    await waitFor("$('#catalog-add-image-modal').hasClass('show') && " +
-        "$('#catalog-add-image-node option').length === 2 && " +
-        "$('#catalog-add-image-datastore option').first().val() === 'datastore@01'");
-    await check("Add image dialog loads only running datastores", `
-        $('#catalog-add-image-datastore option').map((i, el) => el.value).get().join(',') === 'datastore@01' &&
-        $('#catalog-add-image-upload-pane').hasClass('d-none') === false &&
-        $('#catalog-add-image-register-pane').hasClass('d-none') === true &&
-        $('#catalog-add-image-submit').prop('disabled') === false`);
-    // The datastore dropdown is node-local; node-b exposes one active pool, so
-    // the upload target follows the node selection.
-    await evaluate("$('#catalog-add-image-node').val('node-b').trigger('change')");
-    await waitFor("$('#catalog-add-image-datastore').val() === 'store-b'");
-    await check("image datastore list follows the selected node", `
-        $('#catalog-add-image-datastore option').map((i, el) => el.value).get().join(',') === 'store-b' &&
-        $('#catalog-add-image-submit').prop('disabled') === false`);
-    await evaluate("$('#catalog-add-image-node').val('node-a').trigger('change')");
-    await waitFor("$('#catalog-add-image-datastore option').map((i, el) => el.value).get().join(',') === " +
-        "'datastore@01'");
-    await evaluate(`(() => {
-        const input = $('#catalog-add-image-file')[0];
-        const transfer = new DataTransfer();
-        transfer.items.add(new File(["tiny"], "tiny.img", {type: "application/octet-stream"}));
-        input.files = transfer.files;
-        $('#catalog-add-image-name').val('tiny');
-        $('#catalog-add-image-arch').val('aarch64');
-        $('#catalog-add-image-os').val('linux');
-        $('#catalog-add-image-user').val('root');
-        return input.files.length === 1;
-    })()`);
-    await click("#catalog-add-image-submit");
-    {
-        const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
-            item.path.includes("/proxy/api/v1/image/upload")), "image upload");
-        const post = tally.find((item) => item.method === "POST" &&
-            item.path.includes("/proxy/api/v1/image/upload"));
-        const parsed = new URL("http://mock" + post.path);
-        assert.equal(parsed.pathname, "/api/v1/nodes/node-a/proxy/api/v1/image/upload");
-        assert.equal(parsed.searchParams.get("name"), "tiny");
-        assert.equal(parsed.searchParams.get("datastore"), "datastore@01");
-        assert.equal(parsed.searchParams.get("file"), "tiny.img");
-        assert.equal(parsed.searchParams.get("arch"), "aarch64");
-        assert.equal(parsed.searchParams.get("osFamily"), "linux");
-        assert.equal(parsed.searchParams.get("defaultUser"), "root");
-        assert.match(post.contentType, /multipart\/form-data; boundary=/, "multipart content type");
-        assert.ok(post.body.includes('name="file"'), "multipart file part missing");
-        assert.ok(post.body.includes('filename="tiny.img"'), "multipart file name missing");
-    }
-    await waitFor("$('#catalog-add-image-modal').hasClass('show') === false");
-    await waitFor(`${toastText}.includes('Image created')`);
-    console.log("PASS add image uploads multipart with the node/datastore query");
-
-    await click("#catalog-add-button");
-    await waitFor("$('#catalog-add-image-modal').hasClass('show') && " +
-        "$('#catalog-add-image-datastore option').first().val() === 'datastore@01'");
-    await evaluate("$('#catalog-add-image-register-mode').prop('checked', true).trigger('change')");
-    await check("register mode swaps the file input for a datastore path", `
-        $('#catalog-add-image-upload-pane').hasClass('d-none') &&
-        $('#catalog-add-image-register-pane').hasClass('d-none') === false`);
-    await evaluate(`$('#catalog-add-image-name').val('registered');
-        $('#catalog-add-image-arch').val('x86_64');
-        $('#catalog-add-image-path').val('images/base.qcow2');
-        $('#catalog-add-image-os').val('linux');
-        $('#catalog-add-image-user').val('ubuntu')`);
-    await click("#catalog-add-image-submit");
-    {
-        const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
-            item.path === "/api/v1/nodes/node-a/proxy/api/v1/image"), "image register");
-        const post = tally.find((item) => item.method === "POST" &&
-            item.path === "/api/v1/nodes/node-a/proxy/api/v1/image");
-        assert.deepEqual(JSON.parse(post.body), {
-            datastore: "datastore@01", file: "images/base.qcow2",
-            name: "registered", arch: "x86_64", osFamily: "linux", defaultUser: "ubuntu",
-        });
-    }
-    await waitFor("$('#catalog-add-image-modal').hasClass('show') === false");
-    console.log("PASS add image registers an existing datastore file with JSON");
+    await checkImageLibrary();
 
     await evaluate("$('#catalog-tabs .devices-tab[data-tab=secrets]').click()");
     await waitFor("$('#catalog-body').text().includes('ci-key')");
@@ -6877,14 +7167,15 @@ checks: try {
         $('#polarstar-user-avatar').css('background-color') === 'rgba(251, 191, 36, 0.2)' &&
         $('#polarstar-user-avatar').css('color') === 'rgb(253, 230, 138)' &&
         $('#polarstar-user').attr('aria-controls') === 'polarstar-account-menu' &&
-        $('#polarstar-account-menu #polarstar-show-about').length === 1`);
+        $('#polarstar-account-menu #polarstar-show-about').length === 1 &&
+        $('#polarstar-account-menu #polarstar-change-password').length === 1`);
     await check("guest shell exposes owner-scoped writes without the read-only chip", `
         $('#polarstar-readonly').length === 0 &&
         !document.documentElement.classList.contains('polarstar-readonly') &&
         $('#polarstar-tabs .polarstar-tab[data-tab=users]').length === 0`);
     await check("guest guests page shows all VM actions and enables only its own guest", `
-        $('#create').length === 0 && $('#batch-bar').length === 0 &&
-        $('#table-body .js-select').length === 0 &&
+        $('#create').length === 0 && $('#batch-bar').length === 1 &&
+        $('#table-body .js-select').length === 1 &&
         $('#table-body .table-row-more').length === 3 &&
         $('#table-body [data-action]').length === 18 &&
         $('#table-body [data-action]:not(:disabled)').length === 4 &&
@@ -6894,12 +7185,12 @@ checks: try {
         $('#table-body tr[data-uuid=g-1] [data-action=start]').prop('disabled') === true`);
     await check("guest guests page still renders the list and all action buttons", `
         $('#table-body .js-row').length === 3 &&
-        $('#table-body').closest('table').find('thead th').eq(2).text().trim() === 'Architecture' &&
+        $('#table-body').closest('table').find('thead th').eq(3).text().trim() === 'Architecture' &&
         $('#table-body').closest('table').find('thead th').last().text().trim() === 'Actions' &&
-        $('#table-body tr[data-uuid=g-1] td').length === 9 &&
-        $('#table-body tr[data-uuid=g-1] td').eq(7).text().trim() === 'Private' &&
-        $('#table-body tr[data-uuid=g-1] td').eq(2).text().trim() === 'aarch64' &&
-        $('#table-body tr[data-uuid=g-3] td').eq(2).text().trim() === 'x86_64' &&
+        $('#table-body tr[data-uuid=g-1] td').length === 10 &&
+        $('#table-body tr[data-uuid=g-1] td').eq(8).text().trim() === 'Private' &&
+        $('#table-body tr[data-uuid=g-1] td').eq(3).text().trim() === 'aarch64' &&
+        $('#table-body tr[data-uuid=g-3] td').eq(3).text().trim() === 'x86_64' &&
         $('#table-body').text().includes('db-1') &&
         $('#table-body a[href="#/guests/node-a/g-1"]').length === 1 &&
         $('#filter').length === 1 && $('#pager').length === 1`);
@@ -6910,7 +7201,7 @@ checks: try {
     await check("guest cluster page hides node writes", `
         $('#add-node').length === 0 &&
         $('#node-body .table-row-more').length === 0 &&
-        $('#cluster-nodes thead th').length === 9`);
+        $('#cluster-nodes thead th').length === 10 && !$('#node-batch-buttons [data-batch-action]').length`);
     await check("guest cluster page still renders the nodes and capacity", `
         $('#node-body .js-node-row').length === 2 &&
         $('#node-body').text().includes('node-a') &&
@@ -6953,8 +7244,8 @@ checks: try {
     await waitFor("$('#table-body .js-row').length === 2");
     await check("guest networks page is read-only", `
         !$('#access-setup,#access-network,#access-vpn,#access-console,#ol-connection').length &&
-        $('#create').length === 0 && $('#batch-bar').length === 0 &&
-        $('#table-body .js-select').length === 0 &&
+        $('#create').length === 0 && $('#batch-bar').length === 1 &&
+        $('#table-body .js-select').length === 2 && !$('#batch-buttons [data-batch-action]').length &&
         $('#table-body .table-row-more').length === 0 &&
         $('#table-body').text().includes('net-a')`);
     await evaluate("location.hash = '#/networks/node-a/net-a'");
@@ -6968,16 +7259,16 @@ checks: try {
     await evaluate("location.hash = '#/datastores'");
     await waitFor("$('#table-body .js-row').length === 2");
     await check("guest datastores page has no batch delete", `
-        $('#batch-bar').length === 0 &&
-        $('#table-body .js-select').length === 0 &&
+        $('#batch-bar').length === 1 &&
+        $('#table-body .js-select').length === 2 && !$('#batch-buttons [data-batch-action]').length &&
         $('#table-body .js-row').length === 2`);
     await evaluate("location.hash = '#/datastores/node-a/store-a'");
     await waitFor("$('#ds-volume-body tr[data-volume]').length === 3");
-    await check("guest volume list has no selection column or batch bar", `
-        $('#ds-volume-batch').length === 0 && $('#ds-volume-all').length === 0 &&
-        $('#ds-volume-body .js-volume-select').length === 0 &&
+    await check("guest volume selection cannot delete", `
+        !$('#ds-volume-delete').length && $('#ds-volume-all').length === 1 &&
+        $('#ds-volume-body .js-volume-select').length === 3 &&
         $('#ds-volume-body').text().includes('vol-1') &&
-        $('#ds-volume-body tr[data-volume="vol-1"] td').length === 5 &&
+        $('#ds-volume-body tr[data-volume="vol-1"] td').length === 6 &&
         $('#ds-volume-body tr[data-volume="vol-1"]').text().includes('2026-12-13') &&
         $('#ds-volume-filter').length === 1`);
     await click('#ds-volume-body .js-volume-open[data-dir="dir-1"]');
@@ -7128,8 +7419,8 @@ checks: try {
         $('#catalog-body tr[data-name="ubuntu-24.04"] .table-row-more').length === 0 &&
         $('#catalog-body tr[data-name="ubuntu-24.10"] .table-row-more').length === 1 &&
         $('#catalog-body tr[data-name="ubuntu-24.10"] [data-action=delete]').length === 1 &&
-        $('#catalog-batch-bar').length === 0 &&
-        $('#catalog-body .js-select').length === 0`);
+        $('#catalog-batch-bar').length === 1 &&
+        $('#catalog-body .js-select:enabled').length === 1`);
     await check("guest catalog shows only owned rows' actions", `
         $('#catalog-body tr[data-name="ubuntu-24.04"] [data-action]').length === 0 &&
         $('#catalog-body tr[data-name="ubuntu-24.10"] [data-action=owner]').length === 1 &&
@@ -7266,9 +7557,9 @@ checks: try {
     await waitFor("$('#catalog-tabs .devices-tab[data-tab=tasks]').hasClass('is-active')");
     await check("guest catalog task tab has no create or delete entry", `
         $('#catalog-add-button').length === 0 &&
-        $('#catalog-batch-bar').length === 0 &&
-        $('#catalog-body .js-select').length === 0 &&
-        $('#catalog-head #catalog-select-all').length === 0 &&
+        $('#catalog-batch-bar').length === 1 &&
+        !$('#catalog-batch-buttons [data-batch-action]').length &&
+        $('#catalog-head #catalog-select-all').length === 1 &&
         $('#catalog-body .table-row-more').length === 0`);
     console.log("PASS guest catalog is owner-scoped and task history stays read-only");
 

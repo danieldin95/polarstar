@@ -1,3 +1,5 @@
+import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
+import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {architectureLabel} from "../lib/architecture.js";
 import {Container} from "./container.js";
 import {ClusterApi} from "../api/clusterapi.js";
@@ -106,15 +108,14 @@ export class PolarStarPage extends Container {
     // }
     constructor(props) {
         super(props);
-        // A cluster writer gets the create buttons, the batch bar and the row
-        // action menus; a read-only session (guest password login or a
-        // cluster:r token) renders the same data views without any write
-        // entry. The server enforces the same rule.
+        // Selection does not confer write permission. Guest sessions can
+        // also select rows in tables that offer only copying.
+        this.guestSession = Permission.isManagerGuestSession();
         this.writer = Permission.canWriteGuests();
         // A guest password session sees every VM action, disabled unless it
         // actually carries the permission; other read-only identities keep
         // their existing actionless table.
-        this.canViewActions = this.writer || Permission.isManagerGuestSession();
+        this.canViewActions = this.writer || this.guestSession;
         this.current = "#index";
         this.api = new ClusterApi({silent: true});
         this.items = [];
@@ -181,6 +182,8 @@ export class PolarStarPage extends Container {
                 e.preventDefault();
                 this.startBatch(String($(e.currentTarget).attr("data-batch-action") || ""));
             });
+        $(this.id("#batch-bar")).on("click", "[data-copy-selection]", () =>
+            copySelection(Array.from(this.selection.values(), item => item.name)));
         $(this.id("#batch-clear")).off("click.polarstar").on("click.polarstar", () => this.clearSelection());
 
         this.refresh();
@@ -232,8 +235,8 @@ export class PolarStarPage extends Container {
 
     openOwnerModal(target, done) {
         OwnerDialog.open(Object.assign({kind: "guest"}, target), {
-            onSubmit: (owner, publicValue, success, fail) =>
-                this.api.setInstanceOwner(target.uuid, target.node, owner, publicValue, success, fail),
+            onSubmit: (owner, publicValue, sharedTo, success, fail) =>
+                this.api.setInstanceOwner(target.uuid, target.node, owner, publicValue, sharedTo, success, fail, target.accessVersion),
             onSuccess: () => {
                 Alert.success(this.api.tasks, I18N.i("owner updated"));
                 if (typeof done === "function") {
@@ -596,7 +599,6 @@ export class PolarStarPage extends Container {
         const start = (this.page - 1) * this.pageSize;
         const end = Math.min(start + this.pageSize, total);
         const pageItems = filtered.slice(start, end);
-        this.clearSelection();
         if (total === 0) {
             $(this.id("#table-body")).html(
                 `<tr><td colspan="${this.columnCount()}" class="text-center text-muted">` +
@@ -604,6 +606,7 @@ export class PolarStarPage extends Container {
         } else {
             this.renderRows(pageItems);
         }
+        this.clearSelection();
         updateListPager($(this.id("#pager")), total, this.page, this.pageSize);
     }
 
@@ -612,12 +615,12 @@ export class PolarStarPage extends Container {
     }
 
     // ---- row selection and batch actions --------------------------------
+    get selectable() {
+        return this.writer || this.guestSession;
+    }
+
     selectHeader() {
-        // The selection column exists only to feed the batch bar, so a
-        // read-only view does not render it at all.
-        if (!this.writer) {
-            return "";
-        }
+        if (!this.selectable) return "";
         return `<th class="cell-select"><input id="on-all" type="checkbox"
                        aria-label="{{'select all rows' | i}}"></th>`;
     }
@@ -634,6 +637,7 @@ export class PolarStarPage extends Container {
     }
 
     batchButtonsHTML() {
+        if (!this.batchDefinitions().length && this.guestSession) return copySelectionButton();
         return (this.batchDefinitions() || []).map((def) => {
             const tone = def.danger ? "btn-outline-danger" : "btn-outline-dark";
             return `<button type="button" class="btn ${tone} btn-sm" data-batch-action="${def.action}" disabled>
@@ -657,6 +661,7 @@ export class PolarStarPage extends Container {
     }
 
     toggleSelection(input) {
+        if (input.prop("disabled")) return;
         const row = input.closest("tr");
         const key = this.rowKey(row);
         if (input.prop("checked")) {
@@ -668,7 +673,7 @@ export class PolarStarPage extends Container {
     }
 
     selectPage(checked) {
-        $(this.id("#table-body")).find(".js-select").each((_, element) => {
+        $(this.id("#table-body")).find(".js-select:enabled").each((_, element) => {
             const input = $(element);
             const row = input.closest("tr");
             const key = this.rowKey(row);
@@ -709,15 +714,7 @@ export class PolarStarPage extends Container {
             const eligible = this.eligibleBatchItems(def).items.length;
             button.prop("disabled", this.batchBusy || count === 0 || eligible === 0);
         });
-        const boxes = $(this.id("#table-body")).find(".js-select");
-        const checked = boxes.filter(":checked");
-        const all = $(this.id("#on-all"));
-        if (all.length > 0) {
-            all.prop({
-                checked: boxes.length > 0 && checked.length === boxes.length,
-                indeterminate: checked.length > 0 && checked.length < boxes.length,
-            });
-        }
+        syncSelectAll($(this.id("#on-all")), $(this.id("#table-body")).find(".js-select"));
     }
 
     // A batch asks once, then runs sequentially: a slow node should not be
@@ -836,7 +833,7 @@ export class PolarStarPage extends Container {
                         ${this.rightToolbar()}
                     </div>
                 </div>
-                ${this.writer ? `<div id="batch-bar" class="polarstar-batch d-none" role="region"
+                ${this.selectable ? `<div id="batch-bar" class="polarstar-batch d-none" role="region"
                      aria-label="{{'batch actions' | i}}">
                     <span id="batch-count" class="polarstar-batch-count">0</span>
                     <span id="batch-buttons" class="btn-group btn-group-sm">
@@ -1148,7 +1145,7 @@ export class Guests extends PolarStarPage {
     columnCount() {
         // select (writer) + node, name, architecture, state, vcpu, memory,
         // owner, visibility + actions (writer or guest password session)
-        return 8 + (this.writer ? 1 : 0) + (this.canViewActions ? 1 : 0);
+        return 8 + Number(this.selectable) + Number(this.canViewActions);
     }
 
     fetch(done, fail) {
@@ -1167,7 +1164,7 @@ export class Guests extends PolarStarPage {
             const me = String($("hyper").attr("user") || "").trim();
             // A guest password session may operate its own guests; other guests
             // stay visible with disabled actions. Guest tokens keep scope rules.
-            const canOperate = this.writer ||
+            const canOperate = (this.writer && !sharedReadOnly(item)) ||
                 (Permission.isManagerGuestSession() && me !== "" && owner === me);
             return {
                 canOperate,
@@ -1185,9 +1182,10 @@ export class Guests extends PolarStarPage {
                 vcpu: Number(item.maxCpu) || 0,
                 memory: Number(item.maxMem) || 0,
                 owner: owner || "—",
-                public: item.public === true,
-                visibilityText: I18N.i(item.public ? "public" : "private"),
-                visibilityClass: item.public ? "badge badge-success" : "badge badge-secondary",
+                public: item.public === true, sharedTo: item.sharedTo || "", accessVersion: item.accessVersion,
+                sharedReadOnly: sharedReadOnly(item),
+                visibilityText: visibilityText(item),
+                visibilityClass: item.public ? "badge badge-success" : item.sharedTo ? "badge badge-info" : "badge badge-secondary",
                 title,
                 canStart: state === "shutoff",
                 canShutdown: state === "running",
@@ -1195,7 +1193,7 @@ export class Guests extends PolarStarPage {
                 canDestroy: state === "running" || state === "paused",
                 canDelete: state === "shutoff",
                 search: [node, name, item.arch, owner, title, state,
-                    item.public ? "public" : "private"].join(" ").toLowerCase(),
+                    item.public ? "public" : "private", visibilityText(item)].join(" ").toLowerCase(),
             };
         });
     }
@@ -1211,9 +1209,9 @@ export class Guests extends PolarStarPage {
             {{each items v}}
             <tr class="js-row" data-search="{{v.search}}" data-uuid="{{v.uuid}}"
                 data-node="{{v.node}}" data-name="{{v.name}}" data-owner="{{v.owner}}"
-                data-public="{{v.public}}" data-state="{{v.state}}">
-                ${this.writer ? `<td class="cell-select"><input class="js-select" type="checkbox"
-                        aria-label="{{'select row' | i}}"></td>` : ""}
+                data-public="{{v.public}}" data-shared-to="{{v.sharedTo}}" data-access-version="{{v.accessVersion}}" data-state="{{v.state}}">
+                ${this.selectable ? `<td class="cell-select">{{if v.canOperate && v.uuid}}<input class="js-select" type="checkbox"
+                        aria-label="{{'select row' | i}}">{{/if}}</td>` : ""}
                 <td class="cell-node-name text-nowrap">
                     <span class="node-name">{{v.node}}</span>
                     {{if v.local}}<span class="node-role-badge is-local">{{'local' | i}}</span>{{/if}}
@@ -1335,6 +1333,8 @@ export class Guests extends PolarStarPage {
                 name: item.name,
                 owner: String(row.attr("data-owner") || ""),
                 public: String(row.attr("data-public") || "") === "true",
+                sharedTo: String(row.attr("data-shared-to") || ""),
+                accessVersion: row.attr("data-access-version"),
             });
             break;
         case "destroy":

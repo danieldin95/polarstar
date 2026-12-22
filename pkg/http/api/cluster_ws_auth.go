@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net"
 	"net/url"
 	"strconv"
@@ -22,16 +21,26 @@ import (
 // tokens) may open any console; a guest account only a guest recorded as its
 // own in the manager-local ownership ledger.
 func ClusterConsoleAllowed(user schema.User, node, id string) bool {
+	_, allowed := ClusterConsoleTarget(user, node, id)
+	return allowed
+}
+
+// ClusterConsoleTarget pins a guest's name-based request to the assigned
+// UUID so reusing the name cannot transfer console access.
+func ClusterConsoleTarget(user schema.User, node, id string) (string, bool) {
+	id = strings.TrimSpace(id)
 	if isManagerAdmin(user) {
-		return CanReadCluster(user)
+		return id, CanReadCluster(user)
 	}
-	if user.Name == "" || (user.Token != "" && len(user.Scopes) == 0) {
-		return false
+	if id == "" || user.Name == "" || (user.Token != "" && len(user.Scopes) == 0) {
+		return "", false
 	}
-	if clusterGuestOwnedBy(user.Name, node, id) {
-		return true
+	for _, record := range clusterOwnedRecords(node, user.Name) {
+		if record.UUID != "" && (record.UUID == id || record.Name == id) {
+			return record.UUID, true
+		}
 	}
-	return clusterInstanceNodeOwner(context.Background(), node, id) == user.Name
+	return "", false
 }
 
 // ClusterSSHAllowed reports whether the identity may open the WebSSH tunnel to
@@ -69,21 +78,6 @@ func ClusterSSHAllowed(user schema.User, node, target string) bool {
 	return false
 }
 
-// clusterGuestOwnedBy reports whether the manager-ledger owner of a guest
-// (matched by uuid or name) is owner.
-func clusterGuestOwnedBy(owner, node, id string) bool {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return false
-	}
-	for _, record := range clusterOwnedRecords(node, owner) {
-		if record.UUID == id || (record.Name != "" && record.Name == id) {
-			return true
-		}
-	}
-	return false
-}
-
 // clusterOwnedRecords returns the manager-side ownership records of one guest
 // account on one node.
 func clusterOwnedRecords(node, owner string) []service.ClusterOwnerRecord {
@@ -113,7 +107,7 @@ func clusterOwnedRecords(node, owner string) []service.ClusterOwnerRecord {
 		for _, record := range service.SERVICE.ClusterEnvs.List("") {
 			for _, member := range record.Members {
 				if member.Node != node || member.Instance == "" || member.State != "ready" ||
-					normalizeResourceOwner(member.Owner) != owner {
+					record.Owner != owner || normalizeResourceOwner(member.Owner) != owner {
 					continue
 				}
 				if store != nil {

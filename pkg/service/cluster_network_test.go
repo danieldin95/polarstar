@@ -87,3 +87,46 @@ func TestClusterNetworksInterruptedCreate(t *testing.T) {
 		t.Fatalf("interrupted network = %+v", got)
 	}
 }
+
+func TestClusterNetworksUpdatePersistsAndRollsBack(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "networks.json")
+	store := &ClusterNetworks{}
+	if err := store.Load(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(schema.ClusterNetworkRecord{
+		Name: "lab", ID: "cn-0123456789abcdef", VNI: schema.MinEnvironmentVNI, State: "creating",
+		Segments: []schema.EnvironmentSegment{{Node: "a", State: "creating"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update("lab", func(n *schema.ClusterNetworkRecord) {
+		n.State, n.Segments[0].State = "ready", "ready"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(s *ClusterNetworks) {
+		t.Helper()
+		n, ok := s.Get("lab")
+		if !ok || n.State != "ready" || n.Segments[0].State != "ready" || len(n.Allocations) != 0 {
+			t.Fatalf("unexpected network after update: %+v", n)
+		}
+	}
+	reloaded := &ClusterNetworks{}
+	if err := reloaded.Load(file); err != nil {
+		t.Fatal(err)
+	}
+	check(reloaded)
+	store.File = filepath.Join(file, "invalid.json") // parent is a regular file
+	if err := store.Update("lab", func(n *schema.ClusterNetworkRecord) {
+		n.State, n.Segments[0].State = "deleting", "deleting"
+		n.Allocations["env/vm"] = "10.0.0.2"
+	}); err == nil {
+		t.Fatal("expected a write failure")
+	}
+	check(store)
+	if err := reloaded.Load(file); err != nil {
+		t.Fatal(err)
+	}
+	check(reloaded)
+}

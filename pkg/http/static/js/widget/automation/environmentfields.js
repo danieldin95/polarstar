@@ -1,5 +1,12 @@
 import {I18N} from "../../lib/i18n.js";
 
+export function visibilitySelect(id) {
+    return `<select id="${id}" class="form-control form-control-sm" aria-describedby="${id}-hint">
+        <option value="private" selected title="{{'environment private hint' | i}}">{{'private' | i}}</option>
+        <option value="public">{{'public' | i}}</option>
+    </select>`;
+}
+
 // Both dialogs use the manager's catalog. Login keys contain public text,
 // while repository deploy keys must be referenced by name.
 export function environmentKeys(secrets) {

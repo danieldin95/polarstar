@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -97,6 +96,10 @@ func localInstanceAction(id, action string) error {
 		return err
 	}
 	defer dom.Free()
+	if !tryGuest(dom) {
+		return errResourceBusy
+	}
+	defer releaseGuest(dom)
 	return applyInstanceAction(dom, action)
 }
 
@@ -211,6 +214,10 @@ func localNetworkList() (schema.ListNetwork, error) {
 
 // applyNetworkAction is shared by the node and cluster network surfaces.
 func applyNetworkAction(net *network.Network, action string, force bool) error {
+	if !nodeNetworkOps.try(net.Name) {
+		return errResourceBusy
+	}
+	defer nodeNetworkOps.release(net.Name)
 	switch action {
 	case "start":
 		return net.Create()
@@ -323,6 +330,11 @@ func createNetwork(conf schema.Network) (int, error) {
 	if strings.TrimSpace(conf.Name) == "" {
 		return http.StatusBadRequest, fmt.Errorf("network name is required")
 	}
+	name := strings.TrimSpace(conf.Name)
+	if !nodeNetworkOps.try(name) {
+		return http.StatusConflict, errResourceBusy
+	}
+	defer nodeNetworkOps.release(name)
 	xmlObj, err := Network2XML(conf)
 	if err != nil {
 		return http.StatusBadRequest, err
@@ -374,6 +386,11 @@ func localCreateInstance(conf *schema.Instance, owner string) (schema.Instance, 
 	if !storage.ValidFileName(strings.TrimSpace(conf.Name)) {
 		return schema.Instance{}, http.StatusBadRequest, fmt.Errorf("a valid guest name is required")
 	}
+	conf.Name = strings.TrimSpace(conf.Name)
+	if !guestOps.try(conf.Name) {
+		return schema.Instance{}, http.StatusConflict, errResourceBusy
+	}
+	defer guestOps.release(conf.Name)
 	dom, _, status, err := createInstance(conf)
 	if err != nil {
 		if status == 0 {
@@ -384,13 +401,35 @@ func localCreateInstance(conf *schema.Instance, owner string) (schema.Instance, 
 	defer dom.Free()
 	inst := compute.NewInstance(*dom)
 	if err := saveInstanceMeta(&inst, owner, conf.Labels, conf.Lifecycle, conf.ExpiresAt); err != nil {
-		if _, reclaimErr := reclaimGuest(inst.Name, true); reclaimErr != nil {
+		if _, reclaimErr := reclaimReservedGuest(inst.Name, true, nil, inst.UUID); reclaimErr != nil {
 			libstar.Warn("cluster create %s: rollback: %v", inst.Name, reclaimErr)
 		}
 		return schema.Instance{}, http.StatusInternalServerError, err
 	}
 	publishInstanceEvent("instance.created", owner, inst)
 	return inst, http.StatusCreated, nil
+}
+
+type resourceOwnerRequest struct {
+	Version  string `json:"version,omitempty"`
+	Owner    string `json:"owner"`
+	Public   *bool  `json:"public,omitempty"`
+	SharedTo string `json:"sharedTo,omitempty"`
+}
+
+// Explicit visibility replaces the old audience. Legacy owner-only updates
+// preserve a share only when the owner is unchanged.
+func (body resourceOwnerRequest) visibility(currentOwner string, public bool, sharedTo string) (bool, string) {
+	if body.Public != nil {
+		return *body.Public, body.SharedTo
+	}
+	if body.SharedTo != "" {
+		return false, body.SharedTo
+	}
+	if strings.TrimSpace(body.Owner) != currentOwner {
+		sharedTo = ""
+	}
+	return public, sharedTo
 }
 
 // SetInstanceOwner assigns a cluster guest to a PolarStar account. Ownership
@@ -407,10 +446,7 @@ func (Cluster) SetInstanceOwner(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_id", "guest id is required")
 		return
 	}
-	body := struct {
-		Owner  string `json:"owner"`
-		Public *bool  `json:"public,omitempty"`
-	}{}
+	var body resourceOwnerRequest
 	if err := GetData(r, &body); err != nil {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
@@ -421,7 +457,7 @@ func (Cluster) SetInstanceOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if owner != "" {
-		if _, ok := service.SERVICE.Users.Get(owner); !ok {
+		if _, ok := service.Manager.Users.Get(owner); !ok {
 			ErrorJson(w, http.StatusUnprocessableEntity, "unknown_owner",
 				"owner must be a PolarStar user")
 			return
@@ -432,30 +468,40 @@ func (Cluster) SetInstanceOwner(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	requested := managedResource{clusterResourceInstance, node.Name, id}
+	if !managerOps.begin(w, requested) {
+		return
+	}
+	defer managerOps.release(requested)
 	instance, err := readNodeInstance(r.Context(), node, id, clusterReadTimeout)
 	if err != nil {
 		writeInstanceLookupError(w, err)
 		return
 	}
-	if !isManagerAdmin(user) {
-		currentOwner := clusterResourceOwner(clusterResourceInstance, node.Name, instance.UUID, instance.Owner)
-		if currentOwner != user.Name || (owner != "" && owner != user.Name) {
-			ErrorJson(w, http.StatusNotFound, "instance_not_found", "instance not found")
+	key := managedResource{clusterResourceInstance, node.Name, instance.UUID}
+	if key != requested {
+		if !managerOps.begin(w, key) {
 			return
 		}
+		defer managerOps.release(key)
 	}
-	public := clusterResourcePublic(clusterResourceInstance, node.Name, instance.UUID, instance.Public)
-	if body.Public != nil {
-		public = *body.Public
-	}
-	if store := clusterOwnerStore(); store == nil {
-		ErrorJson(w, http.StatusServiceUnavailable, "owner_store",
-			"manager owner ledger is not available")
-		return
-	} else if err := store.SetResourceVisibility(clusterResourceInstance, node.Name, instance.UUID, instance.Name, owner, public, user.Name); err != nil {
-		ErrorJson(w, http.StatusServiceUnavailable, "owner_store", "manager owner ledger is not available")
+	previous := key.assignment()
+	applyClusterOwner(node.Name, &instance)
+	if !isManagerAdmin(user) && (instance.Owner != user.Name || (owner != "" && owner != user.Name)) {
+		ErrorJson(w, http.StatusNotFound, "instance_not_found", "instance not found")
 		return
 	}
+	if !matchVersion(w, r, accessVersion(previous), body.Version) {
+		return
+	}
+	public, sharedTo := body.visibility(instance.Owner, instance.Public, instance.SharedTo)
+	if !validateShare(w, owner, public, sharedTo) {
+		return
+	}
+	if !key.saveSharing(w, previous, instance.Name, owner, public, sharedTo, user.Name) {
+		return
+	}
+	instance.Public = false
 	applyClusterOwner(node.Name, &instance)
 	clusterCache.invalidateNode(node.Name)
 	ResponseJson(w, schema.ClusterInstance{Node: node.Name, Instance: instance})
@@ -487,10 +533,7 @@ func (Cluster) SetResourceOwner(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	body := struct {
-		Owner  string `json:"owner"`
-		Public *bool  `json:"public,omitempty"`
-	}{}
+	var body resourceOwnerRequest
 	if err := GetData(r, &body); err != nil {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
@@ -500,7 +543,7 @@ func (Cluster) SetResourceOwner(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_owner", "owner is required")
 		return
 	}
-	if _, exists := service.SERVICE.Users.Get(owner); !exists {
+	if _, exists := service.Manager.Users.Get(owner); !exists {
 		ErrorJson(w, http.StatusUnprocessableEntity, "unknown_owner", "owner must be a PolarStar user")
 		return
 	}
@@ -509,105 +552,150 @@ func (Cluster) SetResourceOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	node := schema.ClusterManagerNode
-	if kind == "node" {
+	if kind == "node" && body.SharedTo != "" {
+		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_share", "nodes do not support individual sharing")
+		return
+	}
+	if !validateShare(w, owner, body.Public != nil && *body.Public, body.SharedTo) {
+		return
+	}
+	nodeParam := strings.TrimSpace(r.URL.Query().Get("node"))
+	switch {
+	case kind == clusterResourceNode:
 		node = id
-		public := clusterResourcePublic(kind, node, id, false)
-		if body.Public != nil {
-			public = *body.Public
-		}
-		if current, ok := service.SERVICE.Cluster.Get(id); !ok {
-			ErrorJson(w, http.StatusNotFound, "not_found", "node not found")
-			return
-		} else if !isManagerAdmin(user) && clusterResourceOwner(kind, node, id, current.Owner) != user.Name {
-			ErrorJson(w, http.StatusNotFound, "not_found", "resource not found")
-			return
-		} else if err := service.SERVICE.Cluster.Update(id, schema.ClusterNode{Owner: owner}); err != nil {
-			ErrorJson(w, http.StatusInternalServerError, "owner_store", err.Error())
-			return
-		} else {
-			current.Owner, current.Public = owner, public
-			setClusterResourceOwnerVisibility(kind, node, id, current.Name, owner, public, user.Name)
-			ResponseJson(w, sanitizeNode(current))
-			return
-		}
-	}
-	if kind == clusterResourceNetwork {
-		nodeParam := strings.TrimSpace(r.URL.Query().Get("node"))
-		if record, ok := clusterNetworkStore().Get(id); ok &&
-			(nodeParam == "" || nodeParam == schema.ClusterManagerNode) {
-			node = schema.ClusterManagerNode
-			public := clusterResourcePublic(kind, node, id, false)
-			if body.Public != nil {
-				public = *body.Public
-			}
-			if !isManagerAdmin(user) && clusterResourceOwner(kind, node, id, record.Owner) != user.Name {
-				ErrorJson(w, http.StatusNotFound, "not_found", "resource not found")
-				return
-			}
-			_ = clusterNetworkStore().Update(id, func(item *schema.ClusterNetworkRecord) { item.Owner, item.Public = owner, public })
-			setClusterResourceOwnerVisibility(kind, node, id, record.Name, owner, public, user.Name)
-			ResponseJson(w, clusterNetworkView(func() schema.ClusterNetworkRecord { updated, _ := clusterNetworkStore().Get(id); return updated }()))
-			return
-		}
-	}
-	if strings.TrimSpace(r.URL.Query().Get("node")) == "" {
+	case kind == clusterResourceNetwork && (nodeParam == "" || nodeParam == schema.ClusterManagerNode):
+		node = schema.ClusterManagerNode
+	case nodeParam == "":
 		ErrorJson(w, http.StatusBadRequest, "ambiguous_node", "node is required for this resource")
 		return
+	default:
+		node = nodeParam
 	}
-	node = strings.TrimSpace(r.URL.Query().Get("node"))
-	public := clusterResourcePublic(kind, node, id, false)
-	if body.Public != nil {
-		public = *body.Public
-	}
-	if _, ok := service.SERVICE.Cluster.Get(node); !ok && node != schema.LocalNodeName {
-		ErrorJson(w, http.StatusNotFound, "node_not_found", "node not found")
+	key := managedResource{kind, node, id}
+	if !managerOps.begin(w, key) {
 		return
 	}
-	if !isManagerAdmin(user) && clusterResourceOwner(kind, node, id, "") != user.Name {
+	defer managerOps.release(key)
+	previous := key.assignment()
+	// Read the policy and the managed resource under the same reservation.
+	var registration schema.ClusterNode
+	var networkRecord schema.ClusterNetworkRecord
+	var fallback string
+	var visible bool
+	switch {
+	case kind == clusterResourceNode:
+		current, found := service.SERVICE.Cluster.Get(id)
+		if !found {
+			ErrorJson(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		registration = current
+		fallback, visible = current.Owner, current.Public
+	case kind == clusterResourceNetwork && node == schema.ClusterManagerNode:
+		current, found := clusterNetworkStore().Get(id)
+		if !found {
+			if nodeParam == "" {
+				ErrorJson(w, http.StatusBadRequest, "ambiguous_node", "node is required for this resource")
+				return
+			}
+			ErrorJson(w, http.StatusNotFound, "not_found", "network not found")
+			return
+		}
+		networkRecord = current
+		fallback, visible = current.Owner, current.Public
+	default:
+		if _, ok := service.SERVICE.Cluster.Get(node); !ok && node != schema.LocalNodeName {
+			ErrorJson(w, http.StatusNotFound, "node_not_found", "node not found")
+			return
+		}
+	}
+	currentOwner, public, currentShare := clusterResourceAccess(kind, node, id, fallback, visible)
+	if !isManagerAdmin(user) && currentOwner != user.Name {
 		ErrorJson(w, http.StatusNotFound, "not_found", "resource not found")
 		return
 	}
+	if !matchVersion(w, r, accessVersion(previous), body.Version) {
+		return
+	}
+	public, sharedTo := body.visibility(currentOwner, public, currentShare)
 	if node == schema.LocalNodeName {
-		var err error
+		found := false
 		switch kind {
 		case clusterResourceTemplate:
-			if service.SERVICE.Templates == nil {
-				err = os.ErrNotExist
-			} else {
-				err = service.SERVICE.Templates.SetOwner(id, owner)
+			if service.SERVICE.Templates != nil {
+				_, found = service.SERVICE.Templates.Get(id)
 			}
 		case clusterResourceImage:
-			if service.SERVICE.Images == nil {
-				err = os.ErrNotExist
-			} else {
-				err = service.SERVICE.Images.SetOwner(id, owner)
+			if service.SERVICE.Images != nil {
+				_, found = service.SERVICE.Images.Get(id)
 			}
 		case clusterResourceSecret:
-			if service.SERVICE.Secrets == nil {
-				err = os.ErrNotExist
-			} else {
-				err = service.SERVICE.Secrets.SetOwner(id, owner)
+			if service.SERVICE.Secrets != nil {
+				_, found = service.SERVICE.Secrets.Get(id)
 			}
+		default:
+			found = true
 		}
-		if err != nil {
+		if !found {
 			ErrorJson(w, http.StatusNotFound, "not_found", "resource not found")
 			return
 		}
-		if body.Public != nil {
-			switch kind {
-			case clusterResourceTemplate:
-				err = service.SERVICE.Templates.SetPublic(id, public)
-			case clusterResourceImage:
-				err = service.SERVICE.Images.SetPublic(id, public)
-			case clusterResourceSecret:
-				err = service.SERVICE.Secrets.SetPublic(id, public)
-			}
-			if err != nil {
-				ErrorJson(w, http.StatusNotFound, "not_found", "resource not found")
-				return
-			}
-		}
 	}
-	setClusterResourceOwnerVisibility(kind, node, id, id, owner, public, user.Name)
-	ResponseJson(w, map[string]interface{}{"resource": resource, "id": id, "owner": owner, "public": public, "node": node})
+	if kind == clusterResourceNetwork && node == schema.ClusterManagerNode {
+		owners := clusterOwnerStore()
+		if owners == nil {
+			ErrorJson(w, 503, "owner_store", "manager owner ledger is not available")
+			return
+		}
+		if err := clusterNetworkStore().SetSharing(networkRecord, owners, previous, owner, public, sharedTo, user.Name); err != nil {
+			if !versionConflict(w, err) {
+				ErrorJson(w, 503, "owner_store", "failed to persist network access")
+			}
+			return
+		}
+		updated, _ := clusterNetworkStore().Get(id)
+		ResponseJson(w, clusterNetworkView(updated))
+		return
+	}
+	if !key.saveSharing(w, previous, id, owner, public, sharedTo, user.Name) {
+		return
+	}
+	if kind == clusterResourceNode {
+		ResponseJson(w, sanitizeNode(registration))
+		return
+	}
+	ResponseJson(w, map[string]interface{}{"resource": resource, "id": id, "owner": owner, "public": public, "sharedTo": sharedTo, "node": node})
+}
+
+const unassignedVersion = "unassigned"
+
+func accessVersion(record service.ClusterOwnerRecord) string {
+	if record.Version == "" {
+		return unassignedVersion
+	}
+	return record.Version
+}
+
+func (key managedResource) assignment() service.ClusterOwnerRecord {
+	if store := clusterOwnerStore(); store != nil {
+		record, _ := store.GetResource(key.kind, key.node, key.id)
+		return record
+	}
+	return service.ClusterOwnerRecord{}
+}
+
+func (key managedResource) saveSharing(w http.ResponseWriter, previous service.ClusterOwnerRecord, name, owner string, public bool, sharedTo, actor string) bool {
+	store := clusterOwnerStore()
+	if store == nil {
+		ErrorJson(w, http.StatusServiceUnavailable, "owner_store", "manager owner ledger is not available")
+		return false
+	}
+	if err := store.CompareAndSetSharing(previous, key.kind, key.node, key.id, name, owner, public, sharedTo, actor); err != nil {
+		if !versionConflict(w, err) {
+			ErrorJson(w, http.StatusServiceUnavailable, "owner_store", "failed to persist resource owner")
+		}
+		return false
+	}
+	setVersion(w, accessVersion(key.assignment()))
+	return true
 }

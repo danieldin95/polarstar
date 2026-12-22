@@ -43,6 +43,14 @@ func TestEnvironmentDefinitionDeploymentLifecycle(t *testing.T) {
 	call := func(method, target, body string) *httptest.ResponseRecorder {
 		return serveAPI(router, basicRequest(method, "http://lightstar"+target, "admin", password, body))
 	}
+	runsFor := func(name string) int {
+		t.Helper()
+		def, ok := definitions.Get(name)
+		if !ok {
+			t.Fatalf("missing definition %s", name)
+		}
+		return len(environmentDeployments(schema.User{Name: "admin"}, def))
+	}
 
 	definition := `{"name":"shared","parameters":{"node":"node-a","template":"ubuntu",` +
 		`"project":{"url":"https://example.org/app.git"}}}`
@@ -74,8 +82,8 @@ func TestEnvironmentDefinitionDeploymentLifecycle(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	if atomic.LoadInt32(created) != 2 || len(environmentDeployments("shared")) != 2 {
-		t.Fatalf("created=%d deployments=%d", atomic.LoadInt32(created), len(environmentDeployments("shared")))
+	if atomic.LoadInt32(created) != 2 || runsFor("shared") != 2 {
+		t.Fatalf("created=%d deployments=%d", atomic.LoadInt32(created), runsFor("shared"))
 	}
 	w = call(http.MethodGet, "/api/v1/cluster/deployments", "")
 	var runs struct {
@@ -94,7 +102,7 @@ func TestEnvironmentDefinitionDeploymentLifecycle(t *testing.T) {
 		t.Fatalf("clone env = %d %s", w.Code, w.Body.String())
 	}
 	copy, ok := definitions.Get("shared-copy")
-	if !ok || copy.Revision != 1 || len(environmentDeployments(copy.Name)) != 0 ||
+	if !ok || copy.Revision != 1 || runsFor(copy.Name) != 0 ||
 		!strings.Contains(string(copy.Parameters), `"template":"ubuntu"`) {
 		t.Fatalf("cloned definition = %+v", copy)
 	}
@@ -113,7 +121,7 @@ func TestEnvironmentDefinitionDeploymentLifecycle(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	w = call(http.MethodPost, "/api/v1/cluster/envs", definition)
-	if w.Code != http.StatusCreated || len(environmentDeployments("shared")) != 0 {
+	if w.Code != http.StatusCreated || runsFor("shared") != 0 {
 		t.Fatal("a new Env inherited previous deployments", w.Code, w.Body.String())
 	}
 	for _, name := range []string{"run-a", "run-b"} {
@@ -165,6 +173,208 @@ func TestDeploymentListVisibility(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestEnvironmentVisibility(t *testing.T) {
+	password := v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	owners := clusterOwnersFixture(t)
+	definitions := clusterEnvironmentDefinitionFixture(t)
+	deployments, server, _, _ := clusterEnvironmentFixture(t)
+	injectNode(t, cluster, schema.ClusterNode{
+		Name: "node-a", URL: server.URL, Status: schema.NodeStatus{State: schema.NodeStateReady},
+	})
+	router := tokenRoleRouter(true)
+	Cluster{}.Router(router)
+	owner := createTokenAsAdmin(t, router, password, `{"name":"owner","scopes":["env:rw"]}`).Token
+	viewer := createTokenAsAdmin(t, router, password, `{"name":"other","user":"bob","scopes":["env:rw"]}`).Token
+	reader := createTokenAsAdmin(t, router, password, `{"name":"read","scopes":["cluster:r"]}`).Token
+	const guest = ""
+	call := func(token, method, path, body string, want int) string {
+		t.Helper()
+		path = "/api/v1/cluster" + path
+		req := bearerTokenRequest(method, path, token, body)
+		if token == guest {
+			req = basicRequest(method, "http://lightstar"+path, "bob", "bob-secret", body)
+		}
+		w := serveAPI(router, req)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, w.Code, want, w.Body.String())
+		}
+		if method == "GET" && w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("cacheable environment response: %s", path)
+		}
+		return w.Body.String()
+	}
+	const env = "/envs/lab"
+	const runs = env + "/deployments"
+	const run = runs + "/run-a"
+	const share = `{"public":true}`
+	const hide = `{"public":false}`
+	call(owner, "POST", "/envs", `{"name":"lab","parameters":{"template":"ubuntu","project":{"url":"https://example.org/app.git"}}}`, 201)
+	call(guest, "GET", env, "", 404)
+	call(viewer, "GET", env, "", 404)
+	call(reader, "GET", env, "", 200)
+	call(reader, "PUT", env+"/visibility", share, 403)
+	call(owner, "PUT", env+"/visibility", `{}`, 400)
+	const direct = `{"public":false,"sharedTo":"bob"}`
+	for _, bad := range []string{
+		`{"public":true,"sharedTo":"bob"}`, `{"public":false,"sharedTo":"admin"}`,
+		`{"public":false,"sharedTo":"nobody"}`, `{"public":false,"sharedTo":"bob,admin"}`,
+	} {
+		call(owner, "PUT", env+"/visibility", bad, 422)
+	}
+	call(owner, "PUT", env+"/visibility", `{"public":false,"sharedTo":["bob","admin"]}`, 400)
+	call(owner, "PUT", env+"/visibility", direct, 200)
+	if err := definitions.Load(definitions.File); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{guest, viewer} {
+		body := call(actor, "GET", env, "", 200)
+		if !strings.Contains(body, `"sharedTo":"bob"`) || !strings.Contains(body, `"revision":1`) || !strings.Contains(body, `"public":false`) {
+			t.Fatal(body)
+		}
+		call(actor, "PUT", env+"/visibility", share, 404)
+		call(actor, "PUT", env, `{"parameters":{}}`, 404)
+		call(actor, "DELETE", env, "", 404)
+		call(actor, "POST", env+"/clone", `{"name":"not-mine"}`, 404)
+		call(actor, "POST", env+"/placement", "{}", 404)
+		call(actor, "POST", runs, `{"name":"not-mine"}`, 404)
+	}
+	call(owner, "PUT", env+"/visibility", hide, 200)
+	call(guest, "GET", env, "", 404)
+	call(owner, "POST", "/envs", `{"name":"specific","sharedTo":"bob","parameters":{"template":"ubuntu"}}`, 201)
+	call(viewer, "GET", "/envs/specific", "", 200)
+	call(owner, "PUT", "/envs/specific", `{"parameters":{"template":"new"}}`, 200)
+	call(viewer, "GET", "/envs/specific", "", 200)
+	call(owner, "POST", "/envs/specific/clone", `{"name":"not-shared"}`, 201)
+	call(viewer, "GET", "/envs/not-shared", "", 404)
+	call(owner, "DELETE", "/envs/specific", "", 200)
+	call(owner, "DELETE", "/envs/not-shared", "", 200)
+	call(owner, "PUT", env+"/visibility", share, 200)
+	if err := definitions.Load(definitions.File); err != nil {
+		t.Fatal(err)
+	}
+	call(owner, "POST", runs, `{"name":"run-a"}`, 202)
+	if record := waitClusterEnvironmentReady(t, deployments, "run-a"); record.Public {
+		t.Fatal("deployment inherited public parameters")
+	}
+	call(owner, "POST", runs, `{"name":"run-b","public":true}`, 202)
+	if record := waitClusterEnvironmentReady(t, deployments, "run-b"); !record.Public || record.Spec.Public {
+		t.Fatal("deployment visibility must be stored on the manager record only")
+	}
+	call(owner, "POST", env+"/clone", `{"name":"copy"}`, 201)
+	call(viewer, "GET", "/envs/copy", "", 404)
+
+	for _, actor := range []string{guest, viewer} {
+		for _, path := range []string{"/envs", env} {
+			body := call(actor, "GET", path, "", 200)
+			if !strings.Contains(body, `"public":true`) || !strings.Contains(body, `"deploymentCount":1`) ||
+				!strings.Contains(body, `"revision":1`) || strings.Contains(body, `"name":"copy"`) {
+				t.Fatalf("unexpected public parameters: %s", body)
+			}
+		}
+		for _, path := range []string{"/deployments", runs, "/environments"} {
+			body := call(actor, "GET", path, "", 200)
+			if strings.Contains(body, "run-a") || !strings.Contains(body, "run-b") || !strings.Contains(body, `"public":true`) {
+				t.Fatalf("unexpected visible deployments at %s: %s", path, body)
+			}
+		}
+		call(actor, "GET", run, "", 404)
+		call(actor, "PUT", env+"/visibility", hide, 404)
+		call(actor, "PUT", env, `{"parameters":{}}`, 404)
+		call(actor, "POST", env+"/clone", `{"name":"other"}`, 404)
+		if body := call(actor, "POST", env+"/placement", "{}", 200); !strings.Contains(body, `"template":"ubuntu"`) {
+			t.Fatal(body)
+		}
+		call(actor, "DELETE", env, "", 404)
+	}
+
+	call(reader, "POST", env+"/placement", "{}", 403)
+	call(reader, "POST", runs, `{"name":"readonly"}`, 403)
+	// Public parameters do not grant access to the parameter owner's template.
+	if body := call(guest, "POST", runs, `{"name":"denied"}`, 404); !strings.Contains(body, "template") {
+		t.Fatal(body)
+	}
+	if err := owners.SetResourceVisibility(clusterResourceTemplate, "node-a", "ubuntu", "ubuntu", "admin", true, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ actor, name string }{{guest, "guest-run"}, {viewer, "token-run"}} {
+		call(tc.actor, "POST", runs, `{"name":"`+tc.name+`","overrides":{"ttl":"1h"}}`, 202)
+		record := waitClusterEnvironmentReady(t, deployments, tc.name)
+		if record.Owner != "bob" || record.Spec.Owner != "bob" || len(record.Members) != 1 ||
+			record.Members[0].Owner != "bob" || record.Public || record.SharedTo != "" || record.EnvRevision != 1 {
+			t.Fatalf("unexpected deployment from public parameters: %+v", record)
+		}
+		call(owner, "GET", runs+"/"+tc.name, "", 404)
+	}
+	if def, ok := definitions.Get("lab"); !ok || def.Owner != "admin" || !def.Public || def.Revision != 1 ||
+		strings.Contains(string(def.Parameters), "ttl") {
+		t.Fatalf("source parameters changed: %+v", def)
+	}
+	call(owner, "PUT", env+"/visibility", hide, 200)
+	call(guest, "POST", env+"/placement", "{}", 404)
+	call(guest, "POST", runs, `{"name":"revoked"}`, 404)
+	call(guest, "GET", runs+"/guest-run", "", 200)
+	call(owner, "PUT", run+"/visibility", `{"public":null}`, 400)
+	call(owner, "PUT", "/envs/other/deployments/run-a/visibility", share, 404)
+	call(owner, "PUT", run+"/visibility", direct, 200)
+	if err := deployments.Load(deployments.File); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{guest, viewer} {
+		for _, path := range []string{"/deployments", run, "/environments/run-a"} {
+			if body := call(actor, "GET", path, "", 200); !strings.Contains(body, `"sharedTo":"bob"`) || !strings.Contains(body, `"detached":true`) {
+				t.Fatal(body)
+			}
+		}
+		call(actor, "GET", env, "", 404)
+		call(actor, "GET", run+"/log", "", 404)
+		call(actor, "PUT", run+"/visibility", share, 404)
+		call(actor, "POST", run+"/renew", `{"ttl":"1h"}`, 404)
+		call(actor, "POST", run+"/retry", "", 404)
+		call(actor, "DELETE", run, "", 404)
+	}
+	call(owner, "PUT", run+"/visibility", hide, 200)
+	call(viewer, "GET", run, "", 404)
+	call(owner, "PUT", run+"/visibility", share, 200)
+	if err := deployments.Load(deployments.File); err != nil {
+		t.Fatal(err)
+	}
+	if err := definitions.Load(definitions.File); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{guest, viewer} {
+		call(actor, "GET", env, "", 404)
+		call(actor, "GET", runs, "", 404)
+		for _, path := range []string{"/deployments", run, "/environments/run-a"} {
+			body := call(actor, "GET", path, "", 200)
+			if !strings.Contains(body, `"public":true`) || !strings.Contains(body, `"detached":true`) {
+				t.Fatalf("public run links to hidden source at %s: %s", path, body)
+			}
+		}
+		call(actor, "GET", run+"/log", "", 404)
+		call(actor, "GET", "/environments/run-a/log", "", 404)
+		call(actor, "PUT", run+"/visibility", hide, 404)
+		call(actor, "POST", run+"/renew", `{"ttl":"1h"}`, 404)
+		call(actor, "POST", run+"/retry", "", 404)
+		call(actor, "DELETE", run, "", 404)
+	}
+	call(reader, "PUT", run+"/visibility", hide, 403)
+	call(owner, "DELETE", env, "", 200)
+	call(owner, "PUT", run+"/visibility", hide, 200)
+	call(guest, "GET", run, "", 404)
+	call(owner, "GET", run, "", 200)
+
+	// Password owners may change sharing. Replacing parameters without a
+	// visibility field preserves their choice.
+	call(guest, "POST", "/envs", `{"name":"mine","public":true}`, 201)
+	call(owner, "GET", "/envs/mine", "", 200)
+	call(guest, "PUT", "/envs/mine", `{"parameters":{"ttl":"2h"}}`, 200)
+	call(owner, "GET", "/envs/mine", "", 200)
+	call(guest, "PUT", "/envs/mine/visibility", hide, 200)
+	call(guest, "POST", "/envs/mine/placement", "{}", 200)
+	call(owner, "GET", "/envs/mine", "", 404)
 }
 
 func TestEnvironmentDeploymentReadsRepositoryManifest(t *testing.T) {

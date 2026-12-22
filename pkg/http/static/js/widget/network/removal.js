@@ -48,7 +48,7 @@ export function removeNetwork(confirm, node, send, done, fail) {
     });
 }
 
-export function removeClusterNetwork(page, name, node, done, fail) {
+export function removeClusterNetwork(page, name, node, done, fail, version) {
     removeNetwork(page.id("#confirm-modal"), node,
-        (force, ok, error) => page.api.deleteNetwork(name, node, ok, error, force), done, fail);
+        (force, ok, error) => page.api.deleteNetwork(name, node, ok, error, force, version), done, fail);
 }

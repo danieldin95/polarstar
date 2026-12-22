@@ -578,6 +578,11 @@ func (ins Instance) Post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
+	conf.Name = strings.TrimSpace(conf.Name)
+	if !guestOps.begin(w, conf.Name) {
+		return
+	}
+	defer guestOps.release(conf.Name)
 	dom, xmlObj, status, err := createInstance(conf)
 	if err != nil {
 		http.Error(w, err.Error(), status)
@@ -602,14 +607,18 @@ func (ins Instance) Post(w http.ResponseWriter, r *http.Request) {
 }
 
 func (ins Instance) Execute(w http.ResponseWriter, r *http.Request, uuid, action string) {
-	storageChanges.Lock()
-	defer storageChanges.Unlock()
 	dom := AccessInstance(w, r, uuid)
 	if dom == nil {
 		return
 	}
 	defer dom.Free()
 
+	if !beginGuest(w, dom) {
+		return
+	}
+	defer releaseGuest(dom)
+	storageChanges.Lock()
+	defer storageChanges.Unlock()
 	if err := applyInstanceAction(dom, action); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -717,6 +726,10 @@ func (ins Instance) Delete(w http.ResponseWriter, r *http.Request) {
 // Keep metadata until deletion succeeds. An environment that still exists
 // continues to protect its own catalog references independently.
 func deleteGuestAndMetadata(dom *compute.Domain) (int, error) {
+	if !tryGuest(dom) {
+		return http.StatusConflict, errResourceBusy
+	}
+	defer releaseGuest(dom)
 	if status, err := deleteInstance(dom); err != nil {
 		return status, err
 	}

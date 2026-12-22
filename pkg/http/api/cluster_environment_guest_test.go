@@ -20,7 +20,7 @@ func environmentTestRecord() schema.ClusterEnvironmentRecord {
 		}}
 }
 
-// Exercise the actual node service-token handlers, with only the hypervisor
+// Exercise the actual node admin-token handlers, with only the hypervisor
 // and the serial transcript replaced.
 func TestClusterEnvironmentLog(t *testing.T) {
 	password := automationFixture(t)
@@ -33,11 +33,11 @@ func TestClusterEnvironmentLog(t *testing.T) {
 	Cluster{}.Router(manager)
 	runner := createTokenAsAdmin(t, manager, password, `{"name":"runner","user":"bob","scopes":["env-automation"]}`)
 	node := v1Router()
-	serviceToken := createToken(t, node, password, `{"name":"polar","scopes":["node-service"]}`)
+	serviceToken := createToken(t, node, password, `{"name":"polar","scopes":["admin"]}`)
 	server := httptest.NewServer(node)
 	t.Cleanup(server.Close)
 	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: server.URL, Token: serviceToken.Token})
-	if err := service.SERVICE.Meta.Set(service.InstanceMeta{Name: "lab-worker", Owner: "bob",
+	if err := service.SERVICE.Meta.Set(service.InstanceMeta{Name: "lab-worker", Owner: schema.DefaultOwner,
 		Labels: map[string]string{EnvironmentLabel: "lab-worker"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestClusterEnvironmentGuestScopes(t *testing.T) {
 	const check = "/api/v1/instance/uuid-1"
 	const nodePath = "/api/v1/node/instances/uuid-1"
 	const action = `{"node":"a","action":"reset"}`
-	inst := schema.Instance{UUID: "uuid-1", Name: "lab-worker", Owner: "bob", Labels: map[string]string{EnvironmentLabel: "lab-worker"}}
+	inst := schema.Instance{UUID: "uuid-1", Name: "lab-worker", Owner: schema.DefaultOwner, Labels: map[string]string{EnvironmentLabel: "lab-worker"}}
 	usage := guestUsageList{Items: []metrics.GuestUsage{{UUID: "uuid-1", Name: "lab-worker"}}}
 	node, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
 		"GET " + nodePath:                       jsonReply(&inst),
@@ -212,7 +212,7 @@ func TestClusterEnvironmentGuestScopes(t *testing.T) {
 		expect("GET", nodePath)
 		expect("POST", nodePath+"/action")
 	}
-	for _, field := range []*string{&inst.UUID, &inst.Name, &inst.Owner} {
+	for _, field := range []*string{&inst.UUID, &inst.Name} {
 		old := *field
 		*field = "other"
 		call(owner, "GET", log+"?member=worker", "", 404)
@@ -315,11 +315,11 @@ func TestClusterEnvironmentGuestNameReuse(t *testing.T) {
 	const base = "/api/v1/node/automation/environments/lab-"
 	node, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
 		"GET " + base + "worker": jsonReply(environmentCreationResult{
-			Environment: schema.Environment{Owner: "bob", Instance: "uuid-1", InstanceName: "lab-worker"},
+			Environment: schema.Environment{Name: "lab-worker", Owner: "bob", Instance: "uuid-1", InstanceName: "lab-worker"},
 			SSH:         sshInfo{UUID: "replacement"},
 		}),
 		"GET " + base + "db": jsonReply(environmentCreationResult{
-			Environment: schema.Environment{Owner: "bob", Instance: "replacement", InstanceName: "lab-db"},
+			Environment: schema.Environment{Name: "lab-db", Owner: "bob", Instance: "replacement", InstanceName: "lab-db"},
 		}),
 	})
 	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: node.URL})
@@ -383,6 +383,8 @@ func TestClusterEnvironmentBootstrapAcrossMembers(t *testing.T) {
 	dbLog += consoleTranscript("post-create", "done", 0, "ok")
 	check("ready")
 	db.Owner = "someone-else"
+	check("ready")
+	db.Labels[EnvironmentLabel] = "unrelated"
 	check("bootstrap_unknown")
 }
 

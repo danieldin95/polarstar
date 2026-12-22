@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -257,6 +258,7 @@ func (t *Templates) Add(template schema.Template) error {
 		return fmt.Errorf("template %q already exists", template.Name)
 	}
 	copy := template
+	copy.Interfaces = slices.Clone(template.Interfaces)
 	copy.ConsolePasswordSet = copy.ConsolePasswordHash != ""
 	t.Items[template.Name] = &copy
 	t.dirty = true
@@ -275,6 +277,7 @@ func (t *Templates) Get(name string) (schema.Template, bool) {
 		return schema.Template{}, false
 	}
 	copy := *template
+	copy.Interfaces = slices.Clone(template.Interfaces)
 	copy.Owner = schema.NormalizeOwner(copy.Owner)
 	return copy, true
 }
@@ -324,6 +327,7 @@ func (t *Templates) List() []schema.Template {
 	for _, template := range t.Items {
 		if template != nil {
 			copy := *template
+			copy.Interfaces = slices.Clone(template.Interfaces)
 			copy.Owner = schema.NormalizeOwner(copy.Owner)
 			out = append(out, copy)
 		}

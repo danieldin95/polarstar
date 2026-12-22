@@ -1,3 +1,4 @@
+import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {I18N} from "../lib/i18n.js";
 import {Alert} from "../lib/alert.js";
@@ -43,7 +44,7 @@ export class DataStores extends PolarStarPage {
 
     columnCount() {
         // select + node, name, owner, visibility, type, state, capacity, available, used + actions
-        return this.writer ? 11 : 9;
+        return 9 + Number(this.selectable) + Number(this.writer);
     }
 
     fetch(done, fail) {
@@ -77,9 +78,10 @@ export class DataStores extends PolarStarPage {
                 uuid: item.uuid ? String(item.uuid) : "",
                 name,
                 owner,
-                public: item.public === true,
-                visibilityText: I18N.i(item.public ? "public" : "private"),
-                visibilityClass: item.public ? "badge badge-success" : "badge badge-secondary",
+                public: item.public === true, sharedTo: item.sharedTo || "", accessVersion: item.accessVersion,
+                sharedReadOnly: sharedReadOnly(item),
+                visibilityText: visibilityText(item),
+                visibilityClass: item.public ? "badge badge-success" : item.sharedTo ? "badge badge-info" : "badge badge-secondary",
                 detailHref: `#/datastores/${encodeURIComponent(node)}/${encodeURIComponent(name)}`,
                 type: type || "—",
                 state,
@@ -91,12 +93,13 @@ export class DataStores extends PolarStarPage {
                 usedWidth: percent.toFixed(1),
                 usedTone: tone,
                 usedTitle: `${percent.toFixed(1)}%`,
-                search: [node, name, owner, item.public ? "public" : "private", type, state].join(" ").toLowerCase(),
+                search: [node, name, owner, item.public ? "public" : "private", visibilityText(item), type, state].join(" ").toLowerCase(),
             };
         });
     }
 
     batchDefinitions() {
+        if (!this.writer) return [];
         return [
             {
                 action: "delete", label: "delete", icon: "bi-trash", danger: true,
@@ -120,8 +123,8 @@ export class DataStores extends PolarStarPage {
             {{/if}}
             {{each items v}}
             <tr class="js-row" data-search="{{v.search}}" data-node="{{v.node}}" data-name="{{v.name}}">
-                ${this.writer ? `<td class="cell-select"><input class="js-select" type="checkbox"
-                        aria-label="{{'select row' | i}}"></td>` : ""}
+                ${this.selectable ? `<td class="cell-select">{{if !v.sharedReadOnly || copyOnly}}<input class="js-select" type="checkbox"
+                        aria-label="{{'select row' | i}}">{{/if}}</td>` : ""}
                 <td class="cell-node-name text-nowrap">
                     <span class="node-name">{{v.node}}</span>
                     {{if v.local}}<span class="node-role-badge is-local">{{'local' | i}}</span>{{/if}}
@@ -141,12 +144,12 @@ export class DataStores extends PolarStarPage {
                     </div>
                     {{/if}}
                 </td>
-				${this.writer ? `<td><button type="button" class="btn btn-outline-dark btn-sm" data-action="owner">{{'set owner' | i}}</button></td>` : ""}
+				${this.writer ? `<td>{{if !v.sharedReadOnly}}<button type="button" class="btn btn-outline-dark btn-sm" data-action="owner">{{'set owner' | i}}</button>{{/if}}</td>` : ""}
             </tr>
             {{/each}}
             <tr id="filter-empty" class="d-none">
                 <td colspan="${this.columnCount()}" class="text-center text-muted">{{'no matching entries' | i}}</td>
-            </tr>`, {items: items}));
+            </tr>`, {items, copyOnly: !this.writer}));
     }
 
     onAction(button) {
@@ -159,11 +162,11 @@ export class DataStores extends PolarStarPage {
             name: name,
             node: node,
             owner: item.owner === "—" ? "" : item.owner,
-            public: item.public === true,
+            public: item.public === true, sharedTo: item.sharedTo || "",
             kind: "datastore",
         }, {
-            onSubmit: (owner, publicValue, done, fail) =>
-                this.api.setResourceOwner("datastore", name, node, owner, publicValue, done, fail),
+            onSubmit: (owner, publicValue, sharedTo, done, fail) =>
+                this.api.setResourceOwner("datastore", name, node, owner, publicValue, sharedTo, done, fail, item.accessVersion),
             onSuccess: () => this.refresh(),
             onError: (err) => Alert.danger(this.api.tasks, this.reason(err)),
         });

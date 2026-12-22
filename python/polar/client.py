@@ -1,12 +1,12 @@
-"""A small, dependency free client for the LightStar automation API.
+"""A dependency-free client for the PolarStar and LightStar automation APIs.
 
 The client talks to the ``/api/v1`` surface (and the few legacy ``/api``
 endpoints the v1 API reuses for guest lifecycle) with the Python standard
 library only, so it can be copied into a CI image without extra packages.
 
-    from lightstar import LightStar
+    from polar import Polar
 
-    ls = LightStar("https://127.0.0.1:10010", token="lst_...")
+    ls = Polar("https://127.0.0.1:10010", token="lst_...")
     ls.health()
     ls.guest_create("ci-1", template="ubuntu", start=True,
                     ssh_keys=[open("id_ed25519.pub").read()])
@@ -27,9 +27,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .errors import LightStarError, LightStarTimeout
+from .errors import PolarError, PolarTimeout
 
-__all__ = ["LightStar", "LightStarError", "LightStarTimeout"]
+__all__ = ["Polar", "PolarError", "PolarTimeout"]
 
 
 def _quote(value):
@@ -40,8 +40,8 @@ def _truthy(value):
     return value is True or str(value).lower() in ("1", "true", "yes")
 
 
-class LightStar:
-    """Client for one LightStar server.
+class Polar:
+    """Client for a PolarStar manager or a LightStar node.
 
     :param url: base URL, for example ``https://127.0.0.1:10010``
     :param token: API token plaintext (``lst_...``)
@@ -81,13 +81,13 @@ class LightStar:
             message = error.get("message") or ""
         except Exception:
             message = payload.decode("utf-8", "replace").strip()[:300]
-        return LightStarError(status, code, message)
+        return PolarError(status, code, message)
 
     def request(self, method, path, body=None, headers=None, auth=True, raw=False):
         """Perform one HTTP request and decode the JSON answer.
 
         ``raw=True`` returns the payload as text (used for public keys). A
-        non-2xx answer raises :class:`LightStarError` carrying the v1 error
+        non-2xx answer raises :class:`PolarError` carrying the v1 error
         envelope.
         """
         data = None
@@ -110,7 +110,7 @@ class LightStar:
             with exc:
                 raise self._error(exc.code, exc.read()) from None
         except urllib.error.URLError as exc:
-            raise LightStarError(0, "connection_error", str(exc.reason)) from None
+            raise PolarError(0, "connection_error", str(exc.reason)) from None
         if raw:
             return payload.decode("utf-8", "replace")
         if not payload:
@@ -214,7 +214,7 @@ class LightStar:
             response = connection.getresponse()
             payload = response.read()
         except OSError as exc:
-            raise LightStarError(0, "connection_error", str(exc)) from None
+            raise PolarError(0, "connection_error", str(exc)) from None
         finally:
             connection.close()
         if response.status < 200 or response.status >= 300:
@@ -258,7 +258,7 @@ class LightStar:
         """Download a remote image in the background.
 
         With ``wait=True`` the call blocks until the task finishes and returns
-        the registered image; a failed task raises :class:`LightStarError`.
+        the registered image; a failed task raises :class:`PolarError`.
         """
         body = {"name": name, "url": url, "datastore": datastore}
         if arch:
@@ -276,8 +276,8 @@ class LightStar:
             return started
         task = self.wait_task(started["taskId"], timeout=timeout)
         if task.get("state") == "failed":
-            raise LightStarError(422, task.get("errorCode") or "task_failed",
-                                 task.get("error") or "image download failed")
+            raise PolarError(422, task.get("errorCode") or "task_failed",
+                             task.get("error") or "image download failed")
         return self.image(name)
 
     # ------------------------------------------------------------ templates ---
@@ -394,7 +394,7 @@ class LightStar:
             if isinstance(last, dict) and _truthy(last.get("ready")):
                 return last
             time.sleep(interval)
-        raise LightStarTimeout("guest %s did not become SSH-ready" % guest, last)
+        raise PolarTimeout("guest %s did not become SSH-ready" % guest, last)
 
     def guest_start(self, guest):
         return self.request("PUT", "/api/instance/%s/start" % _quote(guest))
@@ -658,7 +658,7 @@ class LightStar:
             if isinstance(last, dict) and _truthy(last.get("ready")):
                 return last
             time.sleep(interval)
-        raise LightStarTimeout("environment %s did not become SSH-ready" % name, last)
+        raise PolarTimeout("environment %s did not become SSH-ready" % name, last)
 
     def environment_ssh(self, name):
         return self.request("GET", "/api/v1/environment/%s/ssh" % _quote(name))
@@ -679,7 +679,7 @@ class LightStar:
             if state in ("done", "failed"):
                 return last
             time.sleep(interval)
-        raise LightStarTimeout("environment %s bootstrap did not finish" % name, last)
+        raise PolarTimeout("environment %s bootstrap did not finish" % name, last)
 
     def environment_delete(self, name):
         return self.request("DELETE", "/api/v1/environment/" + _quote(name))
@@ -827,7 +827,7 @@ class LightStar:
             if isinstance(last, dict) and last.get("state") not in ("pending", "running"):
                 return last
             time.sleep(interval)
-        raise LightStarTimeout("task %s did not finish" % task_id, last)
+        raise PolarTimeout("task %s did not finish" % task_id, last)
 
     # --------------------------------------------------------------- events ---
 

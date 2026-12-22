@@ -39,8 +39,7 @@ func verifyEnvironmentGuest(ctx context.Context, owner, environment string, memb
 	if node.AuthType == schema.NodeAuthLegacyBasic || node.Status.State == schema.NodeStateLegacy {
 		return nil, &clusterTargetError{http.StatusConflict, "capability_missing", "node does not support environment guests"}
 	}
-	// The v1 instance view includes the automation owner and environment label.
-	// The cluster guest view replaces that owner with a separate ledger.
+	// Match immutable placement and the live environment label across domains.
 	var guest instanceBootstrapView
 	path := "/api/v1/instance/" + url.PathEscape(member.Instance)
 	if includeBootstrap {
@@ -50,7 +49,6 @@ func verifyEnvironmentGuest(ctx context.Context, owner, environment string, memb
 		return nil, err
 	}
 	if guest.UUID != member.Instance || guest.Name != member.InstanceName ||
-		normalizeResourceOwner(guest.Owner) != owner ||
 		guest.Labels[EnvironmentLabel] != clusterMemberEnvironmentName(environment, member.Name) {
 		return nil, missing
 	}

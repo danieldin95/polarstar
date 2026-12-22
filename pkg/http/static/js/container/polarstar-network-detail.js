@@ -1,3 +1,4 @@
+import {sharedReadOnly} from "../widget/common/visibility.js";
 import {removeClusterNetwork} from "../widget/network/removal.js";
 import {I18N} from "../lib/i18n.js";
 import {ClusterApi} from "../api/clusterapi.js";
@@ -173,7 +174,7 @@ export class NetworkDetail extends PolarStarPage {
     get detailTemplate() {
         return `
         <div class="row card-body-hdl">
-            ${this.writer ? `<div class="col-auto mr-auto" id="net-actions">
+            ${this.writer && !sharedReadOnly(this.network) ? `<div class="col-auto mr-auto" id="net-actions">
                 <button data-action="start" type="button" class="btn btn-outline-dark btn-sm"
                         {{if !canStart}}disabled{{/if}}>
                     <i class="bi bi-play-fill" aria-hidden="true"></i>{{'start' | i}}

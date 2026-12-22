@@ -16,21 +16,25 @@
 ## 文档目录结构
 
 ```text
-lightstar/
+polarstar/
 ├── README.md / README.en.md           # 项目总览（中文默认）与英文版本
 ├── docs/
 │   ├── README.md                      # 文档索引（本页）
-│   ├── architecture.md                # 当前实现的架构、模块与关键流程
-│   ├── images/architecture.svg        # 总体架构图（SVG 源文件）
+│   ├── architecture.md                # PolarStar 管理面与 LightStar 节点架构
+│   ├── data-model.md                  # 数据归属、关联、状态与恢复
+│   ├── api-permissions.md             # 权限边界、接口和代理授权
+│   ├── images/architecture.svg        # 旧版单节点图，当前图见 architecture.md 中的 Mermaid
 │   ├── images/ai-test-delivery-architecture.svg  # AI 测试交付逻辑架构
 │   ├── images/ai-test-delivery-deployment.svg    # AI 测试交付部署拓扑
-│   ├── images/multi-node-architecture.svg        # 多节点统一管理架构图（PolarStar 中心化管理面）
+│   ├── images/multi-node-architecture.svg        # 旧版多节点图，当前图见 multi-node-management.md 中的 Mermaid
 │   ├── cli.md                         # starctl 命令、认证与自动化示例
 │   ├── automation.md                  # 自动化工作流实战（CLI 命令清单）
 │   ├── automation/README.md            # 自动化 skill 目录、打包与模板
+│   ├── automation/release.md           # polar-sdk 和 polarstar-env 发布与使用
 │   ├── automation/SKILL.md             # 直连 LightStar 节点自动化 skill
 │   ├── automation/polarstar-env/SKILL.md  # PolarStar ENV 打包 skill
 │   ├── dashboard.md                   # Dashboard 英文指南（LightStar 节点 + PolarStar 管理面）
+│   ├── visibility.md                  # PolarStar 资源可见性与只读共享
 │   ├── dashboard.zh-CN.md             # Dashboard 中文指南（LightStar 节点 + PolarStar 管理面）
 │   ├── ai-native-test-delivery.md     # AI 原生测试与交付平台架构设计
 │   ├── automation-multi-node.md       # 多节点自动化与拓扑环境（Phase C 已实现）
@@ -51,7 +55,9 @@ lightstar/
 └── pkg/hoster/README*.md              # hoster 包说明
 ```
 
-首次阅读建议从项目总览进入，再读[架构说明](architecture.md)，根据使用方式选择
+建议先读[架构说明](architecture.md)，再用[数据模型设计](data-model.md)中的双节点示例
+追踪一次部署。排查账号、资源可见性和节点调用权限时，参阅[API 权限说明](api-permissions.md)。
+按使用方式选择
 [Dashboard 指南](dashboard.zh-CN.md)或 [CLI 指南](cli.md)。要把 LightStar 接进
 CI，直接从[自动化工作流实战](automation.md)开始；要把 LightStar 事实层接入
 AI 控制循环，读[AI 原生测试与交付架构](ai-native-test-delivery.md)；要规划多节点
@@ -67,10 +73,14 @@ AI 控制循环，读[AI 原生测试与交付架构](ai-native-test-delivery.md
 | --- | --- | --- |
 | 项目总览 | [README.md](../README.md) | [README.en.md](../README.en.md) |
 | 架构说明 | [docs/architecture.md](architecture.md) | 无英文版本（仅有中文） |
+| PolarStar 与 LightStar 数据模型设计 | [docs/data-model.md](data-model.md) | 无英文版本（仅有中文） |
+| API 及权限设计 | [docs/api-permissions.md](api-permissions.md) | 无英文版本（仅有中文） |
 | Dashboard 指南（LightStar 节点 + PolarStar 管理面） | [docs/dashboard.zh-CN.md](dashboard.zh-CN.md) | [docs/dashboard.md](dashboard.md) |
+| 资源可见性与只读共享（Owner、Private、Public、Shared to） | [docs/visibility.md](visibility.md) | 无英文版本（仅有中文） |
 | starctl CLI 指南 | [docs/cli.md](cli.md) | 无英文版本（仅有中文） |
 | 自动化工作流实战 | [docs/automation.md](automation.md) | 无英文版本（仅有中文） |
 | 自动化 skill 目录与打包 | [docs/automation/README.md](automation/README.md) | 无英文版本（仅有中文） |
+| SDK 和 Skill 发布与使用 | [docs/automation/release.md](automation/release.md) | 无英文版本（仅有中文） |
 | 直连 LightStar 节点自动化 skill | [docs/automation/SKILL.md](automation/SKILL.md) | 无英文版本（仅有中文） |
 | PolarStar ENV 自动化 skill | [docs/automation/polarstar-env/SKILL.md](automation/polarstar-env/SKILL.md) | 无英文版本（仅有中文） |
 | VXLAN Mesh 实现说明 | [docs/vxlan-mesh.md](vxlan-mesh.md) | 无英文版本（仅有中文） |
@@ -93,7 +103,7 @@ AI 控制循环，读[AI 原生测试与交付架构](ai-native-test-delivery.md
 | Ansible playbook | [misc/playbook/readme.zh-CN.md](../misc/playbook/readme.zh-CN.md) | [misc/playbook/readme.md](../misc/playbook/readme.md) |
 | hoster 包说明 | [pkg/hoster/README.zh-CN.md](../pkg/hoster/README.zh-CN.md) | [pkg/hoster/README.md](../pkg/hoster/README.md) |
 
-`docs/architecture.md`、`docs/cli.md`、`docs/ai-native-test-delivery.md`、
+`docs/architecture.md`、`docs/data-model.md`、`docs/api-permissions.md`、`docs/cli.md`、`docs/ai-native-test-delivery.md`、
 `docs/automation-multi-node.md`、`docs/project-enviroment.md`、`docs/vxlan-mesh.md`、`docs/capability-gaps.md`、
 `docs/openlan.md`、`docs/multi-node-management.md`、`docs/multi-node-mvp.md` 和
 `docs/product-roadmap.md` 目前只有简体中文版本，没有对应的英文文件。各篇文档顶部提供可跳转的章节目录。

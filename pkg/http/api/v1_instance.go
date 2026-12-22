@@ -204,7 +204,8 @@ func (InstanceV1) SetOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := struct {
-		Owner string `json:"owner"`
+		Owner   string `json:"owner"`
+		Version string `json:"version,omitempty"`
 	}{}
 	if err := GetData(r, &body); err != nil {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
@@ -225,11 +226,11 @@ func (InstanceV1) SetOwner(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusServiceUnavailable, "metadata_unavailable", "guest metadata store is not available")
 		return
 	}
-	meta, _ := service.SERVICE.Meta.Get(dom.Name)
-	meta.Name = dom.Name
-	meta.Owner = owner
-	if err := service.SERVICE.Meta.Set(meta); err != nil {
-		ErrorJson(w, http.StatusInternalServerError, "metadata_error", err.Error())
+	if !beginGuestMetadata(w, id, dom) {
+		return
+	}
+	defer releaseGuest(dom)
+	if !patchGuestMetadata(w, r, dom.Name, body.Version, func(meta *service.InstanceMeta) { meta.Owner = owner }) {
 		return
 	}
 	inst := compute.NewInstance(*dom)
@@ -321,6 +322,10 @@ func (InstanceV1) Create(w http.ResponseWriter, r *http.Request) {
 		owner = user.Name
 	}
 
+	conf.Name = strings.TrimSpace(conf.Name)
+	if !guestOps.begin(w, conf.Name) {
+		return
+	}
 	auditUser := automationUser(user)
 	if requestIsAsync(r, body) {
 		created := task.Create("instance.create", user.Name)
@@ -328,10 +333,14 @@ func (InstanceV1) Create(w http.ResponseWriter, r *http.Request) {
 			item.State, item.Stage, item.Target = task.StateRunning, "creating", conf.Name
 			item.StartedAt = time.Now().Format(time.RFC3339)
 		})
-		go runInstanceCreate(created.Id, auditUser, owner, conf)
+		name := conf.Name
+		go func() {
+			defer guestOps.release(name)
+			runInstanceCreate(created.Id, auditUser, owner, conf)
+		}()
 		payload := writeJSON(w, http.StatusAccepted, map[string]interface{}{
 			"taskId": created.Id,
-			"name":   conf.Name,
+			"name":   name,
 			"status": "pending",
 		})
 		if idemKey != "" && payload != nil {
@@ -340,6 +349,7 @@ func (InstanceV1) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	defer guestOps.release(conf.Name)
 	dom, _, status, err := createInstance(conf)
 	if err != nil {
 		code := "create_failed"
@@ -356,7 +366,7 @@ func (InstanceV1) Create(w http.ResponseWriter, r *http.Request) {
 	if err := saveInstanceMeta(&inst, owner, conf.Labels, conf.Lifecycle, conf.ExpiresAt); err != nil {
 		// The guest exists but cannot be tracked: remove it rather than leave
 		// an untracked machine behind.
-		if _, reclaimErr := reclaimGuest(inst.Name, true); reclaimErr != nil {
+		if _, reclaimErr := reclaimReservedGuest(inst.Name, true, nil, inst.UUID); reclaimErr != nil {
 			libstar.Warn("instance.create %s: rollback: %v", inst.Name, reclaimErr)
 		}
 		ErrorJson(w, http.StatusInternalServerError, "metadata_error", err.Error())
@@ -419,7 +429,7 @@ func runInstanceCreate(id, auditUser, owner string, conf *schema.Instance) {
 	defer dom.Free()
 	inst := compute.NewInstance(*dom)
 	if err := saveInstanceMeta(&inst, owner, conf.Labels, conf.Lifecycle, conf.ExpiresAt); err != nil {
-		if _, reclaimErr := reclaimGuest(inst.Name, true); reclaimErr != nil {
+		if _, reclaimErr := reclaimReservedGuest(inst.Name, true, nil, inst.UUID); reclaimErr != nil {
 			libstar.Warn("instance.create %s: rollback: %v", inst.Name, reclaimErr)
 		}
 		task.Update(id, func(item *task.Task) {
@@ -485,12 +495,28 @@ func (InstanceV1) Batch(w http.ResponseWriter, r *http.Request) {
 	for i := 0; i < req.Count; i++ {
 		names = append(names, fmt.Sprintf("%s%d", req.NamePrefix, i+1))
 	}
+	// Hold each name until the entire batch commits or rolls back.
+	for i, name := range names {
+		if !guestOps.begin(w, name) {
+			for _, prev := range names[:i] {
+				guestOps.release(prev)
+			}
+			return
+		}
+	}
 	created := task.Create("instance.batch", user.Name)
 	task.Update(created.Id, func(t *task.Task) {
 		t.State = task.StateRunning
 		t.StartedAt = time.Now().Format(time.RFC3339)
 	})
-	go runBatch(created.Id, automationUser(user), user.Name, req, names)
+	go func() {
+		defer func() {
+			for _, name := range names {
+				guestOps.release(name)
+			}
+		}()
+		runBatch(created.Id, automationUser(user), user.Name, req, names)
+	}()
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{
 		"taskId": created.Id,
 		"count":  req.Count,
@@ -504,6 +530,7 @@ func batchShouldRollback(req batchRequest) bool {
 	return !req.PartialOk && !req.Keep
 }
 
+// The caller holds the batch name reservations.
 // rollbackBatchGuests removes the guests a failed batch already created, using
 // the same reclaim path as the janitor so disks, metadata and the environment
 // records go with them. It reports how many were reclaimed.
@@ -514,7 +541,7 @@ func rollbackBatchGuests(names []string) (int, error) {
 		if strings.TrimSpace(name) == "" {
 			continue
 		}
-		removed, err := reclaimGuest(name, true)
+		removed, err := reclaimReservedGuest(name, true, nil, "")
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -603,7 +630,7 @@ func runBatch(id, auditUser, owner string, req batchRequest, names []string) {
 		inst := compute.NewInstance(*dom)
 		dom.Free()
 		if err := saveInstanceMeta(&inst, owner, req.Labels, req.Template.Lifecycle, req.Template.ExpiresAt); err != nil {
-			if _, reclaimErr := reclaimGuest(inst.Name, true); reclaimErr != nil {
+			if _, reclaimErr := reclaimReservedGuest(inst.Name, true, nil, inst.UUID); reclaimErr != nil {
 				libstar.Warn("instance.batch %s: rollback: %v", inst.Name, reclaimErr)
 			}
 			task.Update(id, func(t *task.Task) {
@@ -908,13 +935,17 @@ func (InstanceV1) Action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	storageChanges.Lock()
-	defer storageChanges.Unlock()
 	dom := AccessInstance(w, r, id)
 	if dom == nil {
 		return
 	}
 	defer dom.Free()
+	if !beginGuest(w, dom) {
+		return
+	}
+	defer releaseGuest(dom)
+	storageChanges.Lock()
+	defer storageChanges.Unlock()
 	if err := runInstanceAction(dom, action); err != nil {
 		ErrorJson(w, http.StatusInternalServerError, "action_failed", err.Error())
 		return

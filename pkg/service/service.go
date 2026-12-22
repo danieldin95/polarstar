@@ -86,14 +86,10 @@ var SERVICE = Service{
 // file-watcher dependency. It is a variable so tests can shorten it.
 var authReloadInterval = 2 * time.Second
 
-func (s *Service) Load(path string) error {
+func (s *Service) loadIdentity(path string) error {
 	s.Path = path
 	if err := s.Users.Load(path + "/auth.json"); err != nil {
 		return err
-	}
-	s.watchAuthFile(path + "/auth.json")
-	if err := s.Permission.Load(path + "/permission.json"); err != nil {
-		libstar.Error("Service.Load.Permission %s", err)
 	}
 	if err := s.History.Load(path + "/history.json"); err != nil {
 		libstar.Error("Service.Load.History %s", err)
@@ -107,6 +103,23 @@ func (s *Service) Load(path string) error {
 	}
 	if err := s.Tokens.Load(path + "/tokens.json"); err != nil {
 		libstar.Error("Service.Load.Tokens %s", err)
+	}
+	if s.CatalogAuths == nil {
+		s.CatalogAuths = &CatalogAuths{}
+	}
+	if err := s.CatalogAuths.Load(path+"/catalog.json", path+"/catalog.key"); err != nil {
+		libstar.Error("Service.Load.CatalogAuths %s", err)
+	}
+	s.watchAuthFile(path + "/auth.json")
+	return nil
+}
+
+func (s *Service) Load(path string) error {
+	if err := s.loadIdentity(path); err != nil {
+		return err
+	}
+	if err := s.Permission.Load(path + "/permission.json"); err != nil {
+		libstar.Error("Service.Load.Permission %s", err)
 	}
 	if s.Meta == nil {
 		s.Meta = &InstanceMetas{}
@@ -131,12 +144,6 @@ func (s *Service) Load(path string) error {
 	}
 	if err := s.Secrets.Load(path+"/secrets.json", path+"/secret.key"); err != nil {
 		libstar.Error("Service.Load.Secrets %s", err)
-	}
-	if s.CatalogAuths == nil {
-		s.CatalogAuths = &CatalogAuths{}
-	}
-	if err := s.CatalogAuths.Load(path+"/catalog.json", path+"/catalog.key"); err != nil {
-		libstar.Error("Service.Load.CatalogAuths %s", err)
 	}
 	if s.Environments == nil {
 		s.Environments = &Environments{}

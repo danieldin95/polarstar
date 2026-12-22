@@ -52,15 +52,14 @@ func (Cluster) Network(w http.ResponseWriter, r *http.Request) {
 		writeDetailError(w, err)
 		return
 	}
-	fallback := ""
-	if node.Name == schema.LocalNodeName {
-		fallback = item.Owner
-	}
-	if _, ok := clusterResourceAllowed(w, r, clusterResourceNetwork, node.Name, name, fallback); !ok {
+	if _, ok := clusterResourceAllowed(w, r, clusterResourceNetwork, node.Name, name, ""); !ok {
 		return
 	}
-	item.Owner = clusterResourceOwner(clusterResourceNetwork, node.Name, name, fallback)
-	ResponseJson(w, networkDetailView(node.Name, item))
+	owner, public, sharedTo, version := resourceAccessSnapshot(clusterResourceNetwork, node.Name, name, "", false)
+	item.Owner, item.Public = owner, public
+	view := networkDetailView(node.Name, item)
+	view.Public, view.SharedTo, view.AccessVersion = public, sharedTo, version
+	ResponseJson(w, view)
 }
 
 // Datastore returns one datastore plus its node.
@@ -87,8 +86,9 @@ func (Cluster) Datastore(w http.ResponseWriter, r *http.Request) {
 	if _, ok := clusterResourceAllowed(w, r, clusterResourceDatastore, node.Name, name, ""); !ok {
 		return
 	}
-	item.Owner = clusterResourceOwner(clusterResourceDatastore, node.Name, name, "")
-	ResponseJson(w, schema.ClusterDataStore{Node: node.Name, Owner: item.Owner, DataStore: item})
+	owner, public, sharedTo, version := resourceAccessSnapshot(clusterResourceDatastore, node.Name, name, "", false)
+	item.Owner, item.Public = owner, public
+	ResponseJson(w, schema.ClusterDataStore{Node: node.Name, Owner: owner, Public: public, SharedTo: sharedTo, AccessVersion: version, DataStore: item})
 }
 
 // InstanceSnapshots returns one guest's snapshots.
@@ -98,7 +98,7 @@ func (Cluster) InstanceSnapshots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	node, id, ok := scopedGuestTarget(w, r, user, "", id)
+	node, id, ok := resolveGuestTarget(w, r, user, "", id, true)
 	if !ok {
 		return
 	}
@@ -123,7 +123,7 @@ func (Cluster) InstanceUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := GetArg(r, "id")
-	node, id, ok := scopedGuestTarget(w, r, user, "", id)
+	node, id, ok := resolveGuestTarget(w, r, user, "", id, true)
 	if !ok {
 		return
 	}

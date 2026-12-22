@@ -30,7 +30,7 @@ func guestEnvironmentReady(t *testing.T, name string) schema.ClusterEnvironmentR
 func TestManagerGuestPasswordEnvironmentSelfService(t *testing.T) {
 	password := v1Fixture(t)
 	cluster := clusterApiFixture(t)
-	clusterOwnersFixture(t)
+	owners := clusterOwnersFixture(t)
 	store, nodeServer, _, _ := clusterEnvironmentFixture(t)
 	router := federationRouter()
 	injectNode(t, cluster, schema.ClusterNode{
@@ -57,7 +57,7 @@ func TestManagerGuestPasswordEnvironmentSelfService(t *testing.T) {
 		t.Fatalf("guest env create = %d %s", w.Code, w.Body.String())
 	}
 	record := guestEnvironmentReady(t, "guest-env")
-	if record.Owner != "bob" {
+	if record.Owner != "bob" || record.Spec.Owner != "bob" {
 		t.Fatalf("guest env owner = %q, want bob", record.Owner)
 	}
 
@@ -104,6 +104,22 @@ func TestManagerGuestPasswordEnvironmentSelfService(t *testing.T) {
 		t.Fatalf("guest retries own env = %d %s", w.Code, w.Body.String())
 	}
 	guestEnvironmentReady(t, "guest-env-copy")
+	// Retrying for a guest must preserve their assignment, even when the
+	// operator and the account reported by the node are both different.
+	if err := store.Update("guest-env-copy", func(rec *schema.ClusterEnvironmentRecord) {
+		rec.State, rec.Error = "failed", "injected failure"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := call("admin", password, "POST", "/api/v1/cluster/environments/guest-env-copy/retry", ""); w.Code != http.StatusAccepted {
+		t.Fatalf("admin retries guest env = %d %s", w.Code, w.Body.String())
+	}
+	retried := guestEnvironmentReady(t, "guest-env-copy")
+	assignment, ok := owners.Get("node-a", retried.Members[0].Instance)
+	if !ok || assignment.Owner != "bob" || assignment.UpdatedBy != "admin" ||
+		retried.Owner != "bob" || retried.Spec.Owner != "bob" || retried.Spec.Public {
+		t.Fatalf("admin retry changed guest ownership: %+v, assignment %+v", retried, assignment)
+	}
 	if w := call("bob", "bob-secret", "DELETE", "/api/v1/cluster/environments/guest-env-copy", ""); w.Code != http.StatusOK {
 		t.Fatalf("guest deletes own env = %d %s", w.Code, w.Body.String())
 	}

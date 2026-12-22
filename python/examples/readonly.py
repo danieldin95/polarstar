@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only tour of the LightStar Python SDK.
+"""Read-only tour of the LightStar node API using polar-sdk.
 
 Set the server and a token, then run it:
 
@@ -13,7 +13,7 @@ It never creates or deletes anything, so it is safe against a shared server.
 import os
 import sys
 
-from lightstar import LightStar, LightStarError
+from polar import Polar, PolarError
 
 
 def main():
@@ -24,15 +24,15 @@ def main():
     if not token and not user:
         print("set LIGHTSTAR_TOKEN or LIGHTSTAR_USER/LIGHTSTAR_PASSWORD", file=sys.stderr)
         return 2
-    client = LightStar(url, token=token, user=user, password=password,
-                       verify=os.environ.get("LIGHTSTAR_VERIFY") == "1")
+    client = Polar(url, token=token, user=user, password=password,
+                   verify=os.environ.get("LIGHTSTAR_VERIFY") == "1")
 
     health = client.health()
     print("server    %s %s" % (health.get("version"), health.get("commit", "")))
     try:
         me = client.token_self()
         print("token     %s scopes=%s" % (me.get("name"), ",".join(me.get("scopes") or [])))
-    except LightStarError as err:
+    except PolarError as err:
         print("token     (self endpoint unavailable: HTTP %s)" % err.status)
     print("user      %s" % client.v1_health().get("user"))
 
@@ -45,7 +45,7 @@ def main():
     ):
         try:
             items = call()
-        except LightStarError as err:
+        except PolarError as err:
             print("%-11s error HTTP %s %s" % (label, err.status, err.code))
             continue
         names = [item.get("name") or item.get("id") for item in items[:5]]
@@ -55,7 +55,7 @@ def main():
         events = client.audit(limit=3).get("items", [])
         print("audit     %d recent: %s" % (len(events),
                                           [item.get("action") for item in events]))
-    except LightStarError as err:
+    except PolarError as err:
         print("audit     error HTTP %s %s" % (err.status, err.code))
     return 0
 

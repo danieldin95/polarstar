@@ -72,6 +72,7 @@ type EnvironmentResources struct {
 // source of the image, CPU, memory and initial user; the clone mode is chosen
 // per environment (linked unless the request asks for full).
 type Environment struct {
+	Version   string                `json:"version,omitempty"`
 	Labels    map[string]string     `json:"labels,omitempty"`
 	SegmentID string                `json:"segmentId,omitempty"` // node-owned identity for federated cleanup
 	Name      string                `json:"name"`

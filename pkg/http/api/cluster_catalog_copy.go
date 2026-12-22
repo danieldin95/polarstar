@@ -403,7 +403,7 @@ func (r *catalogCopyRun) owner() string {
 	return ""
 }
 
-func (r *catalogCopyRun) sourceResourceVisible(kind, node, id, fallback string) bool {
+func (r *catalogCopyRun) sourceResourceVisible(kind, node, id string) bool {
 	actor := r.actor
 	if actor.Name == "" {
 		if item, ok := task.Get(r.id); ok {
@@ -413,7 +413,7 @@ func (r *catalogCopyRun) sourceResourceVisible(kind, node, id, fallback string) 
 	if actor.Name == "" {
 		return false
 	}
-	owner := clusterResourceOwner(kind, node, id, fallback)
+	owner := clusterResourceOwner(kind, node, id, "")
 	return clusterResourceVisible(actor, owner)
 }
 
@@ -518,7 +518,7 @@ func (r *catalogCopyRun) copySecrets(plan *catalogCopyPlan, base, next int) {
 	if len(selected) > 0 {
 		owned := selected[:0]
 		for _, item := range selected {
-			if r.sourceResourceVisible(clusterResourceSecret, plan.node.Name, item.Name, item.Owner) {
+			if r.sourceResourceVisible(clusterResourceSecret, plan.node.Name, item.Name) {
 				owned = append(owned, item)
 			}
 		}
@@ -594,7 +594,7 @@ func (r *catalogCopyRun) copyImages(plan *catalogCopyPlan, base, next int) {
 	selected := make([]schema.Image, 0, len(sourceList.Items))
 	for _, item := range sourceList.Items {
 		if catalogCopySelected(plan.names, catalogCopyImages, item.Name) &&
-			r.sourceResourceVisible(clusterResourceImage, plan.node.Name, item.Name, item.Owner) {
+			r.sourceResourceVisible(clusterResourceImage, plan.node.Name, item.Name) {
 			selected = append(selected, item)
 		}
 	}
@@ -728,7 +728,7 @@ func (r *catalogCopyRun) copyTemplates(plan *catalogCopyPlan, base, next int) {
 	selected := make([]schema.Template, 0, len(sourceList.Items))
 	for _, item := range sourceList.Items {
 		if catalogCopySelected(plan.names, catalogCopyTemplates, item.Name) &&
-			r.sourceResourceVisible(clusterResourceTemplate, plan.node.Name, item.Name, item.Owner) {
+			r.sourceResourceVisible(clusterResourceTemplate, plan.node.Name, item.Name) {
 			selected = append(selected, item)
 		}
 	}
@@ -760,7 +760,7 @@ func (r *catalogCopyRun) templateNetworks(node schema.ClusterNode) (templateNetw
 	nets := templateNetworks(list.Items)
 	for i := range nets {
 		nets[i].Owner = clusterResourceOwner(clusterResourceNetwork, node.Name, nets[i].Name, "")
-		nets[i].Public = clusterResourcePublic(clusterResourceNetwork, node.Name, nets[i].Name, nets[i].Public)
+		nets[i].Public = clusterResourcePublic(clusterResourceNetwork, node.Name, nets[i].Name, false)
 	}
 	for _, record := range clusterNetworkStore().List() {
 		if record.State == "ready" && clusterNetworkSegmentIndex(record.Segments, node.Name) >= 0 {
@@ -913,6 +913,9 @@ func catalogCopyDatastoreReady(item schema.DataStore) bool {
 // catalogCopyOpenNodeStream opens one node endpoint and returns the unread
 // response so the manager can stream a large image body without buffering it.
 func catalogCopyOpenNodeStream(node schema.ClusterNode, path string) (*http.Response, error) {
+	if err := CheckNodeAdmin(context.Background(), node); err != nil {
+		return nil, err
+	}
 	client, err := clusterHTTPClientLongFor(node)
 	if err != nil {
 		return nil, &probeError{code: "node_unavailable", message: err.Error()}
@@ -922,7 +925,7 @@ func catalogCopyOpenNodeStream(node schema.ClusterNode, path string) (*http.Resp
 	if err != nil {
 		return nil, &probeError{code: "node_unavailable", message: err.Error()}
 	}
-	req.Header.Set("Authorization", nodeAuthorization(node))
+	req.Header.Set("Authorization", "Bearer "+node.Token)
 	req.Header.Set("Accept", "application/octet-stream")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -940,6 +943,9 @@ func catalogCopyOpenNodeStream(node schema.ClusterNode, path string) (*http.Resp
 // The long client is used because the response headers only arrive after the
 // whole disk image has been received and registered.
 func catalogCopyUploadNode(node schema.ClusterNode, path, filename string, body io.Reader) error {
+	if err := CheckNodeAdmin(context.Background(), node); err != nil {
+		return err
+	}
 	client, err := clusterHTTPClientLongFor(node)
 	if err != nil {
 		return &probeError{code: "node_unavailable", message: err.Error()}
@@ -968,7 +974,7 @@ func catalogCopyUploadNode(node schema.ClusterNode, path, filename string, body 
 		_ = reader.CloseWithError(err)
 		return &probeError{code: "node_unavailable", message: err.Error()}
 	}
-	req.Header.Set("Authorization", nodeAuthorization(node))
+	req.Header.Set("Authorization", "Bearer "+node.Token)
 	req.Header.Set("Content-Type", multipartWriter.FormDataContentType())
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)

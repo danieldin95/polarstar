@@ -110,7 +110,7 @@ func TestOwnerAdminPermissionMatrix(t *testing.T) {
 		}
 		return schema.Instance{}
 	}
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	node := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/instances":
 			writeTestJSON(t, w, instances)

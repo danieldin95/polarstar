@@ -152,6 +152,10 @@ func (s *Secrets) open(sealed string) ([]byte, error) {
 // CreateDeployKey generates an ed25519 key pair, stores the encrypted private
 // key, and returns the public half for registration at the git host.
 func (s *Secrets) CreateDeployKey(name string) (schema.Secret, error) {
+	return s.CreateDeployKeyFor(name, "")
+}
+
+func (s *Secrets) CreateDeployKeyFor(name, owner string) (schema.Secret, error) {
 	name = strings.TrimSpace(name)
 	if !ValidCatalogName(name) {
 		return schema.Secret{}, fmt.Errorf("a valid secret name is required")
@@ -198,6 +202,7 @@ func (s *Secrets) CreateDeployKey(name string) (schema.Secret, error) {
 		},
 		PrivateKey: sealed,
 	}
+	record.Owner = owner
 	s.Items[name] = record
 	if err := s.saveLocked(); err != nil {
 		delete(s.Items, name)
@@ -208,6 +213,10 @@ func (s *Secrets) CreateDeployKey(name string) (schema.Secret, error) {
 
 // ImportPublicKey stores one OpenSSH login public key without a private key.
 func (s *Secrets) ImportPublicKey(name, publicKey string) (schema.Secret, error) {
+	return s.ImportPublicKeyFor(name, publicKey, "")
+}
+
+func (s *Secrets) ImportPublicKeyFor(name, publicKey, owner string) (schema.Secret, error) {
 	name = strings.TrimSpace(name)
 	if !ValidCatalogName(name) {
 		return schema.Secret{}, fmt.Errorf("a valid key name is required")
@@ -235,6 +244,7 @@ func (s *Secrets) ImportPublicKey(name, publicKey string) (schema.Secret, error)
 		Id: id[:16], Name: name, Type: "ssh_public_key", PublicKey: line,
 		Fingerprint: fingerprint, CreatedAt: time.Now().Format(time.RFC3339),
 	}}
+	record.Owner = owner
 	s.Items[name] = record
 	if err := s.saveLocked(); err != nil {
 		delete(s.Items, name)
@@ -248,6 +258,10 @@ func (s *Secrets) ImportPublicKey(name, publicKey string) (schema.Secret, error)
 // against it so a mismatched pair cannot be recorded. This backs the manager's
 // catalog sync; generated keys normally go through CreateDeployKey.
 func (s *Secrets) ImportDeployKey(name, publicKey, privateKey string) (schema.Secret, error) {
+	return s.ImportDeployKeyFor(name, publicKey, privateKey, "")
+}
+
+func (s *Secrets) ImportDeployKeyFor(name, publicKey, privateKey, owner string) (schema.Secret, error) {
 	name = strings.TrimSpace(name)
 	if !ValidCatalogName(name) {
 		return schema.Secret{}, fmt.Errorf("a valid key name is required")
@@ -314,6 +328,7 @@ func (s *Secrets) ImportDeployKey(name, publicKey, privateKey string) (schema.Se
 		},
 		PrivateKey: sealed,
 	}
+	record.Owner = owner
 	s.Items[name] = record
 	if err := s.saveLocked(); err != nil {
 		delete(s.Items, name)

@@ -41,7 +41,7 @@ func TestClusterHTTPClientIsShared(t *testing.T) {
 func TestClusterHTTPWriteNotCappedAtThreeSeconds(t *testing.T) {
 	// The old client-wide 3s Timeout truncated writes. A 200ms action must
 	// succeed under the per-call 30s deadline.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(200 * time.Millisecond)
 		writeTestJSON(t, w, map[string]string{"status": "ok"})
 	}))
@@ -59,7 +59,7 @@ func TestClusterAggregateCacheHitAndFresh(t *testing.T) {
 	router := federationRouter()
 
 	var hits int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/node/instances" {
 			http.NotFound(w, r)
 			return
@@ -177,7 +177,7 @@ func TestClusterProxyForwarding(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var got seen
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		got = seen{
@@ -256,7 +256,7 @@ func TestClusterProxyUpstreamErrors(t *testing.T) {
 	cluster := clusterApiFixture(t)
 	router := federationRouter()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/node/boom":
 			http.Error(w, "boom", http.StatusInternalServerError)
@@ -332,7 +332,7 @@ func TestClusterAggregateContract(t *testing.T) {
 	cluster := clusterApiFixture(t)
 	router := federationRouter()
 
-	nodeA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nodeA := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/node/instances":
 			writeTestJSON(t, w, schema.ListInstance{Items: []schema.Instance{
@@ -344,7 +344,7 @@ func TestClusterAggregateContract(t *testing.T) {
 		}
 	}))
 	t.Cleanup(nodeA.Close)
-	nodeB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nodeB := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	t.Cleanup(nodeB.Close)
@@ -398,7 +398,7 @@ func TestClusterAggregateContract(t *testing.T) {
 	}
 
 	// timeoutMs is honoured per node.
-	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	slow := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(80 * time.Millisecond)
 		writeTestJSON(t, w, schema.ListInstance{})
 	}))
@@ -420,7 +420,7 @@ func TestClusterEnvironmentsAggregation(t *testing.T) {
 	cluster := clusterApiFixture(t)
 	router := federationRouter()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/node/environments" {
 			http.NotFound(w, r)
 			return

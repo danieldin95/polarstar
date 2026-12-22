@@ -1,9 +1,10 @@
 # LightStar 多节点统一管理设计（PolarStar 中心化管理面 + 单节点自治）
 
 > 语言：本文档仅有简体中文版本。
-> 状态：**P1 主体已实现（2026-12-13）**——多节点管理 MVP + 通用写代理 + 聚合读契约 + 审计已落地；P2/P3 尚未开始，P1 剩余项见 §13.1.1。本文其余部分保留目标架构、接口契约与实施阶段描述，现状以[架构说明](architecture.md)、[产品路线图](product-roadmap.md)和代码为准。
+> 本文保留多节点管理的分阶段设计，部分能力仍属于规划。当前实现见[架构说明](architecture.md)和[数据模型设计](data-model.md)。
+> **权限边界已更新**　PolarStar 负责用户授权，仅使用每台 LightStar 的 Admin Token 管理节点。用户身份与授权规则留在管理面。调用链见[权限设计](api-permissions.md#7-双层授权与代理模型)。
 > 基线：LightStar 2.1.0（`VERSION`），2026-12-12。
-> 范围：在**单个节点保持完整自治**的前提下，设计多个 LightStar 节点的统一注册、统一视图、统一入口、统一创建与放置、跨节点任务与事件；管理面由**中心化组件 PolarStar** 承担（默认独立部署；小规模/单机验证可用 `-role=both` 同进程形态）。
+> 范围：在**单个节点保持完整自治**的前提下，设计多个 LightStar 节点的统一注册、统一视图、统一入口、统一创建与放置、跨节点任务与事件；管理面由**中心化组件 PolarStar** 承担（默认独立部署；小规模/单机验证可用 LightStar 的内嵌管理面 同进程形态）。
 > 关联：[架构说明](architecture.md) §1/§6/§8、[多节点自动化与拓扑环境](automation-multi-node.md)、[AI 原生测试与交付架构](ai-native-test-delivery.md)、[产品路线图](product-roadmap.md)、[容器与迁移指南](../docker/README.zh-CN.md)。
 
 <!-- TOC -->
@@ -33,18 +34,18 @@
 
 **标识约定**：`P1–P3` 指**实施阶段**；`R1–R6` 指**设计原则**（见 §3）。
 
-**组件命名**：PolarStar（北极星）是独立的中心化组件（独立二进制/镜像/发布节奏，也可独立仓库维护）；命名取「节点以它为参照导航，但数据不经过它」之意——它是控制面的参照点，不是数据中枢。它只依赖节点公开 API，节点不感知 PolarStar 的实现。LightStar 的 `-role=both` 是同一契约的轻量内置形态，用于单机验证与 ≤10 节点场景。
+PolarStar 可独立运行，也可以由 LightStar 进程在另一端口提供。下文的 manager 指 PolarStar，node 指一个 LightStar 节点。
 
 核心决策：
 
 | # | 决策 | 要点 |
 | --- | --- | --- |
-| D1 | 管理面 = 中心化组件 **PolarStar**，节点保持不变 | PolarStar 独立进程/容器（不需要 libvirt，默认生产形态；独立二进制/镜像/发布节奏）；LightStar 保留 `-role=both` 作为同契约的轻量内置形态，用于单机验证与 ≤10 节点。PolarStar 使用自己的配置目录；`-role=both` 时管理面状态在 `<conf>/cluster/` |
-| D2 | 节点是唯一事实源 | VM/磁盘/网络/镜像/模板/环境/任务/事件/证据/审计只由节点维护；manager 持有注册表、放置账本、任务索引与事件水位，这些是派生数据或集群元数据 |
+| D1 | PolarStar 管理面，LightStar 节点自治 | 独立进程使用各自的配置目录。内嵌形态用 `-cluster:listen` 配置管理端口，独立身份目录见 §9 |
+| D2 | 分别保存各自管理的数据 | 节点维护本机资源及节点环境，管理面维护注册、环境参数、部署、资源归属和分配记录 |
 | D3 | 单写管理面 + 汇聚读，无共识、无共享库、无消息队列 | 跨节点一致性 = 短 TTL fan-out 读 + 显式 `partial`/`stale` + 幂等键 + 对账；不引入分布式事务与 Raft |
-| D4 | 写只落到恰好一个节点 | 默认经 `/api/v1/nodes/{node}/proxy/...` 原样透传；只有「统一创建」是集群语义写，其本质是「选节点 + 代理」 |
+| D4 | 单项执行与跨节点编排 | 每次节点调用面向一个目标。跨节点部署按成员执行，失败时按已确认的资源清理 |
 | D5 | 聚合读使用独立命名空间 | 新增 `/api/v1/cluster/*`；节点本地 `/api/v1/instance` 等语义不变；不保留旧的跨节点代理别名 |
-| D6 | 身份两层 | manager→node 用**每节点可吊销 service token**（替代借用的管理员密码）；用户身份用 **Ed25519 短时签名断言**下传，节点**本地终审**授权（防御纵深） |
+| D6 | 两端权限隔离 | PolarStar 完成用户和资源授权，调用 LightStar 时只使用目标节点的 Admin Token。节点保留独立的本地权限 |
 | D7 | 放置确定性可复现 | 硬约束过滤 + 整数打分 + `score → name → id` tie-break；创建前 `admission` 无副作用预检；`placements.json` 记录决策与容量预留 |
 | D8 | 事件只是通知 | manager 作为每节点 SSE 订阅者，维护每节点水位与集群序号 `ce-<seq>`；不保证跨节点全序，丢失用 `stream.reset` 对账 |
 | D9 | 失败不做隐式跨节点重放 | 创建开始后节点失联标记 `outcome:"unknown"`，不做跨节点回滚/重放；**admission 预检失败**（无副作用）可自动换候选（`admissionFallback` 默认 true） |
@@ -57,7 +58,7 @@
 | 阶段 | 主题 | 交付关键 | 回滚点 |
 | --- | --- | --- | --- |
 | **P1** | 统一只读 + 去密码 | PolarStar 可独立运行；节点注册表、事实接口、聚合读（partial）、service token；TLS 校验为先行子项；集群健康页 | 删除 `nodes.json`；吊销 service token；节点继续以单节点方式独立运行 |
-| **P2** | 生命周期 + 身份委托 + 统一创建 | join/心跳/drain/维护、签名断言 off→warn→enforce、授权快照与本地终审、统一创建 + 放置、集群任务/事件 | 断言切回 `warn/off`；关闭注册；回退手工登记 |
+| **P2** | 生命周期、身份隔离与统一创建 | 注册、心跳、维护、凭据轮换、管理面对象授权、放置和任务 | 暂停注册，恢复手工登记，保留两端身份隔离 |
 | **P3** | 韧性与规模化 | PolarStar 只读副本 + 外部租约单写、`managerEpoch` fencing、备份恢复演练、滚动升级编排、mTLS/密钥轮换 | 关闭副本与租约，退回单 PolarStar |
 
 ## 1. 现状：单节点边界与缺口
@@ -67,7 +68,7 @@
 | 能力 | 实现 | 边界 |
 | --- | --- | --- |
 | 单节点管理面 | Dashboard、`starctl` 与 `/api/*`、`/api/v1/*` 完整管理本节点的 VM、网络、存储、镜像、模板、环境、任务与证据 | 资源、用户与审计都属于本节点；任务、事件、指标与端口映射在进程内 |
-| 本地身份与授权 | `auth.json` 中的用户、Token 与会话；实例归属在节点本地判定 | 没有管理面↔节点的服务身份、身份断言或授权快照 |
+| 本地身份与授权 | 节点有本地用户、令牌和会话 | 需保证管理面账号、会话和资源授权独立 |
 | 节点事实 | `/api/hyper`、`/api/v1/health`、指标采样、诊断、日志与证据包 | 只描述本节点；没有跨节点的注册表、健康或聚合读 |
 | 单节点客户端 | `starctl --url` 面向一个 LightStar 节点 | 一次只连接一个节点 |
 | 审计 | 节点本地 `history.json` 记录写操作、认证与控制台 | 没有跨节点关联 ID |
@@ -77,7 +78,7 @@
 ### 1.2 结构性限制（设计必须正面解决）
 
 1. **资源没有节点维度**：`schema.Instance` 无 node 字段，所有 handler 签名不带 node；实例归属只在节点本地判定。
-2. **没有管理面到节点的身份委托**：节点只接受本地用户/Token；缺少可吊销的服务身份与签名断言，跨节点调用只能借用管理员凭据。
+2. **跨端归属耦合**。管理面要独立保存资源归属，防止两端同名账号自动获得权限。
 3. **没有注册、心跳、版本与能力协商**：节点不可达是黑盒；升级、扩缩容、故障编排无从下手。
 4. **没有跨节点数据面聚合**：任务、事件、指标、镜像/模板/环境/证据包都是进程内存或本地 JSON（`pkg/task`、`pkg/event`、`pkg/metrics`、`pkg/service`），逐个节点轮询会 N 倍放大远端负载且无一致性。
 5. **WebSocket 与数据面是 manager 直连**：控制台直接 `net.Dial(node.Hostname:port)`，WebSSH 直接拨 guest IP；依赖 manager 到每个节点 guest 网络可达，普通 HTTP 代理无法承载升级/双工。
@@ -94,8 +95,8 @@
 ### 1.4 迁移与兼容策略
 
 - **不读取旧配置**：新管理面不从任何旧版远程节点配置（`zone.json`）导入节点或凭据；该文件已在 LightStar 中退役，不再被读取，可以删除。
-- **2.0.1 节点**：没有 `/api/v1/node/*` 联邦面的 2.0.1 节点只能由管理员手工登记为 `legacy_basic` 节点，使用管理员 Basic 凭据只读代理，不参与放置与高级功能。
-- **升级优先**：需要完整能力（facts、admission、断言、授权快照）的节点先升级到带联邦面的版本，再以 service token 加入。
+- **2.0.1 节点**需要升级至具备令牌自查和联邦 API 的版本。历史 Basic 记录保留在注册表内，无法用于探测和代理。
+- **标准接入**使用目标 LightStar 签发的 Admin Token。旧节点升级后需替换登记凭据。
 - **节点本地 API 不变**：节点 `/api/*` 与 `/api/v1/*` 的路径与语义保持原样；管理面新增 `/api/v1/nodes/*` 与 `/api/v1/cluster/*`，不保留旧的跨节点代理别名。
 
 ## 2. 目标与非目标
@@ -104,11 +105,11 @@
 
 | # | 目标 | 可验收结果 |
 | --- | --- | --- |
-| G1 | **统一入口** | 一个 Dashboard/API 地址同时服务 N 个节点；token、用户、审计一致 |
+| G1 | **统一入口** | 用户通过管理面访问多个节点，管理面独立维护账号、令牌与审计 |
 | G2 | **统一视图** | 实例/网络/存储/镜像/模板/环境/任务/事件/健康可跨节点列出，每项带 `node`，不可达节点显式 `partial` |
 | G3 | **统一创建与放置** | 一条 API 在满足约束的节点上创建实例/环境，返回放置决策与集群任务 |
 | G4 | **统一运维** | 节点登记/注册、健康、排空、维护、升级窗口、摘除、凭据轮换可编排 |
-| G5 | **安全身份** | manager→node 使用每节点可吊销、最小权限的 service token；用户身份可归因、可传播到节点审计 |
+| G5 | **身份隔离** | 每个节点使用独立、可撤销的 Admin Token。用户归属与审计保留在管理面 |
 | G6 | **自治不退化** | manager 全挂时，节点本地 UI/API/CLI/VM/任务/事件/portmap/证据全部正常 |
 
 ### 2.2 非目标（明确不做）
@@ -125,10 +126,10 @@
 | 原则 | 含义 | 如何强制 |
 | --- | --- | --- |
 | **R1 节点是唯一事实源** | 资源状态只由节点写入；manager 不复制权威数据 | manager 无 libvirt/存储访问；架构评审拒绝任何 manager 写节点状态文件的路径 |
-| **R2 管理面可选** | 节点不需要管理面即可启动、登录、管理 VM | 节点不反向依赖管理面（P1 阶段纯拉取探测，P2 阶段心跳为尽力而为）；`-role=node` 时不加载 cluster 配置 |
+| **R2 管理面可选** | 节点无需管理面即可启动、登录、管理 VM | 本地账号和本地操作不依赖管理面在线 |
 | **R3 单写 + 幂等 + 对账** | 集群元数据单写者；写操作带幂等键；状态以节点为准定期对账 | 无共识协议；manager 重启后对 `ct-` 任务与放置账本向节点对账 |
 | **R4 显式降级** | 不完整结果必须标记 `partial`/`stale`，绝不伪装成完整 | 聚合响应携带每节点错误与新鲜度；文档与 SDK 固定该契约 |
-| **R5 授权下沉** | 节点对实例归属与危险操作做终审；manager 只做粗准入 | 断言只声明 actor 与动作级别；节点按本地元数据/授权快照判定 |
+| **R5 授权隔离** | 管理面检查动作、对象和可见性，节点检查本地凭据与执行条件 | 只传执行参数和关联标识，不同步管理面用户或权限 |
 | **R6 增量扩展** | 只加不改；按能力降级；N/N+1 节点共存 | 节点本地路径不变；能力存在性判定而非版本号比较 |
 
 ## 4. 总体架构
@@ -137,47 +138,73 @@
 
 | 角色 | 职责 | 明确不负责 |
 | --- | --- | --- |
-| **node（节点）** | 本地 libvirt/存储/网络/镜像/模板/环境/任务/事件/证据/审计；本地用户与破窗管理；节点事实采集；本地授权终审 | 不感知其他节点；不依赖 manager 运行 |
-| **manager（管理面）** | 由中心化组件 **PolarStar** 承担（默认独立部署）；LightStar 的 `-role=both` 是可选的轻量内置形态。职责：节点注册表与状态机；聚合读与缓存；路由写与身份断言；统一创建与放置；集群任务/事件索引；集群审计 | 不直接操作 libvirt；不读写节点数据文件；不缓存资源权威副本 |
+| **node（节点）** | 本地 libvirt/存储/网络/镜像/模板/环境/任务/事件/证据/审计；本地用户与破窗管理；节点事实采集；本地账号与节点凭据校验 | 不感知其他节点；不依赖 manager 运行 |
+| **manager（管理面）** | PolarStar 负责注册、聚合、用户授权、代理、放置、部署、任务和管理面审计 | 通过节点 API 工作，无需直接操作 libvirt 或节点数据文件 |
 | **client** | Dashboard、`starctl`、Python SDK、AI Agent/CI | — |
 
 ### 4.2 逻辑架构
 
-[![LightStar 多节点统一管理架构](images/multi-node-architecture.svg)](images/multi-node-architecture.svg)
+```mermaid
+flowchart TB
+    Client["Dashboard · CLI · SDK · CI"] -->|管理面用户凭据| Auth
+    subgraph manager["PolarStar · 10011"]
+        Auth["校验动作、目标与资源归属"]
+        Read["聚合读取与可见性过滤"]
+        Write["节点路由、放置与任务"]
+        Registry[("注册表与节点凭据")]
+        Auth --> Read
+        Auth --> Write
+        Registry --> Calls["按目标节点构造请求"]
+        Read --> Calls
+        Write --> Calls
+    end
+    Calls -->|A 的 Admin Token| A["节点 A · LightStar"]
+    Calls -->|B 的 Admin Token| B["节点 B · LightStar"]
+    Direct["节点本地用户"] -.->|本机账号或令牌| B
+    A --> AH["宿主机 A<br/>libvirt、存储与本机状态"]
+    B --> BH["宿主机 B<br/>libvirt、存储与本机状态"]
+    classDef managerApi fill:#e2edff,stroke:#3668ac,color:#163665
+    classDef nodeApi fill:#dcf5ee,stroke:#218578,color:#104b42
+    classDef plain fill:#f1f5f9,stroke:#8294aa,color:#20334a
+    style manager fill:#f3f7ff,stroke:#91abd1,color:#163665
+    class Client,Direct,AH,BH plain
+    class Auth,Read,Write,Calls,Registry managerApi
+    class A,B nodeApi
+```
 
-**图 1：多节点统一管理架构。** 调用方经 PolarStar 访问集群，PolarStar 只做注册、聚合、路由与放置；每个节点保留本地入口，是所有资源事实的来源。图中实线为路由写，虚线为聚合读与事件订阅，点线为控制面调用。
+**图 1 多节点统一管理**　调用方通过 PolarStar 访问集群。管理面负责鉴权与编排，节点执行本机操作。虚线表示独立的节点直连路径。
 
 ### 4.3 三条数据路径
 
 | 路径 | 方向 | 机制 | 一致性 |
 | --- | --- | --- | --- |
-| **路由写** | client → manager → 单个 node | 认证 + 粗准入 + 签名断言 + 原样透传；幂等键由节点去重 | 单节点强一致（节点本地） |
+| **路由写** | client → manager → 单个 node | 管理面校验用户与对象，使用目标节点 Admin Token 请求执行，记录审计 | 单节点执行 |
 | **聚合读** | manager → 多个 node | 进程内/HTTP fan-out，每节点独立超时，短 TTL 缓存，`partial`/`stale` 显式 | 最终一致；允许缺节点 |
 | **后台采集** | manager ↔ node | P1：manager 主动 probe（pull）。P2：节点可选心跳（push，尽力而为）；manager 每节点一条 SSE 订阅 | 派生数据，可重建 |
 
 要点：
 
-- manager 与节点之间的所有调用都走**节点公开 API**，与人类管理员使用同一契约；不存在「manager 专用后门」，因此节点侧审计天然覆盖 manager 的每次动作。
-- 同一进程内（co-located）时，manager 对本节点的调用走**进程内调用**，响应标注 `transport:"local"`，不经 HTTP 回环。
-- manager 不进入数据面：实例 CRUD、控制台、WebSSH、证据采集的字节流不经过 manager 内存（控制台/SSH 的跨节点代理是显式例外，见 §6.4、§11.4）。
+- 管理面通过公开的节点 API 调用远端，真实用户留在管理面的审计记录中。
+- 同进程对 `localhost` 的部分操作走进程内调用。这是内嵌模式的兼容路径，项目部署仍需选择已注册节点。
+- 客户机之间的业务流量通过宿主网络。管理面可代理控制台、WebSSH 以及资源上传下载。
 
 ### 4.4 部署形态
 
 | 形态 | 组成 | 适用 | 说明 |
 | --- | --- | --- | --- |
-| **A 同进程（co-located）** | 某节点以 `-role=both` 兼任管理面 | 仅单机开发/验证、≤10 节点 | 本地服务与管理面同进程；管理面故障会中断该节点自身服务，**不作为生产默认** |
+| **A 同进程（co-located）** | LightStar 通过 `-cluster:listen` 开启管理面 | 单机验证 | 同进程，管理面身份文件位于 `<conf>/cluster/manager/`，独立于节点账号和凭据 |
 | **B PolarStar 独立部署（默认）** | 独立进程/容器 **PolarStar**，独立二进制/镜像、独立发布，不启用 libvirt、存储与网络子系统 | 生产默认 | 节点完全不受管理面存亡影响；PolarStar 可快速重建/滚动升级/独立替换 |
 | **C PolarStar 与专用管理主机合并** | PolarStar 与一台仅管理、不承载客户的 LightStar 主机同机部署 | 预算有限、想复用现有安装 | 等价 B；仍单点，需注意资源隔离 |
 
-`-role` 默认为 `node`，行为与 2.0.1 完全一致；生产由 PolarStar 提供管理面，LightStar 内置的 `-role=manager|both` 仅保留为同契约的轻量形态。**配置目录规则**：PolarStar 使用自己的 `-conf`（默认 `/etc/polarstar`，注册表等在其 `cluster/` 子目录）；形态 A 同进程时管理面状态在 `<conf>/cluster/`，与节点文件（`auth.json`、`instances.json`）不重名。任何**多进程**部署都禁止共享同一 `<conf>` 并发写（延续 `docs/architecture.md:428-430` 的约束）。
+实际运行方式见[管理面与节点的职责](architecture.md#11-管理面与节点的职责)。独立 PolarStar 默认使用 `/etc/polarstar`。内嵌模式共用节点配置根目录，管理面记录位于 `<conf>/cluster/`。不同进程禁止共用可写配置目录。
 
 ### 4.5 为什么中心化组件不破坏节点自治
 
 PolarStar 是中心化的，但它被刻意排除在数据面之外，所以节点自治不依赖它的可用性：
 
-1. **事实不在 PolarStar**：VM、磁盘、网络、任务、事件、证据仍由节点持有；PolarStar 崩溃不改变任何节点资源状态。
+1. **本机资源由节点管理**。独立管理面暂时离线时，节点仍持有 VM、磁盘、本地网络、节点任务和证据。
 2. **本地入口不经过 PolarStar**：节点的 Dashboard/API/CLI 直连本地进程，节点可以脱管独立运行（A1/A2）。
-3. **管理面访问可撤销**：节点给 PolarStar 的是可吊销、最小 scope 的 service token，而不是管理员密码；断网或吊销 token 即切断管理面（A4）。
+3. **管理面访问可撤销**。每个节点签发独立的 Admin Token。撤销令牌后，节点拒绝后续操作。
 4. **PolarStar 可重建**：注册表、放置账本、事件水位都是可备份或可重建的集群元数据/派生数据；节点不因 PolarStar 丢失而失联（A7）。
 5. **收敛的只是集群级写**：注册、授权、放置是低频、KB 级的单写操作，适合集中；节点本地的高频写仍在本地完成。这也是单 PolarStar 在数十节点规模足够的原因（§12）。
 
@@ -202,10 +229,10 @@ PolarStar 是中心化的，但它被刻意排除在数据面之外，所以节�
   "capacity":  { "cpu": 32, "memMiB": 131072, "diskGiB": 2000 },  // 申报容量，advisory
   "reserved":  { "cpu": 2, "memMiB": 4096 },                       // 系统保留，放置时扣减
   "auth": {                                // 不再保存用户名/密码
-    "type": "service_token",               // service_token | legacy_basic（手工接入 2.0.1 节点）
+    "type": "service_token",               // 目标节点的管理员 Bearer Token
     "tokenId": "tok-8f2c",
     "secret": "***",                       // 只写不回显
-    "scopes": ["node:facts:r", "node:proxy:r", "node:instances:rw", "node:events:r"]
+    "scopes": ["admin"]
   },
   "status": {
     "state": "ready",                      // pending|joining|ready|degraded|unreachable|draining|maintenance|quarantined|removed
@@ -217,7 +244,7 @@ PolarStar 是中心化的，但它被刻意排除在数据面之外，所以节�
   },
   "version": { "version": "2.1.0", "commit": "abc123", "apiVersion": "1" },
   "capabilities": ["identity", "facts", "admission", "events.sse", "events.resume",
-                   "diagnostics", "logs", "bundle", "idempotency", "batch", "grants"],
+                   "diagnostics", "logs", "bundle", "idempotency", "batch"],
   "createdAt": "2026-12-12T13:39:50+08:00",
   "updatedAt": "2026-12-12T13:40:02+08:00"
 }
@@ -226,7 +253,7 @@ PolarStar 是中心化的，但它被刻意排除在数据面之外，所以节�
 - `name` 不可变；`id` 只用于检测重装/冒名（重装后变化 → `identityChanged:true`，需管理员确认）。
 - `auth.secret` 与现有 `secrets.json` 同级保护：0600 + manager 本地密钥加密；列表/详情永不回显，写操作只进不出。
 - `status/version/capabilities` 是探测结果，不落盘；列表接口只返回最近一次探测值，保证响应时间与节点数无关。
-- **2026-12-13 落地**：注册表字段按扁平结构实现——`authType`（`service_token`/`legacy_basic`）、`username`/`password`（仅 `legacy_basic`，AES-GCM 加密、只写不回显）、`insecure`（仅对 `https://` 节点有效）、`role`/`tenant`/`labels`/`capacity`/`reserved`、`legacy`；节点稳定标识的响应字段为 `nodeId`。`status` 增加 `drain`/`maintenance`/`quarantined` 标志，可映射为 `draining`/`maintenance`/`quarantined` 状态；`pending`/`joining`/`removed` 是状态枚举预留值，当前不会由探测产生（随 P2 join/心跳启用）。
+- 注册表字段采用扁平结构。`authType=service_token` 对应节点签发的 Admin Token。旧式 `legacy_basic` 记录仅用于升级识别，管理面不再发送节点用户名和密码。
 
 ### 5.2 能力协商
 
@@ -237,10 +264,9 @@ manager 每次探测读取节点 `GET /api/v1/node/identity` 的 `capabilities[]
 | `facts` | 该节点不进放置候选；聚合读回退为节点本地列表 + TTL；`/nodes/{node}/facts` 返回 `503 capability_missing` |
 | `admission` | 该节点 `placementEligible:false`，只参与读与透传写 |
 | `events.sse` | 不订阅该节点事件；集群事件 `metadata.partial:true` |
-| `grants` | 该节点保持 P1 的「manager 粗过滤」模式，不启用本地终审 |
-| `identity` | 节点标记 `legacy:true`（2.0.1，管理员手工登记），只能以 `legacy_basic` 凭据只读代理，不参与放置与高级功能 |
+| `identity` | 探测返回 404 时标为旧节点，需升级后重新探测 |
 
-**2026-12-13 落地**：以 `legacy_basic` 登记会置 `legacy:true` 且状态为 `legacy`；以 service token 登记但探测时 `/api/v1/node/identity` 返回 404 的节点只把状态降为 `legacy` 并提示升级，不会自动切换凭据（需管理员改 `--auth` 或升级节点）。
+历史 `legacy_basic` 节点会显示 `legacy` 状态。更新节点令牌后可重新探测。
 
 ### 5.3 节点状态机
 
@@ -257,7 +283,7 @@ manager 每次探测读取节点 `GET /api/v1/node/identity` 的 `capabilities[]
 | `quarantined` | 安全隔离：断开代理/放置，保留数据取证 | 否 | `partial` + `untrusted:true` |
 | `removed` | 已摘除；节点身份与 `nodeJoinEpoch` 作废 | 否 | 不参与 |
 
-> `legacy:true` 是**兼容属性而非状态**：2.0.1 节点由管理员手工登记、只能以 `legacy_basic` 凭据只读代理、不参与放置与高级功能；其 `status.state` 仍取 `ready/degraded/unreachable` 之一。
+> `legacy:true` 用于识别旧协议节点。该类节点需升级并登记 Admin Token 才能恢复管理。
 
 **不变式**：状态只由管理面写；重复请求必须幂等（返回同一 generation）；`unreachable` 绝不触发自动删除或自动重建；`maintenance` 下仅允许生命周期写（probe/drain/undrain/remove/rotate），资源写一律以明确错误拒绝。
 
@@ -270,15 +296,14 @@ manager 每次探测读取节点 `GET /api/v1/node/identity` 的 `capabilities[]
 
 ### 5.4 持久化与迁移
 
-管理面（PolarStar）状态目录：独立部署默认 `/etc/polarstar/cluster/`，形态 A 为 `<conf>/cluster/`。
+下表包含规划文件。实际文件与密钥以[数据模型设计](data-model.md#2-polarstar-管理面)为准。独立 PolarStar 的管理面状态目录默认是 `/etc/polarstar/cluster/`，内嵌模式为 `<conf>/cluster/`。
 
 | 文件 | 内容 | 可重建 |
 | --- | --- | --- |
-| `nodes.json` | 注册表：配置、标签、状态、版本、能力，service token 加密封装 | 否（需备份） |
+| `nodes.json`、`cluster.key` | 注册信息和使用本地密钥加密的节点凭据 | 成对备份，丢失凭据需重新登记 |
 | `placements.json` | 放置账本与容量预留（TTL） | 是（按节点事实对账） |
-| `tasks.json` | 集群任务 `ct-` | 是（向节点对账） |
+| `<conf>/tasks.json` | 集群任务 `ct-` | 需备份，节点任务不能还原完整部署过程 |
 | `events.json` | 每节点事件水位 | 是（重新订阅，丢失时 `stream.reset`） |
-| `assertion.key` / `assertion.pub` | Ed25519 断言密钥对（仅管理面持私钥） | 否（轮换需双 key 过渡） |
 | `join-tokens.json` | 一次性 join token（仅存哈希 + TTL） | 是（重新签发） |
 
 节点侧新增状态（均位于节点 `<conf>`，随节点备份）：
@@ -286,12 +311,11 @@ manager 每次探测读取节点 `GET /api/v1/node/identity` 的 `capabilities[]
 | 文件 | 内容 | 权限/加密 | 可重建 | 损坏处置 |
 | --- | --- | --- | --- | --- |
 | `node-id` | 节点稳定身份；启动时以 `Cluster.Load local node id <id>` 写入日志 | 0600 | 删除/重装后视为新节点 | 重新注册（`nodeJoinEpoch` 递增） |
-| `tokens.json`（既有） | 节点 service token（哈希） | 0600 | 由管理面重新轮换 | 轮换并更新注册表 |
-| `grants.json` | 管理面签名的授权快照（版本单调） | 0600 | 从管理面重新拉取 | 回退本地 `auth.json:Instances` 并告警 |
+| `<conf>/tokens.json` | 节点签发的令牌哈希及元信息 | 0600 | 由节点重新签发 | 轮换并更新管理面注册表 |
 | `manager-epoch.json` | 已见最大 `managerEpoch`（fencing） | 0600 | **否**（回退破坏 fencing） | 本地 `allow-epoch-reset` + 强审计 |
 
 - **不导入旧配置**：管理面不从旧版远程节点配置（`zone.json`）导入节点或凭据，启动时也不读取该文件；注册表只由管理员登记（或 P2 自助注册）产生。
-- **手工接入 2.0.1 节点**：没有联邦面的 2.0.1 节点由管理员以 `legacy_basic` 凭据登记，只读代理、不参与放置；需要完整能力时先升级节点再以 service token 重新登记。
+- **升级旧节点**。先升级 LightStar，再通过管理面更新该节点的管理员令牌。
 
 ## 6. 统一管理面 API
 
@@ -299,7 +323,7 @@ manager 每次探测读取节点 `GET /api/v1/node/identity` 的 `capabilities[]
 
 | 命名空间 | 侧 | 语义 | 与现状关系 |
 | --- | --- | --- | --- |
-| `/api/v1/node/*` | 节点 | 节点自我描述与联邦面：`identity`、`facts`、`admission`、`heartbeat`、`register`、`grants` | 新增 |
+| `/api/v1/node/*` | 节点 | 节点自我描述与联邦面：`identity`、`facts`、`admission`、`heartbeat`、`register` | 新增 |
 | `/api/v1/nodes/*` | manager | 节点注册表 CRUD、状态动作、facts、透传代理 | 新增 |
 | `/api/v1/cluster/*` | manager | 聚合读、统一创建、集群任务/事件/健康/审计、join token | 新增；不改节点本地端点 |
 | `/api/*`、`/api/v1/*`（其余） | 节点 | 节点本地资源语义，路径与行为不变 | 不变 |
@@ -389,7 +413,7 @@ manager 每次探测读取节点 `GET /api/v1/node/identity` 的 `capabilities[]
 3. **排序**：先按节点名字节序，再按资源名/创建时间，保证同输入同输出。
 4. **分页**：`total` 只统计「已应答节点」；跨节点 offset 在资源增删下不稳定，文档明确「穷举导出按节点逐个翻页」，不伪装全局快照。
 5. **缓存与新鲜度**：实例/网络/数据存储 2s，镜像/模板/环境 5s，tasks/events 不缓存；响应 `Cache-Control: no-store`（按用户过滤，禁止中间层缓存）；缓存项带 `generatedAt`，超龄只标记 `stale` 并在 `metadata.staleNodes[]` 列出，不阻塞。每个节点条目带 `capturedAt`（数据采集时刻）与 `lastSuccessAt`（最近一次成功探测），供调用方判断数据年龄。
-6. **鉴权**：管理面在转发时携带用户断言头，节点按本地 ACL 过滤后返回；`legacy:true` 节点没有断言与授权快照，只由管理面以只读方式代理其本地 API 并标记 `legacy:true`，不转发写操作。权限源在节点。
+6. **鉴权**。PolarStar 验证用户的接口权限，以各节点 Admin Token 拉取数据，返回前按管理面的可见性策略逐项过滤。节点的同名账号或本地 owner 不能作为管理面授权依据。
 7. **超时与并发**：单节点独立超时；全局 fan-out 并发 ≤16（读）/≤8（写），每节点读 8/写 2；超时节点 >20% 时缩短 deadline 并返回 partial。
 8. **单资源定位**：`GET /cluster/instances/{uuid}` 以 UUID 跨节点解析，重复 UUID 返回 `409 ambiguous_uuid`；按名称必须带 `?node=`，缺失返回 `409 ambiguous_name`（名称是节点作用域）。
 9. **降级开关**：`partial=false` 时任一节点失败直接返回 `503 nodes_unavailable`，不返回部分 `items`；默认 `partial=true`。每节点 `result` 取 `ok|timeout|unreachable|error|capability_missing|skipped`，`errors[]` 是 `nodes[].error` 的展开，二者必须一致。
@@ -412,12 +436,12 @@ manager 每次探测读取节点 `GET /api/v1/node/identity` 的 `capabilities[]
 
 | 通道 | 路径 | 语义 |
 | --- | --- | --- |
-| **节点透传写（默认）** | `ANY /api/v1/nodes/{node}/proxy/api/...` | manager 只做认证、粗准入、审计、断言、错误映射；请求/响应原样透传；幂等由节点负责 |
+| **节点代理写** | `ANY /api/v1/nodes/{node}/proxy/api/...` | 管理面检查路由、动作与对象，重建认证头，使用节点 Admin Token 调用并审计 |
 | **集群语义写（窄）** | `POST /api/v1/cluster/instances`、`POST /api/v1/cluster/environments` | 唯一需要放置的写；其余写一律透传 |
 
 - manager 不实现资源逻辑，避免与节点行为漂移；启动/停止/删除/快照/portmap/bundle/诊断重跑等全部透传。
 - 幂等键两层处理：
-  - 透传写：manager **不改写、不缓存**，`Idempotency-Key` 原样进节点；只追加 `X-LightStar-Request-Id` 用于跨节点审计串联。
+  - 节点代理写由管理面重建认证头，保留 `Idempotency-Key`，并通过 `X-LightStar-Request-Id` 关联审计。
   - 集群创建：管理面缓存 `(user, key, bodySha256)`，同键不同体返回 `409 idempotency_conflict`；下发节点的键派生为 `<key>@<node>`，在**节点进程未重启且资源名唯一约束**下，保证管理面丢缓存后重试仍能去重；只有 2xx 才写入缓存。节点侧幂等当前只覆盖实例创建（`pkg/http/api/v1_instance.go:202`），environment/task 的幂等与重启后降级语义属 P2 交付（见 §13.2）。
 - 错误映射（错误体加性扩展 `node/retryable/upstreamStatus/details`，只解析 `code/message` 的旧客户端不受影响）：
 
@@ -524,7 +548,7 @@ sequenceDiagram
   participant M as manager
   participant N as node-a
   C->>M: POST /api/v1/cluster/environments (Idempotency-Key)
-  M->>M: 认证 + 粗准入 + 读注册表/facts
+  M->>M: 认证 + 管理面资源授权 + 读注册表/facts
   M->>N: POST /api/v1/node/admission（无副作用预检）
   N-->>M: 200 {admitted:true}
   M->>M: placements.json 记录决策 + 容量预留 TTL
@@ -556,11 +580,11 @@ sequenceDiagram
 | # | 承诺 | 验收方式 |
 | --- | --- | --- |
 | A1 | manager 全挂时，节点本地 UI/API/CLI/VM 生命周期/任务/事件/portmap/证据全部正常 | 停 manager，跑节点本地 e2e 场景 |
-| A2 | 节点以默认 `-role=node` 启动，不配置任何管理面也能完整运行；PolarStar/`-role=manager` 在无 libvirt 环境可启动并只做控制面 | 两种角色分别空配置启动；manager 角色验证不初始化 autostart/storage/network |
+| A2 | 节点可独立启动。PolarStar 无需 libvirt 即可提供管理面 | 验证两端分别启动，独立管理面不初始化宿主自动恢复、存储或网络 |
 | A3 | manager 重启不改变任何节点资源状态（manager 只经由节点公开 API 写） | 对比重启前后节点资源清单 |
 | A4 | 节点可随时吊销 manager 的访问（删除 service token 即断） | 吊销后 manager 全部调用 502 `node_auth` |
 | A5 | 网络分区时双方都只做本地写，不产生双主 | 注入分区，验证无第二个注册表写者、无重复放置 |
-| A6 | 节点本地 JSON 损坏或回滚不影响其他节点 | 单节点恢复演练，逐项覆盖 §5.4 节点侧状态（node-id/tokens/grants/manager-epoch） |
+| A6 | 节点本地 JSON 损坏或回滚不影响其他节点 | 单节点恢复演练，逐项覆盖 §5.4 节点侧状态（node-id/tokens/manager-epoch） |
 | A7 | manager 数据丢失可重建：重新登记节点并采集 facts，不丢节点资源 | 空 manager 从备份重建，核对资源与放置无重复 |
 
 ### 8.2 故障矩阵
@@ -573,107 +597,75 @@ sequenceDiagram
 | 节点宕机/宿主故障 | 不可用 | `unreachable`，不自动摘除 | `partial` | 排除 |
 | manager 数据损坏 | 正常 | 不可用 | 不可用 | 拒绝；从备份恢复 |
 | 节点 JSON 损坏 | 局部不可用 | facts/心跳异常 | `partial` | 隔离该节点 |
-| 时钟偏移 | 正常 | 告警；`lastSeen` 用 manager 接收时刻 | 事件时间不可排序 | 断言 TTL 容差 ±60s |
+| 时钟偏移 | 正常 | 告警；`lastSeen` 用 manager 接收时刻 | 事件时间不可排序 | 核对两端时钟和令牌有效期 |
 
 ### 8.3 对实现方式的硬性要求
 
 1. 节点不得反向依赖 manager：P1 只有 manager 拉取；P2 心跳是可选、尽力而为，manager 不可达时节点不得重试阻塞或改变本地行为。
 2. manager 不读写节点配置文件、不直连 libvirt、不共享节点存储；所有动作经节点 API。
 3. 节点对 manager 的每次调用照常审计（`token:<name>` + requestId），manager 身份不是豁免。
-4. 多进程部署（PolarStar 与节点、或多个节点进程）必须使用不同配置目录与数据目录，禁止共享 `<conf>` 并发写（延续 `docs/architecture.md:428-430`）；仅形态 A 的单进程 `-role=both` 允许同一 `<conf>`，管理面状态放在其 `cluster/` 子目录。
+4. 每个进程使用独立的配置和数据目录。仅同进程的内嵌管理面使用节点的 `<conf>`，见[架构说明](architecture.md#4-核心资源与持久化)。
 5. 节点提供本地破窗管理（本地 admin 登录 / `LIGHTSTAR_BREAK_GLASS`），manager 不可用时运维仍能接管。
 
 ## 9. 身份、权限与信任
 
-### 9.1 现状问题
+### 9.1 两端各自管理账号
 
-| # | 问题 | 后果 |
+PolarStar 用户只在管理面登录并获得资源权限。管理面调用每台 LightStar 时使用
+该节点签发的 Admin Token。节点保留自己的用户、角色、会话和权限设置。
+两端同名账号没有隐含关联。直连 LightStar 只受本地权限约束。
+
+### 9.2 身份与凭据
+
+| 调用路径 | 凭据 | 授权和审计 |
 | --- | --- | --- |
-| W2 | 共享人类管理员身份 | 节点无法区分「manager 代理」与「管理员本人」，审计不可归因 |
-| W4 | 先以管理员取全量、再事后过滤 | 过滤是授权逻辑的第二实现，漏过滤即越权；节点完全信任 manager（confused deputy） |
-| W5 | scope 只在 v1 handler 生效 | admin 拥有的窄 scope token 在既有 `/api/*` 路径上等同管理员 |
-| W6 | 无节点身份/能力/健康 | 不可达是黑盒，无法编排升级与故障 |
-| W7 | guest 授权是 manager 用户文件里的字符串 | 节点不参与终审，跨节点越权面不可控 |
+| 用户或 CI → PolarStar | 管理面会话或令牌 | 管理面校验调用者、节点、对象与动作，记录实际操作者 |
+| PolarStar → LightStar | 每节点独立的 Admin Token | 节点验证本地管理员凭据，检查执行条件，记录本地凭据和操作结果 |
+| 本地用户 → LightStar | 节点会话或令牌 | 节点按自己的规则处理，与 PolarStar 的共享和归属无关 |
 
-### 9.2 三层身份
+### 9.3 管理面 scope 与节点 Admin Token
 
-| 层 | 存放 | 作用 | 生命周期 |
-| --- | --- | --- | --- |
-| 用户身份 | 只在 manager 用户/Token 库（节点不复制用户库） | manager 认证后签发断言；审计 actor | 现有用户/Token 生命周期 |
-| 节点服务身份 | 每节点一个 service account（如 `fleet-manager`），token 存节点 `tokens.json`，manager 侧加密保存 | manager→node 的读取、代理与生命周期调用 | 注册时创建，独立吊销，180 天轮换 |
-| 节点本地账号 | 节点 `auth.json` | manager 不可用/被攻破时的破窗运维 | 现有；P2 起仅保留 admin/破窗语义 |
+`cluster:r`、`cluster:rw`、`env:rw` 等只在管理面生效。管理面调用节点时不能
+转发调用者的认证头或 Cookie，也不能把这些 scope 换算成节点用户权限。
+标准接入使用由目标节点管理员签发且具备 `admin` scope 的 Bearer Token。
+仅有 `node-service` 权限组或旧协议 Basic 凭据时会被拒绝，详见
+[API 权限设计](api-permissions.md#7-双层授权与代理模型)。
 
-### 9.3 service token 与 scope
+### 9.4 代理与审计
 
-节点新增联邦面 `/api/v1/node/*`，由 service account 的 token 访问，显式校验 scope；**不复用节点既有 `/api` 的按角色放行**：
+PolarStar 在调用前校验请求方法、目标路径、节点状态和资源标识，拒绝未授权请求。
+聚合查询还要过滤结果，控制台和 WebSSH 需要校验具体实例或目标地址。
+管理面记录用户、操作和结果。节点只记录本地执行身份。请求 ID 可关联两端审计，
+不得用于授权。
 
-| scope | 允许 | 说明 |
-| --- | --- | --- |
-| `node:identity:r` | 读节点身份、版本、能力、bootId | 注册/心跳/升级前检查 |
-| `node:facts:r` | 读 hyper/statics/实例摘要、网络/存储/健康 | 聚合读；不含磁盘内容 |
-| `node:instances:r` | 读实例列表与详情 | manager 粗过滤；节点按断言 actor 二次过滤 |
-| `node:instances:rw` | 代用户执行实例动作 | 高危动作另受节点本地策略限制 |
-| `node:events:r` | 读事件流与审计摘要 | 集群事件、对账 |
-| `node:evidence:r` | 读 bundle manifest/摘要 | 内容仍按实例归属授权 |
-| `node:lifecycle:rw` | 接收 drain/maintenance/rotate 指令 | 仅集群控制路径 |
-| `node:grants:rw` | 应用 manager 签名的授权快照 | 版本号必须单调 |
-| `node:proxy:r` | 只读代理节点 API（P1 过渡） | P2 起由断言与节点终审收敛 |
+### 9.5 资源归属
 
-当前 MVP 已实现的节点联邦 scope 为 `node:identity:r`、`node:facts:r`、`node:instances:r/rw`、`node:networks:r/rw`、`node:datastores:r/rw`、`node:catalog:r`；PolarStar Catalog 通过节点代理读取/管理模板、镜像和部署密钥，因此 `node-service` 预设还包含 `template:r/rw`、`image:r/rw`、`secret:r/rw`。Catalog 列表由 manager 聚合：`/api/v1/cluster/templates`、`/images`、`/secrets`、`/node-tasks`，每条记录带 `node`，因此 UI 不需要节点过滤。创建节点 service token 时可用权限组 `node-service` 一次授予全部（`starctl token create <name> --scope node-service --expires 720h`）。存储池与存储卷删除使用其中的 `node:datastores:rw`（`DELETE /api/v1/node/datastores/{name}`、`DELETE /api/v1/node/datastores/{name}/volumes/{volume}`），目前只由集群页的批量删除调用。升级前签发的节点 service token 缺少新增 scope（含 Catalog 的 `secret:r/rw` 等）时需要重新签发并更新管理面登记；否则管理面转发 Catalog/存储写操作时节点会返回 401/403，管理面显示 `node rejected the service token`。guest/network 的批量操作沿用 token 已有的 `node:instances:rw`/`node:networks:rw`，无需轮换。
+实例归属按 `(node, UUID)` 关联，其他资源按类型、节点和资源标识关联。
+环境参数和部署独立保存各自的访问策略。管理面变更 owner、公开或定向共享时，
+不修改节点用户、权限文件或本地实例归属。缺少可信映射时普通用户不能靠节点
+同名账号获得权限。
 
-每节点独立 token，只在该节点有效，泄露不横向扩散；管理面侧用现有 `secret.key` 机制加密保存。节点审计记录 `token:<name>`，`GET /api/v1/token/self` 可自检（既有能力）。
+### 9.6 风险与验证
 
-**P1 现实约束**：节点既有 `/api/*` 仍按角色放行（`pkg/http/server.go:292`），`HasScope` 只在 v1 handler 生效，因此 P1 的 service token 在透传路径上实际等价 admin；`node:*` scope 只对新增 `/api/v1/node/*` 联邦面生效。把既有路径 scope 化列为 P2 交付与验收（见 R13）。
+| 场景 | 设计要求 |
+| --- | --- |
+| 聚合读取超出用户可见范围 | 管理面在返回前逐项过滤，普通用户不能绕过聚合路径读取整个集合 |
+| 用户指定其他节点或同名实例 | 校验目标节点、UUID 与资源映射，拒绝时不发出对应节点操作 |
+| 凭据泄露或节点失陷 | 隔离受影响节点，撤销并轮换对应令牌，核查两端审计 |
+| 管理面失陷 | 所有登记凭据均需核查和轮换。保留节点独立的本地审计和运维入口 |
+| 内嵌部署的旧共享账号 | 重新建立管理面账号，核对存量归属和待撤销的节点凭据，验证跨端凭据不能复用 |
 
-用户 token（管理面侧）使用 `cluster:r` / `cluster:rw` 访问 `/api/v1/nodes/*` 与 `/api/v1/cluster/*`；节点 service token 不使用这两个 scope。
+### 9.7 传输与保存
 
-**2026-12-13 落地**：管理面授权已按此实现——`GET/HEAD` 需要 `cluster:r`，写操作需要 `cluster:rw`（`admin` scope 或管理员会话仍然全量放行）；预设组 `cluster-read`（展开为 `cluster:r`）与 `cluster-write`（`cluster:r`+`cluster:rw`）可用于 `starctl token create --scope cluster-read`。每条集群响应带 `X-LightStar-Request-Id` 与 `Cache-Control: no-store`。管理面用户 token 与节点 service token 仍是两套独立凭据。
-  - **角色隔离**：`cluster:*` 是 PolarStar 专用 scope；PolarStar 的 Token API 在 10011 的 `/api/v1/token`，节点 10010 的 Token API 拒绝 `cluster:*`，节点 Dashboard 的 Token 页面不显示 cluster 预设组；PolarStar Token API 同样拒绝节点侧 scope（`instance:*`、`node:*` 等）。因此创建管理面 CI token 必须指向 10011，而不是节点。
+管理面访问节点应使用 HTTPS 并校验证书，可通过 `-cluster:ca` 指定 CA。
+节点令牌由管理面加密保存在 `cluster/nodes.json`，依赖 `cluster/cluster.key`。
+凭据不得返回客户端或写入日志。连接地址限定为已登记节点，禁止递归代理。
 
-### 9.4 用户身份断言
+### 9.8 升级和归属核对
 
-推荐**签名头**（无状态、不回调 manager）：
-
-- 方案 A（推荐）：管理面用 Ed25519 对 `{ver, actor, role, actionClass, node, requestId, iat, exp, jti, managerEpoch}` 签名，头名 `X-LightStar-Assertion`；节点持公钥校验。
-- 方案 B（否决）：节点回调 manager introspect——manager 不可达则远程用户不可用，与自治冲突。
-- 方案 C（仅破窗）：每节点建用户——凭据扩散、轮换成本高，不作为长期方案。
-
-约束：TTL ≤ 120s（写路径 ≤ 60s）；`aud` 绑定单节点；`jti` 短期缓存防重放；断言携带 `managerEpoch`，节点持久化已见最大值并拒绝更低值（fencing）；断言只给「粗级别 + actor」，**具体实例归属仍由节点本地元数据/授权快照终审**。节点侧 `LIGHTSTAR_ACTOR_ASSERTION=off|warn|enforce` 用于灰度与回滚。
-
-两个 epoch 必须区分：`managerEpoch` 是**管理面写入代**（HA 选主或从备份恢复时递增；节点侧 `manager-epoch.json` 持久化已见最大值，重置需本地 `allow-epoch-reset` + 强审计）；`nodeJoinEpoch` 是**节点身份代**（重新加入/重装时递增，旧凭据与授权快照作废）。
-
-### 9.5 实例归属与统一授权
-
-- 授权键统一为全局形式 `node/uuid`；不带节点前缀的历史 `uuid` 视为 `localhost/uuid`（本地节点）。
-- **权限写入口只在 manager**（Dashboard/API），生成带版本号的授权集；节点保存 manager 签名的**授权快照** `grants.json`（`version/issuedAt/expires/signature`），用于本地终审，以及 manager 不可达时按快照继续既有访问。
-- 快照下发：管理面 `POST /api/v1/node/grants`（签名 + 版本），节点校验签名与版本单调后原子替换；节点 `GET /api/v1/node/grants` 供对账。撤销时管理面递增版本并推送，节点拒绝旧版本；在线 SLO ≤30s。分区期间撤销无法生效，节点保留既有授权并标记 `partitionGrace=true`（显式取舍；备选「分区即全部失效」可用性过差）。
-- 本地部署（无 manager）继续使用 `auth.json:Instances`，语义不变。
-
-### 9.6 威胁模型
-
-| 威胁 | 场景 | 处置 |
-| --- | --- | --- |
-| 伪造身份 | 自造断言/头 | 签名 + aud + TTL + jti + epoch；节点拒绝未签名请求 |
-| 凭据泄露 | manager 磁盘/备份泄露 token | 每节点独立、最小 scope、加密、180d 轮换、异常告警即吊销 |
-| 重放 | 抓包重发写请求 | HTTPS/mTLS + 短 TTL + jti + 幂等键 + epoch |
-| manager 被攻破 | 拿到断言私钥 + 全部 token | 节点危险操作本地策略/二次确认；破窗停用断言；全量轮换；节点本地审计不可改写 |
-| 节点被攻破 | root on node | 影响限于该节点；manager 标记 `quarantined`、撤 token、证据失格；重新加入需新 token + 管理员确认 |
-| 越权读其他节点实例 | 构造 node 参数/UUID | 断言 `aud` 单节点 + 节点终审 + manager 粗过滤双层 |
-| 跨节点伪造审计 | 篡改 manager 汇总 | 节点 append-only 审计 + `requestId` 对账 + 外部日志 sink |
-| 代理环/SSRF | 节点 URL 指向自身或 manager | 拒绝自指/回环、代理深度=1、URL 白名单、禁止明文 HTTP（生产） |
-
-### 9.7 传输安全
-
-- manager→node 默认校验证书：系统根证书或 `-cluster:ca` 指定集群 CA；**移除 `InsecureSkipVerify` 默认值**。
-- 生产禁止 `http://` 节点 URL；仅 `localhost` 开发模式可显式放行。
-- 可选 mTLS（P2–P3）：每节点证书 SAN=节点名，manager 用集群 CA 签发的客户端证书，节点校验「证书 + 断言」双因子。
-- 断言密钥轮换：P3 双 key 重叠 ≥ 2× 心跳周期；节点同时接受新旧公钥，旧 key 到期后拒绝。
-
-### 9.8 迁移路径（可回滚）
-
-1. **P1**：管理面不读取旧版远程节点配置；升级后的节点由管理员以一次性 Basic 调用 `POST /api/v1/node/migrate-credential`，节点创建 `fleet-manager` service account 并一次性返回 token；管理面加密保存 token。2.0.1 节点没有该接口，只能手工登记为 `legacy_basic` 只读节点或先升级。回滚 = 删除 `nodes.json` 并吊销 service token；节点本地管理员仍可破窗运维。
-2. **P2**：`dual` 下逐步启用注册/心跳/断言；`off→warn→enforce` 灰度。回滚 = 切回 `warn`，manager 停止发送断言，节点回落本地策略（仅管理员可写）。
-3. **P3**：mTLS/双 key 轮换 + 只读副本 + 租约。回滚 = 关闭副本与租约，退回单 manager。
+内嵌管理面独立加载 `<conf>/cluster/manager/` 下的用户、令牌、会话、审计和 Agent 认证。
+旧部署按管理面归属、节点和 UUID 核实，成员引导还要匹配环境标签。
+未认领资源默认由管理员管理。具体步骤见[身份隔离与升级](data-model.md#身份隔离与升级)。
 
 ## 10. 跨节点任务与事件
 
@@ -745,11 +737,11 @@ data: {"id":"ce-1043","seq":1043,"type":"instance.ready","time":"...",
 ### 11.1 集群健康与状态事件
 
 - `GET /api/v1/cluster/health`（admin）：汇总 + 每节点 `{name, state, lastSeen, version, capabilities, capacity, draining, untrusted, lastError}`；UI 显示 `partial/degraded` 横幅与「最后成功时间」。
-- 状态事件（manager 事件总线，带集群 `seq` 与 `node` 字段）：`node.registered`、`node.ready`、`node.degraded`、`node.unreachable`、`node.drained`、`node.maintenance.enter/exit`、`node.quarantined`、`node.removed`、`node.credential.rotated`、`grant.snapshot.applied`、`assertion.rejected`、`breaker.open/close`、`reconcile.mismatch`。
+- 状态事件（manager 事件总线，带集群 `seq` 与 `node` 字段）：`node.registered`、`node.ready`、`node.degraded`、`node.unreachable`、`node.drained`、`node.maintenance.enter/exit`、`node.quarantined`、`node.removed`、`node.credential.rotated`、`breaker.open/close`、`reconcile.mismatch`。
 
 ### 11.2 审计
 
-- manager 记录代理写（现有 `node` 字段）+ `requestId`、`actor`、`onBehalfOf`、`managerEpoch`（`requestId` + `node` 已随 2026-12-13 P1 落地，其余字段随 P2 断言与 HA 补齐）；节点记录断言 actor / token、`requestId`、动作、结果（本地 append-only），两端按 `requestId` 对账。
+- PolarStar 记录请求 ID、实际操作者、目标节点和动作。LightStar 按节点调用凭据审计，使用请求 ID 关联，不接收管理面用户身份。
 - 补齐现状缺口（2026-12-13 已落地）：`/ext/ws/tcp` 与 `/ext/ws/proxy` 的代理尝试现已记录（用户、目标、节点、结果）；集群 API 响应统一 `Cache-Control: no-store`。
 - 禁止记录密码、service token 明文、bundle 内容；日志字段统一 `node/state/requestId/actor/token/managerEpoch`。
 
@@ -782,10 +774,10 @@ data: {"id":"ce-1043","seq":1043,"type":"instance.ready","time":"...",
 | 数据 | 属性 | 备份/恢复 |
 | --- | --- | --- |
 | `cluster/nodes.json` | 集群权威 | 15min 快照 + 变更 journal 外送；RPO ≤1min；恢复后逐节点校验 token |
-| 节点 service token | 集群权威（加密） | 随注册表备份；与 `secret.key` 成对；泄露后全量轮换 |
-| 授权记录/索引 | manager 权威，节点持签名快照 | 随注册表备份；恢复后向节点推送版本 |
+| 节点 Admin Token | 每节点独立，管理面加密保存 | 随注册表和 `cluster/cluster.key` 备份，泄露后轮换受影响的凭据 |
+| 资源归属与可见性 | PolarStar 权威 | 随管理面一起备份，恢复时核对资源 UUID |
 | `placements.json` | 派生（TTL） | 不备份；重启后按节点事实对账 |
-| 集群任务索引 | 派生 | 不备份；向节点 `tasks.json` 对账 |
+| 集群任务 | PolarStar 保存 | 随管理面备份，重启后核对中断任务的实际执行结果 |
 | manager 审计 | manager 权威 | 每日外送日志 sink；与节点审计 `requestId` 对账 |
 
 恢复演练验收：空 manager 从快照 + journal 恢复后，全部节点仍可本地服务；聚合读恢复；无重复放置；审计缺口可解释。
@@ -794,17 +786,17 @@ data: {"id":"ce-1043","seq":1043,"type":"instance.ready","time":"...",
 
 ### 13.1 P1：统一只读 + 去密码（约 1–1.5 人月）
 
-> 第一刀是[多节点管理 MVP](multi-node-mvp.md)：只读集群视图 + PolarStar 最小进程 + service token，约 23 人日；截至 2026-12-12 已实现并部署到 100.100.5.254——PolarStar 以独立容器/进程监听 `10011`（独立配置/用户库/注册表与独立 Dashboard），节点监听 `10010` 只保留节点功能；已支持 guest/network 的创建与生命周期管理。落地范围、验收与回滚见该文档 §11，本文 P1 的其余项（放置/身份委托/HA）在其后交付。
+> 第一刀是[多节点管理 MVP](multi-node-mvp.md)：只读集群视图 + PolarStar 最小进程 + service token，约 23 人日；截至 2026-12-12 已实现并部署到 100.100.5.254——PolarStar 以独立容器/进程监听 `10011`（独立配置/用户库/注册表与独立 Dashboard），节点监听 `10010` 只保留节点功能；已支持 guest/network 的创建与生命周期管理。落地范围、验收与回滚见该文档 §11，本文 P1 的其余项（放置/身份隔离/HA）在其后交付。
 
-- 交付：PolarStar 作为独立组件交付（独立二进制/镜像 `cmd/polarstar`，含 **role 门禁**：跳过 autostart/storage/network/metrics/libvirt，保留 tasks/evidence/event/cluster；`-role=manager` 为同契约轻量形态）；`cluster/` 注册表与手工节点登记（含 `legacy_basic` 只读接入）；节点 `identity/facts`、service token 与 scope；管理面聚合读（instances/networks/datastores/images/templates/environments/health）与 `partial` 契约；代理超时/并发上限/环检测；集群健康页；审计补 WS。
+- 独立的 `cmd/polarstar` 提供节点登记、探测、聚合读、代理与集群健康页。节点提供身份和事实接口。旧式 Basic 记录需要更新凭据。
 - 先行子项（独立 PR，不依赖多节点功能）：TLS 默认校验（D10）。
-- 关键取舍：先读后写；节点本地授权逻辑不动；`legacy_basic` 节点以 `legacy:true` 只读降级；P1 的 service token 在既有 `/api/*` 透传路径上仍等价 admin（W5，残余风险 R13），`node:*` scope 只对新联邦面生效，P2 切断言后收回。
+- P1 早期曾支持旧式 Basic 和有限权限令牌，现行接入要求见 §9。
 - 回滚：删 `nodes.json`；吊销 service token；节点继续以单节点方式独立运行。
-- 验收（设计级）：A1/A2/A4/A7 成立；PolarStar 在无 libvirt 环境可启动并只做控制面；聚合读对不可达节点返回 `partial` 不伪造；管理面任何文件无明文密码（自动检查）；token 吊销 ≤1 请求生效；不读取旧版远程节点配置；2.0.1 节点以 `legacy_basic` 只读接入不报错。
+- 验收（设计级）：A1/A2/A4/A7 成立；PolarStar 在无 libvirt 环境可启动并只做控制面；聚合读对不可达节点返回 `partial` 不伪造；管理面任何文件无明文密码（自动检查）；token 吊销 ≤1 请求生效；不读取旧版远程节点配置；旧版节点升级后使用 Admin Token 接入。
 
 #### 13.1.1 P1 落地状态（2026-12-13）
 
-> 截至 2026-12-13 的实际落地，范围以代码为准；本节只记录 P1，P2/P3 尚未开始。
+> 本节记录 2026-12-13 的历史实现。旧式 Basic 接入已停用，现行权限要求见 §9。
 
 已落地：
 
@@ -816,7 +808,7 @@ data: {"id":"ce-1043","seq":1043,"type":"instance.ready","time":"...",
 - **通用写代理**：`ANY /api/v1/nodes/{node}/proxy/api/...`、`/proxy/ext/...` 原样透传；`Idempotency-Key` 透传、注入 `X-LightStar-Request-Id`、service token 鉴权、节点错误映射、深度=1 环检测；WebSocket 路径仍走专用路由。
 - **探测语义对齐设计**：`lastSeen < 90s` 为 `ready`；`lastSeen ≥ 90s` 且连续失败 <3 次为 `degraded`；连续 3 次失败为 `unreachable`。
 - **审计**：manager 历史记录带 `requestId` + `node`；WebSocket 控制台/SSH 代理尝试纳入审计；集群 API 响应统一 `Cache-Control: no-store`。
-- **通用代理解锁剩余节点写 API**：snapshots/devices/catalog/users/tasks/evidence 等节点 API 可经通用代理透传，不再逐个新增 typed 端点；实际授权仍由节点侧 service token 的 scope 决定。
+- **通用代理**仅对已通过管理面路径与资源授权的请求使用节点凭据，具体限制见[代理模型](api-permissions.md#7-双层授权与代理模型)。
 - **节点接入认证与按节点 TLS（第二批）**：`POST /api/v1/nodes` 支持 `authType`（`service_token`/`legacy_basic`）、`username`/`password`（仅 `legacy_basic`，加密存储、只写不回显）与按节点 `insecure`；`PATCH /api/v1/nodes/{node}` 可改 `insecure`/`authType`/凭据/`role`/`tenant`/`capacity`/`reserved`；`insecure` 只对 `https://` 节点生效，全局 `-cluster:insecure` 保留为实验兜底。
 - **`legacy_basic` 只读接入（2.0.1）**：legacy_basic 节点以 HTTP Basic 探测 `/api/health`（存活 + 版本），状态显示 `legacy`；不参与实例/网络/存储/环境聚合读（结果中按 `capability_missing` 计入 `partial`），通用代理只允许 `GET/HEAD` 且仅节点 `/api/` 路径，写返回 409 `node_read_only`；service_token 节点探测到联邦面 404 时也会降级为 `legacy` 并提示升级。
 - **facts 契约扩展（第二批）**：节点 `GET /api/v1/node/facts` 支持 `include=catalog,network,secrets`、`fresh`、`timeoutMs`；基础事实缓存 TTL 10s（实例仍 2s），可选块按请求采集；新增 CPU `model/threads/load5`、内存 `availableMiB/usedPercent`、存储 `path/poolState`、`network` 块（NIC 名称/MAC/MTU/链路/驱动，bridge 名称/网络/类型）、`catalog` 镜像/模板名与 `secrets` 仅名称；manager 侧补 `fetchedAt/ageMs/transport`（见 §6.2）。
@@ -828,13 +820,13 @@ P1 尚未交付：完整 CLI/Dashboard 覆盖收尾；能力协商扩展（更�
 
 实现位置：`pkg/http/api/cluster.go`、`pkg/http/api/cluster_proxy.go`、`pkg/http/api/cluster_cache.go`、`pkg/http/api/node_facts.go`、`pkg/service/cluster.go`、`pkg/service/tokens.go`、`pkg/http/cluster_ws.go`、`cmd/starctl/cluster.go` 与 `pkg/http/static/js/container/cluster.js`。
 
-### 13.2 P2：生命周期 + 身份委托 + 统一创建（约 2–3 人月）
+### 13.2 P2：生命周期 + 身份隔离 + 统一创建（约 2–3 人月）
 
 - **优先级**：P2 的第一个消费者是[多节点自动化与拓扑环境](automation-multi-node.md)的 Phase C（跨节点拓扑放置）。放置、集群任务/事件先按该文档 Phase C 的验收交付（拓扑成员跨节点落位、`ct-` 任务/事件可编排），再扩展到通用实例创建/任务场景；Phase A/B 的单成员与单节点多成员环境不等待 P2。
-- 交付：join token/自助注册/心跳/bootId；drain/undrain/maintenance/quarantine/remove/rejoin；凭据轮换；Ed25519 断言（off→warn→enforce）；授权快照与节点本地终审（读出过滤下沉）；节点侧幂等覆盖 environment/task（含重启后降级）；既有 `/api/*` 透传路径 scope 化；统一创建 + 放置 + `placements.json`；集群任务与事件；双审计对账。
-- 关键取舍：用户库不复制；断言只给粗级别；节点终审依赖快照版本；危险操作受节点本地策略限制；跨节点创建失败默认不回滚。
-- 回滚：`LIGHTSTAR_ACTOR_ASSERTION=warn/off`；关闭注册（撤 token）；回退手工登记。
-- 验收（设计级）：伪造/过期/低 epoch 断言被拒；join token 重放被拒；drain 后无新放置且既有实例不中断；manager 停止 24h 节点本地可用；manager 重启后任务/放置对账无重复；分区不产生第二个写者；审计 `requestId` 两端可对账；节点本地 `/api/*` 与 `/api/v1/*` 仍可用。
+- 交付：join token/自助注册/心跳/bootId；drain/undrain/maintenance/quarantine/remove/rejoin；凭据轮换；管理面对象授权与结果过滤；节点侧幂等覆盖 environment/task（含重启后降级）；既有 `/api/*` 透传路径 scope 化；统一创建 + 放置 + `placements.json`；集群任务与事件；双审计对账。
+- 两端独立管理账号和资源权限。用户授权在管理面完成，节点验证本地 Admin Token 与执行条件。
+- 回滚时可暂停注册，撤销相关凭据并恢复手工登记。禁止回退到转发用户令牌。
+- 验收（设计级）：同名账号不互相授权，失效的节点管理员令牌被拒；join token 重放被拒；drain 后无新放置且既有实例不中断；manager 停止 24h 节点本地可用；manager 重启后任务/放置对账无重复；分区不产生第二个写者；审计 `requestId` 两端可对账；节点本地 `/api/*` 与 `/api/v1/*` 仍可用。
 
 ### 13.3 P3：韧性与规模化（约 2–4 人月）
 
@@ -846,8 +838,8 @@ P1 尚未交付：完整 CLI/Dashboard 覆盖收尾；能力协商扩展（更�
 
 - 依赖：TLS 校验与节点 URL 环检测作为 **P1 先行子项**（独立 PR，可先合入）；它不依赖多节点功能。
 - **阶段编号映射**：本设计的 P1/P2/P3 与产品路线图的 Phase 1/2/3 不是同一编号——P1 是路线图 Phase 1 之后的增强（路线图 §2 已按 PolarStar 口径记录多节点能力，落地时同步细化）；P2 对应路线图 Phase 2 的多节点/HA 方向；P3 属 Phase 2 之后。落地时同步回写路线图 §2 现状表、§5.2 Out 列表与风险表。
-- P1 门禁：确认「可聚合资源」矩阵与 `partial` 字段评审通过；安全评审覆盖 W2–W7 的处置。
-- P2 门禁：断言/快照的密码学评审与渗透测试；节点危险操作策略评审；灰度与回滚演练。
+- P1 门禁：确认「可聚合资源」矩阵与 `partial` 字段评审通过；安全评审覆盖 §9.6 的风险。
+- P2 验收包括跨端权限隔离、节点令牌轮换、危险操作检查和回滚演练。
 - P3 门禁：故障演练（杀 leader、断网、时钟偏移、备份恢复、证书过期）全部通过；SLO 连续 30 天达标。
 
 ## 14. 风险与待决策项
@@ -858,26 +850,26 @@ P1 尚未交付：完整 CLI/Dashboard 覆盖收尾；能力协商扩展（更�
 | --- | --- | --- | --- |
 | R1 | manager 上的节点凭据泄露 | service token + 加密 + 每节点独立 + 轮换 + 审计 | P1 |
 | R2 | service token 泄露 | 最小 scope、180d 轮换、吊销、P3 mTLS | P1/P2 |
-| R3 | 断言密钥泄露 / 管理面被攻破 | 短 TTL + jti + aud + `managerEpoch`、危险操作节点本地策略、破窗停用、全量轮换 | P2/P3 |
+| R3 | 节点凭据泄露或管理面失陷 | 按节点撤销和轮换凭据，核对两端审计，保留独立的本地运维入口 | P2/P3 |
 | R4 | 节点被攻破 | `quarantined`、撤 token、证据失格、重新加入需确认 | P2 |
-| R5 | 跨节点越权读/写 | 断言 `aud` 单节点 + 节点终审 + manager 粗过滤双层 | P1/P2 |
+| R5 | 跨节点越权读写 | 管理面按节点、资源 ID 和动作授权，聚合结果逐项过滤 | P1/P2 |
 | R6 | 双主/脑裂（HA 或旧备份恢复） | 单写 + `managerEpoch` fencing + 节点持久最大 `managerEpoch` + 显式 `managerEpoch` reset；副本只读 | P3 |
 | R7 | 网络抖动被误判并摘除 | 不自动摘除；宽限期 + 告警；摘除需二次确认 | P1 |
 | R8 | manager 长期不可用 | 节点本地管理 + 破窗；远程写 fail-closed；SLO 声明 | P1/P2 |
 | R9 | fan-out 放大拖垮节点/manager | 并发上限、deadline、熔断、缓存/stale、批量分片 | P1 |
 | R10 | 升级/版本偏移导致误写 | 能力协商、N-1 窗口、drain 后升级、`capability_missing` | P2/P3 |
 | R11 | 授权迁移（`uuid`→`node/uuid`）歧义 | dual-read 迁移 + 一次性迁移报告；空列表=无权限 | P1 |
-| R12 | AITD/Sidecar 绕过管理面直连节点 | 节点仍要求 token/断言；约定只读 token；文档化 | P2 |
-| R13 | P1 期间 service token 在既有 `/api/*` 透传路径等价 admin | 最小权限只对新联邦面生效；P2 完成 scope 化并收回；审计告警 | P1 |
+| R12 | AITD/Sidecar 绕过管理面直连节点 | 节点仍要求 本地凭据；约定只读 token；文档化 | P2 |
+| R13 | 普通用户借用管理面的节点管理员权限 | 代理只允许已授权的动作和目标，覆盖 HTTP 和 WebSocket | P1 |
 
 ### 14.2 待决策（实现前需确认）
 
 1. 高危写（`destroy`/`undefine`/数据存储 `clean`/证据删除）是否必须节点本地二次确认，还是允许 manager 管理员在强审计下直接执行。
 2. 节点被攻破后历史证据/日志是否默认失格；恢复节点需要重装还是仅轮换凭据。
 3. manager 长期不可用期间，是否允许本地管理员临时接管远程用户授权。
-4. 授权权威位置：manager 写入口 + 节点快照终审（本设计推荐），还是允许节点本地规则覆盖 manager。
+4. 已确定用户授权只在管理面完成。存量归属映射的核验和迁移顺序见 §9.8。
 5. 2.x 是否接受「单 manager + 冷备」作为默认可用性等级，还是 P2 即要求主备。
-6. 2.0.1 节点的 `legacy_basic` 只读接入是否在 P2 后继续维护，还是要求升级后统一使用 service token。
+6. 旧节点升级后需重新验证注册表中的节点身份及管理员令牌。
 7. 审计保留期与是否强制外部日志 sink。
 8. AITD/Sidecar 是否允许每节点直连只读（推荐允许，需节点 token 与审计约定）。
 9. 跨节点授权是否支持组/标签级授予（当前只有用户/实例粒度）。
@@ -902,10 +894,8 @@ P1 尚未交付：完整 CLI/Dashboard 覆盖收尾；能力协商扩展（更�
 | POST | `/api/v1/node/admission` | 节点 | 无副作用放置预检 | 创建前判定，错误码稳定 |
 | POST | `/api/v1/node/heartbeat` | 节点 | 心跳（P2） | 尽力而为；`seq/bootId/容量/能力` |
 | POST | `/api/v1/node/register` | 节点 | 自助注册（P2） | join token 单次 + 幂等 |
-| GET | `/api/v1/node/grants` | 节点 | 读取当前授权快照版本/摘要 | `node:grants:rw` |
-| POST | `/api/v1/node/grants` | 节点 | 应用签名授权快照 | 验签 + 版本单调，旧版本拒绝 |
 | GET | `/api/v1/nodes` | manager | 注册表列表 | `?status=&role=&tenant=&label=`；`cluster:r` 只读可访问 |
-| POST | `/api/v1/nodes` | manager | 登记节点 | admin 或 `cluster:rw`；同名幂等；`authType=service_token` 带 token，`authType=legacy_basic` 带 username/password（只读） |
+| POST | `/api/v1/nodes` | manager | 登记节点 | admin 或 `cluster:rw`；同名幂等；`authType=service_token` 带目标节点 Admin Token |
 | GET | `/api/v1/nodes/{node}` | manager | 节点详情 | 凭据脱敏；含 `authType/legacy/insecure/role/tenant/capacity/reserved` |
 | PATCH | `/api/v1/nodes/{node}` | manager | url/token/labels/role/tenant/capacity/reserved/insecure/auth | admin 或 `cluster:rw`；改 url 触发重探测；`insecure` 仅对 https 且可显式传 false 关闭 |
 | DELETE | `/api/v1/nodes/{node}` | manager | 注销 | admin 或 `cluster:rw`；有实例 409；`?force` 仅移除注册 |
@@ -916,7 +906,7 @@ P1 尚未交付：完整 CLI/Dashboard 覆盖收尾；能力协商扩展（更�
 | POST | `/api/v1/cluster/join-token` | manager | 签发一次性 join token | admin；`{node,ttl≤24h,labels,rejoin}` |
 | GET | `/api/v1/nodes/{node}/facts` | manager | 事实（缓存 + 探测元数据） | `?fresh&include&timeoutMs`；manager 补 `fetchedAt/ageMs/transport` |
 | GET | `/api/v1/nodes/{node}/token` | manager | 节点 service token 的权限 | 转发节点 `/api/v1/token/self`；不含密钥；`legacy_basic` 或本地节点 409/400 `no_service_token` |
-| ANY | `/api/v1/nodes/{node}/proxy/api/...`、`.../proxy/ext/...` | manager | 透传节点 API | 幂等头原样；深度=1，禁环；`legacy_basic` 仅 `GET/HEAD` 且限 `/api/`；maintenance 拒写、quarantined 全拒 |
+| ANY | `/api/v1/nodes/{node}/proxy/api/...`、`.../proxy/ext/...` | manager | 透传节点 API | 幂等头原样；深度=1，禁环；拒绝 `legacy_basic`；maintenance 拒写、quarantined 全拒 |
 | GET | `/api/v1/cluster/health` | manager | 节点状态汇总 | 逐节点状态 |
 | GET | `/api/v1/cluster/instances` | manager | 聚合实例 | §6.3 参数 |
 | GET | `/api/v1/cluster/instances/{uuid}` | manager | UUID 跨节点解析 | 重复 → 409 |
@@ -934,22 +924,20 @@ P1 尚未交付：完整 CLI/Dashboard 覆盖收尾；能力协商扩展（更�
 
 节点本地 `/api/*` 与 `/api/v1/*` 保持原样；管理面不保留旧跨节点代理别名。
 
-manager 端点（`/api/v1/nodes*`、`/api/v1/cluster*`）接受管理员会话，或带 `cluster:r`（读）/`cluster:rw`（写）的用户 token（`admin` scope 全量放行）；节点联邦端点（`/api/v1/node/*`）仍使用节点 service token。集群响应统一带 `X-LightStar-Request-Id` 与 `Cache-Control: no-store`。
+manager 端点（`/api/v1/nodes*`、`/api/v1/cluster*`）接受管理员会话，或带 `cluster:r`（读）/`cluster:rw`（写）的用户 token（`admin` scope 全量放行）；节点联邦端点（`/api/v1/node/*`）由管理面使用节点 Admin Token 调用。集群响应统一带 `X-LightStar-Request-Id` 与 `Cache-Control: no-store`。
 
 ### B. 术语
 
 | 术语 | 含义 |
 | --- | --- |
 | node / manager | 自治节点 / 集群管理面角色 |
-| PolarStar | 管理面的中心化组件（独立进程/容器，推荐生产形态）；`-role=manager` 为同能力的内置角色 |
+| PolarStar | 管理面，可独立部署，也可通过 LightStar 的 `-cluster:listen` 内嵌启动 |
 | managerEpoch | 管理面写入代；HA 选主/恢复时递增，节点持久化已见最大值并拒绝更低值 |
-| nodeJoinEpoch | 节点身份代；重新加入/重装时递增，旧凭据与授权快照作废 |
+| nodeJoinEpoch | 节点身份代；重新加入/重装时递增，重新核实凭据和资源映射 |
 | 聚合读 | manager 并行读取多个节点并合并，允许 `partial` |
-| 路由写 | manager 将单次写原样转发到所属节点，不合成资源逻辑 |
+| 路由写 | 管理面完成授权后，使用目标节点的 Admin Token 路由单次写操作 |
 | 放置 | 在满足约束的节点中做确定性选择 |
 | admission | 节点侧无副作用的创建预检 |
-| 断言 | manager 签名的用户/动作短时声明，节点验签并终审 |
-| 授权快照 | manager 签发、节点本地保存的实例归属版本 |
 | 水位 | 每节点已处理事件 ID，用于续传与去重 |
 
 ### C. 与现有代码的映射（实现落点，仅设计定位）
@@ -959,8 +947,8 @@ manager 端点（`/api/v1/nodes*`、`/api/v1/cluster*`）接受管理员会话�
 | `pkg/service/cluster.go`、`pkg/schema/cluster.go` | 节点注册表、状态与聚合模型（`nodes.json`） |
 | `pkg/http/api/cluster_ops.go`、`pkg/http/api/node.go` | 管理面透传代理与聚合读；加超时、并发、环检测、TLS 校验 |
 | `pkg/http/api/node.go`、`pkg/http/api/cluster.go` | 节点联邦面 `/api/v1/node/*` 与管理面 `/api/v1/nodes`、`/api/v1/cluster` 资源 API |
-| 新增 `pkg/cluster/` | 注册表、放置、聚合读、断言、任务索引、事件水位 |
-| 新增 `cmd/polarstar` | 独立中心化组件：装配注册表/聚合读/放置/断言/任务与事件索引，复用 `pkg/cluster` 与服务层；不初始化 libvirt/存储/网络 |
+| 新增 `pkg/cluster/` | 注册表、放置、聚合读、资源授权、任务索引、事件水位 |
+| 新增 `cmd/polarstar` | 独立中心化组件：装配注册表/聚合读/放置/资源授权/任务与事件索引，复用 `pkg/cluster` 与服务层；不初始化 libvirt/存储/网络 |
 | 新增节点 `pkg/http/api/v1_node.go` | `identity/facts/admission/heartbeat/register` |
 | `pkg/http/api/v1.go` 与路由 | 注册 `cluster/*` 端点；能力声明与版本头 |
 | `pkg/http/audit.go`、`pkg/schema/history.go` | 增加 `requestId`/actor/epoch；补 WS 审计 |
@@ -974,5 +962,5 @@ manager 端点（`/api/v1/nodes*`、`/api/v1/cluster*`）接受管理员会话�
 - 产品目标与阶段以[产品路线图](product-roadmap.md)为准；本文是该路线图「多节点」议题的设计展开，落地时需回写路线图。
 - 上层 AI 控制循环与交付门禁见 [AI 原生测试与交付架构](ai-native-test-delivery.md)；本文只定义 manager 与节点之间的契约，不改变上层判定边界。
 - 部署步骤见[容器与迁移指南](../docker/README.zh-CN.md)、[二进制安装](../dist/README.zh-CN.md)与 [Kubernetes 示例](../deploy/k8s/README.zh-CN.md)；多节点部署落盘时需补充 PolarStar 的部署拓扑章节。
-- **边界变更声明**：本文把跨节点统一事实（聚合读）与放置（统一创建）实现在 LightStar 自带的管理面（PolarStar/manager）中，而当前 `docs/architecture.md` §1/§6/§8 描述为「由上层平台补齐、当前没有跨节点调度器」。这是有意变更，落地时需回写上述段落与 `docs/product-roadmap.md` §2 现状表、§5.2 Out 列表与风险表。
+- 聚合查询、选点与部署回收的当前范围见[架构说明](architecture.md#55-跨节点部署与回收)，用户授权边界见[认证与权限](architecture.md#6-认证与权限)。
 - AITD 侧需补一句：跨节点事实可由管理面聚合读提供，但 Guard 仍是每节点唯一写入口，判定边界不变。

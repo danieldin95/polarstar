@@ -28,7 +28,7 @@ func clusterEnvironmentFixture(t *testing.T) (*service.ClusterEnvironments, *htt
 	var created, deleted int32
 	var environments sync.Map
 	const prefix = "/api/v1/node/automation/environments/"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/node/automation/environments":
 			atomic.AddInt32(&created, 1)
@@ -37,6 +37,10 @@ func clusterEnvironmentFixture(t *testing.T) (*service.ClusterEnvironments, *htt
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+			if env.Owner != "" || env.Public {
+				t.Errorf("manager sent ACL to node: owner=%q public=%v", env.Owner, env.Public)
+			}
+			env.Owner = "node-only"
 			if strings.TrimSpace(env.Template) != "" && strings.TrimSpace(env.Image) != "" {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				writeTestJSON(t, w, map[string]interface{}{"error": map[string]string{
@@ -105,7 +109,7 @@ func TestClusterEnvironmentLifecycle(t *testing.T) {
 	for {
 		record, ok := store.Get("env-1")
 		if ok && record.State == "ready" {
-			if len(record.Members) != 1 || record.Members[0].Instance != "uuid-env-1" {
+			if record.Spec.Owner != record.Owner || len(record.Members) != 1 || record.Members[0].Instance != "uuid-env-1" {
 				t.Fatalf("record = %+v", record)
 			}
 			if owned, found := owners.GetResource(clusterResourceInstance, "node-a", "uuid-env-1"); !found ||
@@ -251,7 +255,7 @@ func TestClusterEnvironmentMultiMemberCreationCleansUp(t *testing.T) {
 	t.Cleanup(func() { service.SERVICE.ClusterEnvs = old })
 	var created, deleted []string
 	var calls sync.Mutex
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/node/automation/environments":
 			env := schema.Environment{}
@@ -272,7 +276,14 @@ func TestClusterEnvironmentMultiMemberCreationCleansUp(t *testing.T) {
 			env.Instance = "uuid-" + env.Name
 			env.InstanceName = env.Name
 			writeTestJSON(t, w, map[string]interface{}{"environment": env})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/automation/environments/lab-client":
+			writeTestJSON(t, w, environmentCreationResult{Environment: schema.Environment{
+				Name: "lab-client", Instance: "uuid-lab-client", InstanceName: "lab-client", Owner: "node-admin",
+			}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/node/automation/environments/"):
+			if r.URL.Query().Get("instance") != "uuid-lab-client" {
+				t.Error("rollback did not bind delete to the created instance")
+			}
 			calls.Lock()
 			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/api/v1/node/automation/environments/"))
 			calls.Unlock()
@@ -702,7 +713,7 @@ func TestClusterEnvironmentRetry(t *testing.T) {
 	var created, deleted []string
 	var calls sync.Mutex
 	failServer := true
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/node/automation/environments":
 			env := schema.Environment{}
@@ -724,6 +735,10 @@ func TestClusterEnvironmentRetry(t *testing.T) {
 			env.Instance = "uuid-" + env.Name
 			env.InstanceName = env.Name
 			writeTestJSON(t, w, map[string]interface{}{"environment": env})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/automation/environments/lab-client":
+			writeTestJSON(t, w, environmentCreationResult{Environment: schema.Environment{
+				Name: "lab-client", Instance: "uuid-lab-client", InstanceName: "lab-client", Owner: "node-only",
+			}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/node/automation/environments/"):
 			calls.Lock()
 			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/api/v1/node/automation/environments/"))

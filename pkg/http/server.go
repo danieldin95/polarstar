@@ -290,7 +290,7 @@ func (h *Server) History(user schema.User, r *http.Request, status int, body str
 			Node:      node,
 			RequestId: requestID,
 		}
-		service.SERVICE.History.Add(his)
+		api.RequestService(r).History.Add(his)
 	}
 }
 
@@ -342,8 +342,12 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 		return true
 	case newEnvPath && len(envParts) == 5 && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
 		return true
+	case newEnvPath && r.Method == http.MethodPut &&
+		((len(envParts) == 6 && envParts[5] == "visibility") ||
+			(len(envParts) == 8 && envParts[5] == "deployments" && envParts[7] == "visibility")):
+		return true
 	case newEnvPath && r.Method == http.MethodPost &&
-		((len(envParts) == 6 && (envParts[5] == "clone" || envParts[5] == "deployments")) ||
+		((len(envParts) == 6 && (envParts[5] == "clone" || envParts[5] == "placement" || envParts[5] == "deployments")) ||
 			(len(envParts) == 8 && envParts[5] == "deployments" &&
 				(envParts[7] == "retry" || envParts[7] == "renew"))):
 		return true
@@ -419,8 +423,7 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 		if h.IsAuth(w, r) {
 			user, _ := api.GetUser(r)
 			public := h.Filter(r)
-			// Embedded PolarStar shares the node's token store. Check both
-			// bearer and session scopes before role checks or cached reads.
+			// Check bearer and session scopes before role checks or cached reads.
 			// Console routes authenticate in their handlers despite Filter.
 			if user.Token != "" && (!public || r.URL.Path == "/ext/ws/graphics" || r.URL.Path == "/ui/console") &&
 				service.ValidateTokenScopesForRole(user.Scopes, h.clusterOnly) != nil {
@@ -479,6 +482,10 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 			// guest-allowed scopes and the subset rule; token identities already
 			// pass through tokenV1 and are checked by the same handler.
 			tokenSelf := managerGuestTokenSelfService(user, r, h.clusterOnly)
+			// A password login can change only the signed-in manager account.
+			// Keep role edits, admin resets and node permissions separate.
+			passwordSelf := h.clusterOnly && user.Type == "guest" && user.Token == "" &&
+				r.Method == http.MethodPut && r.URL.Path == "/api/user/"+user.Name+"/password"
 			// A guest password session may manage its own Codex auth (and the
 			// token self-service above) on the manager; the handlers enforce
 			// own-account access and the admin/cluster:rw exclusion.
@@ -493,7 +500,7 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 			// keeps its existing role/cluster-read allow list after the legacy
 			// token write gate.
 			if (user.Type == "admin" && !(legacyToken && !h.clusterOnly)) ||
-				legacyTokenOK || clusterRead || tokenV1 || tokenMeta || public || legacyGuest || tokenSelf || catalogAuthSelf || ownerSelf {
+				legacyTokenOK || clusterRead || tokenV1 || tokenMeta || public || legacyGuest || tokenSelf || passwordSelf || catalogAuthSelf || ownerSelf {
 				api.UpdateCookie(w, r, user)
 				if r.Method != http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/") {
 					// A write can change what any cached GET should return.
@@ -505,7 +512,7 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 				// cached /api/user list). Send token /api/user* reads straight
 				// to the handler.
 				tokenUserCache := user.Token != "" && strings.HasPrefix(r.URL.Path, "/api/user")
-				if !tokenUserCache && readCache.Serve(w, r, user.Name, next) {
+				if !h.clusterOnly && !tokenUserCache && readCache.Serve(w, r, user.Name, next) {
 					return
 				}
 				rw := &historyResponseWriter{ResponseWriter: w}

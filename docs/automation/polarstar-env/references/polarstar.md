@@ -53,7 +53,7 @@ JSON 文件路径。平台只接收请求体，客户机从 Git 获取代码，�
 
 ## 管理面调用
 
-SDK 类名为 `LightStar`。实例化时传入 PolarStar 根地址、管理面 token 和 `verify=True`。
+用 `from polar import Polar` 导入客户端。实例化时传入 PolarStar 根地址、管理面 token 和 `verify=True`。
 访问集群只用下表列出的路径。`environment_create()`、`environment_log_follow()` 和
 `wait_task()` 指向单节点 API，不适用于 `ct-` 任务。
 

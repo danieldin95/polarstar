@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
@@ -70,6 +71,55 @@ func withSession(router http.Handler, method, target string, cookie *http.Cookie
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	return w
+}
+
+func TestClusterGuestChangesOwnPassword(t *testing.T) {
+	router, cookie := clusterGuestFixture(t)
+	_, token, err := service.Manager.Tokens.Create("automation", "bob", []string{service.ScopeClusterR}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, body, bearer string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		} else {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d, want %d", method, path, w.Code, want)
+		}
+		return w
+	}
+	const entry = `id="polarstar-change-password"`
+	if !strings.Contains(call("GET", "/ui", "", "", 200).Body.String(), entry) ||
+		strings.Contains(call("GET", "/ui", "", token, 200).Body.String(), entry) {
+		t.Fatal("password action must be shown only to a password login")
+	}
+	const path = "/api/user/bob/password"
+	const change = `{"old":"bob-secret","new":"replacement"}`
+	call("PUT", "/api/user/admin/password", `{"old":"login-secret","new":"replacement"}`, "", 403)
+	call("PUT", "/api/user/bob", `{"type":"admin"}`, "", 403)
+	call("PUT", path, change, token, 403)
+	call("PUT", path, `{"old":"wrong","new":"replacement"}`, "", 400)
+	call("PUT", path, `{"old":"bob-secret","new":""}`, "", 400)
+	call("PUT", path, change, "", 200)
+	call("GET", "/api/me", "", "", 401)
+	call("GET", "/api/v1/token/self", "", token, 200)
+	for _, tc := range []struct {
+		name, pass string
+		valid      bool
+	}{
+		{"bob", "bob-secret", false}, {"bob", "replacement", true}, {"admin", "login-secret", true},
+	} {
+		if _, ok := service.Manager.Users.Authenticate(tc.name, tc.pass); ok != tc.valid {
+			t.Fatalf("unexpected authentication result for %s", tc.name)
+		}
+	}
 }
 
 // TestClusterGuestReadOnlyDashboard is the regression test for the reported

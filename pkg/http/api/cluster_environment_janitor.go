@@ -32,7 +32,7 @@ func clusterEnvironmentJanitorItems() []janitor.Item {
 			libstar.Warn("janitor: cluster environment %s has an invalid expiresAt %q", record.Name, record.ExpiresAt)
 			continue
 		}
-		items = append(items, janitor.Item{Kind: "environment", Name: record.Name, ExpiresAt: expires})
+		items = append(items, janitor.Item{Kind: "environment", Name: record.Name, Version: record.Version, ExpiresAt: expires})
 	}
 	return items
 }
@@ -41,12 +41,12 @@ func clusterEnvironmentJanitorItems() []janitor.Item {
 // node-local member and the manager record, through the manual delete path.
 func removeClusterEnvironmentItem(item janitor.Item) error {
 	record, ok := clusterEnvironmentStore().Get(item.Name)
-	if !ok {
-		return nil
+	if !ok || record.Version != item.Version {
+		return janitor.ErrSkipped
 	}
 	// The sweep may have collected this item just before a renewal.
 	if expires, err := time.Parse(time.RFC3339, record.ExpiresAt); err != nil || !expires.Equal(item.ExpiresAt) {
-		return nil
+		return janitor.ErrSkipped
 	}
 	if err := deleteClusterEnvironmentRecord(record); err != nil {
 		return err
@@ -111,13 +111,13 @@ func (Cluster) RenewClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusUnprocessableEntity, "invalid_ttl", err.Error())
 		return
 	}
-	if _, busy := clusterEnvironmentDeletes.LoadOrStore(name, true); busy {
+	if !deploymentOps.try(name) {
 		ErrorJson(w, http.StatusConflict, "environment_busy", errEnvironmentBusy.Error())
 		return
 	}
-	defer clusterEnvironmentDeletes.Delete(name)
+	defer deploymentOps.release(name)
 	current, found := clusterEnvironmentStore().Get(name)
-	if !found || current.TaskID != record.TaskID || current.Owner != record.Owner || current.State == "deleting" {
+	if !found || current.Version != record.Version || current.TaskID != record.TaskID || current.Owner != record.Owner || current.State == "deleting" {
 		ErrorJson(w, http.StatusConflict, "environment_busy", errEnvironmentBusy.Error())
 		return
 	}

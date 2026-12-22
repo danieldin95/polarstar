@@ -17,6 +17,8 @@ func TestClusterPerNodeInsecureTLS(t *testing.T) {
 	t.Cleanup(func() { SetClusterTLS("", false) })
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case nodeTokenSelfPath:
+			writeTestJSON(t, w, schema.ListToken{Scopes: []string{"admin"}})
 		case "/api/v1/node/identity":
 			writeTestJSON(t, w, schema.NodeIdentity{NodeID: "nid-tls", Capabilities: []string{"identity", "facts"}})
 		case "/api/v1/node/facts":
@@ -54,67 +56,29 @@ func TestClusterPerNodeInsecureTLS(t *testing.T) {
 	}
 }
 
-func TestClusterLegacyBasicProbeAndProxy(t *testing.T) {
+func TestClusterLegacyCredentialsRequireUpgrade(t *testing.T) {
 	password := v1Fixture(t)
 	cluster := clusterApiFixture(t)
 	router := federationRouter()
-
-	var authHeader string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authHeader = r.Header.Get("Authorization")
-		switch r.URL.Path {
-		case "/api/health":
-			writeTestJSON(t, w, map[string]string{"status": "ok", "version": "2.0.1", "commit": "old"})
-		case "/api/instance/uuid-1":
-			writeTestJSON(t, w, schema.Instance{UUID: "uuid-1", Name: "web-1", State: "running"})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-
+	server, calls := fakeFederationNode(t, nil)
 	injectNode(t, cluster, schema.ClusterNode{
 		Name: "node-legacy", URL: server.URL,
 		AuthType: schema.NodeAuthLegacyBasic, Username: "admin", Password: "pw",
-		Status: schema.NodeStatus{State: schema.NodeStateUnknown},
 	})
 	node, err := refreshNode("node-legacy")
-	if err != nil {
-		t.Fatalf("legacy probe: %v", err)
+	if err != nil || node.Status.State != schema.NodeStateLegacy || !strings.Contains(node.Status.Message, "admin token") {
+		t.Fatalf("legacy status = %+v, %v", node.Status, err)
 	}
-	if node.Status.State != schema.NodeStateLegacy || node.Version.Version != "2.0.1" {
-		t.Fatalf("legacy probe result = %+v / %+v", node.Status, node.Version)
+	for _, method := range []string{"GET", "POST"} {
+		w := serveAPI(router, basicRequest(method,
+			"http://lightstar/api/v1/nodes/node-legacy/proxy/api/instance/uuid-1", "admin", password, ""))
+		if w.Code != http.StatusBadGateway || decodeError(t, w.Body.String()).Error.Code != "node_auth" {
+			t.Fatalf("legacy proxy %s = %d %s", method, w.Code, w.Body.String())
+		}
 	}
-	if !strings.HasPrefix(authHeader, "Basic ") {
-		t.Fatalf("legacy probe auth = %q", authHeader)
-	}
-
-	// Reads pass through with the stored Basic credential.
-	w := serveAPI(router, basicRequest("GET",
-		"http://lightstar/api/v1/nodes/node-legacy/proxy/api/instance/uuid-1", "admin", password, ""))
-	if w.Code != http.StatusOK {
-		t.Fatalf("legacy proxy GET = %d %s", w.Code, w.Body.String())
-	}
-	if !strings.HasPrefix(authHeader, "Basic ") {
-		t.Fatalf("legacy proxy auth = %q", authHeader)
-	}
-	var instance schema.Instance
-	if err := json.Unmarshal(w.Body.Bytes(), &instance); err != nil {
-		t.Fatalf("decode proxied instance: %v", err)
-	}
-	if instance.Name != "web-1" || instance.UUID != "uuid-1" {
-		t.Fatalf("legacy proxied instance = %+v", instance)
-	}
-
-	// Legacy nodes are read-only.
-	w = serveAPI(router, basicRequest("POST",
-		"http://lightstar/api/v1/nodes/node-legacy/proxy/api/instance/uuid-1/action", "admin", password, "{}"))
-	if w.Code != http.StatusConflict || decodeError(t, w.Body.String()).Error.Code != "node_read_only" {
-		t.Fatalf("legacy proxy write = %d %s", w.Code, w.Body.String())
-	}
-
+	expectNoCapturedRequest(t, calls)
 	// Password never appears in API responses.
-	w = serveAPI(router, basicRequest("GET", "http://lightstar/api/v1/nodes/node-legacy", "admin", password, ""))
+	w := serveAPI(router, basicRequest("GET", "http://lightstar/api/v1/nodes/node-legacy", "admin", password, ""))
 	if w.Code != http.StatusOK {
 		t.Fatalf("legacy get = %d %s", w.Code, w.Body.String())
 	}

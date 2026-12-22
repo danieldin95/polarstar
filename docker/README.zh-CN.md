@@ -384,13 +384,13 @@ Compose 文件旁，在部署用的 `docker-compose.polarstar.yml` 中给现有�
 首次启动与节点登记：
 
 ```bash
-# 首次启动时入口脚本会从打包示例生成 /etc/polarstar/auth.json，随附管理员密码
-# 可直接登录：请在首次登录后立即修改。想与节点共用登录，就在首次启动前把节点
-# 的 conf/auth.json 拷过来。
+# 独立 PolarStar 使用 /etc/polarstar/auth.json。请设置独立密码。
+# 内嵌模式首次启动后，可在节点容器里设置管理面密码
+# docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 
-# 1. 在节点上创建一个带联邦权限的 service token。
+# 在节点上签发专用于该管理面的 Admin Token
 docker exec lightstar starctl token create polarstar-node \
-  --scope node-service --expires 720h
+  --scope admin --expires 720h
 
 # 2. 在管理面上登记一次。token 用上一步的输出；nodeId 由首次成功探测回填。
 docker exec polarstar starctl --url https://127.0.0.1:10011 \

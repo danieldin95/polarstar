@@ -9,6 +9,23 @@ libvirt 支撑的运行中 LightStar 服务器。它检查命令结果，并通�
 `tests/scenario.sh` 是入口，负责准备、清理和汇总。各项检查拆分在
 `tests/scenarios/{access,dashboard,bridge,datastore,network,guest}.sh` 中。
 
+## PolarStar 与 LightStar 并发回归
+
+在仓库根目录运行独立入口。可选参数为重复次数，默认运行一轮。
+
+```bash
+tests/scenarios/concurrency.sh 2
+```
+
+需要 Bash、Python 3 和支持 `-race` 的 Go 工具链（启用 CGO 并安装 C 编译器）。
+脚本先用 Go 竞态检测器检查虚机创建、环境删除与续期、过期回收、同文件下载、
+归属变更、快照隔离和写入失败回滚。LightStar 的虚拟化操作使用测试替身。
+随后在临时目录启动 PolarStar，向本机随机端口并发发送 HTTP 请求，验证同名创建、
+同版本编辑、公开与单人共享冲突，以及同名重建后拒绝旧写入，并核对磁盘内容。
+脚本退出时停止临时进程并清理目录。无需生产账号、注册节点或运行中的 libvirt。
+安装了 Node.js 22 或以上版本时，脚本还会检查控制台是否正确发送版本条件以及
+与旧接口的兼容性。缺少 Node.js 时只跳过这组检查。
+
 ## 自动化功能测试
 
 `tests/automation.sh` 是 `/api/v1` 自动化能力的入口，覆盖
@@ -34,7 +51,7 @@ libvirt 支撑的运行中 LightStar 服务器。它检查命令结果，并通�
 | `diagnostics.sh` | 客户机/环境诊断、日志索引与 sha256、持久化/运行态漂移、证据包采集/读取/删除与 forensics 别名 |
 | `cli.sh` | starctl 透传：token、镜像、模板、客户机、端口映射、Secret、环境 |
 | `upload.sh` | 本地 multipart 上传镜像、URL 预检（含回环/链路本地地址策略）与异步 URL 下载（需 `--image-url`） |
-| `sdk.sh` | 用 `python/lightstar`（`sdk_check.py`）对同一服务与夹具做冒烟 |
+| `sdk.sh` | 用 `python/polar`（`sdk_check.py`）对同一服务与夹具做冒烟 |
 | `gaps.sh` | 探测设计但未实现的接口并记为 SKIP |
 
 ### 运行
@@ -120,7 +137,7 @@ LightStar 宿主机上（默认只绑定 `127.0.0.1`）。
 | WebSSH 私钥登录 | 独立 Node 用例 | Ed25519/RSA 私钥解析（OpenSSH、PKCS#1、PKCS#8）、RFC 8032 向量、RSA 签名与 OpenSSL 逐字节一致（`rsa-sha2-256`/`ssh-rsa`）、独立解析生成的 userauth 报文并按 `session-id + request` 验签、拒绝公钥/带口令/ECDSA 密钥、页面加载登录卡片资源 |
 | starctl 透传 | `cli` | `version`、`health`、`token create/list/delete`、`image list`、`template create --network`/list/delete、`guest create --template/--label/--ssh-key`、show/list/wait/ssh/portmap add/list/remove、remove --force、`secret create/list/delete`、`environment list/show/ssh`（有 git 夹具时含 create/delete） |
 | 镜像上传与下载 | `upload` | 本地文件 multipart 上传到夹具数据存储（201、sha256/格式校验、重复 409、校验和不匹配 422 且不留文件），URL 预检（不可达 `reachable=false`，非 HTTP 422 `invalid_url`），异步下载任务（202 `taskId`；有 `--image-url` 时 `done` 且注册镜像，否则 422 `url_unreachable`），以及 `?purge=true` 删除数据存储文件 |
-| Python SDK | `sdk` | `python/lightstar` 对同一服务与夹具运行：健康检查、认证健康、token self（接口未部署时 SKIP）、夹具镜像/模板/实例列表、实例状态与 SSH bundle、环境/任务列表、audit 查询、v1 错误信封映射（404 `not_found`）；缺少 `python3` 或 `python/lightstar` 时整模块 SKIP |
+| Python SDK | `sdk` | `python/polar` 对同一服务与夹具运行：健康检查、认证健康、token self（接口未部署时 SKIP）、夹具镜像/模板/实例列表、实例状态与 SSH bundle、环境/任务列表、audit 查询、v1 错误信封映射（404 `not_found`）；缺少 `python3` 或 `python/polar` 时整模块 SKIP |
 | 环境事实 | `diagnostics`、`cli` | 诊断 `classifier/errorClass/stage/envSide/suggestedAction/capturedAt`；日志索引含 `sha256`/`size`/`url` 与 console 下载；漂移 `equal/changes/checks`；证据包 201（`snapshotId`/entries）、清单与条目下载、客户机列表、删除、`forensics` 别名；环境诊断/漂移带环境名 |
 | 尚未实现能力 | `gaps` | TTL 续期、janitor/`POST /api/v1/gc`、`GET /metrics`、`DELETE /api/v1/instance?label=...`、在线快照：各探测一次并始终记 SKIP，附实际 HTTP 状态 |
 
@@ -206,13 +223,14 @@ Deploy Key 在失败后仍会被清理。
 ### PolarStar 页面检查
 
 `tests/dashboard-polarstar.mjs` 用模拟管理面 API 加载独立的 PolarStar 页面，检查
-管理员写入口、管理面本地审计和只读 guest 外壳。管理员侧覆盖：当前页的行勾选与
+管理员写入口、管理面本地审计和 guest 账号对自有资源的操作。管理员侧覆盖当前页的行勾选与
 批量栏、创建/owner/删除弹窗、五个节点级页面（Guests、Networks、Datastores、
 Catalog、Environments）的详情页、按节点逐个下发以及部分失败汇总。需要
 Node.js 22+ 和 Chrome/Chromium：
 
 ```bash
 make test-polarstar
+node tests/dashboard-polarstar.mjs --guest-selection
 LIGHTSTAR_TEST_CHROME=/path/to/chromium node tests/dashboard-polarstar.mjs
 LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 make test-polarstar
 ```

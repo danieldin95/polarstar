@@ -77,7 +77,7 @@
 | 就绪与访问 | status（agent IP→DHCP 回退、SSH 探测）、SSH 接入信息、端口映射、WebSSH、noVNC 控制台 | `/api/v1/instance/{id}/status`、`/api/v1/instance/{id}/ssh`、`pkg/portmap/`、`pkg/http/ext.go` |
 | 事实层 | 诊断（errorClass/stage/envSide/suggestedAction）、日志索引与 SHA-256、配置漂移、证据包/forensics、事件水位（`Last-Event-ID`） | `pkg/diagnostics/`、`pkg/evidence/`、`pkg/event/`、`/api/v1/instance/{id}/{diagnostics,logs,diff,bundle}` |
 | 自动化语义 | labels、按名查询、`Idempotency-Key`（进程内）、批量创建、任务查询/清理 | `/api/v1/instance/batch`、`pkg/task/`、`pkg/http/api/idempotency.go` |
-| 交付配套 | `starctl`、Python SDK、Dashboard 自动化菜单、`docs/automation/SKILL.md` | `cmd/starctl/`、`python/lightstar/`、`docs/automation/` |
+| 交付配套 | `starctl`、Python SDK、Dashboard 自动化菜单、`docs/automation/SKILL.md` | `cmd/starctl/`、`python/polar/`、`docs/automation/` |
 
 ### 1.2 PolarStar 管理面（含未提交增量）
 
@@ -337,5 +337,5 @@
 
 - 基线：`HEAD 96ad7550`（2026-12-13，VERSION 2.0.2）+ 审计时约 69 项未提交改动；`v2.0.2` tag 为 `81ee4c24`，其后 44 个提交。
 - “已实现”= HEAD 中可运行且有路由/测试；“进行中”= 工作区未提交；“缺失”= 仓库无对应代码/路由/配置。
-- 主要证据：`pkg/http/api/*.go` 路由与 handler、`pkg/{task,event,metrics,portmap,cloudinit,bootstrap,diagnostics,evidence,service}/`、`cmd/starctl/`、`cmd/polarstar/`、`python/lightstar/client.py`、`tests/scenarios/automation/gaps.sh`、`docs/product-roadmap.md`、`docs/multi-node-management.md`、`docs/automation-multi-node.md`、`docs/automation/SKILL.md`。
+- 主要证据：`pkg/http/api/*.go` 路由与 handler、`pkg/{task,event,metrics,portmap,cloudinit,bootstrap,diagnostics,evidence,service}/`、`cmd/starctl/`、`cmd/polarstar/`、`python/polar/client.py`、`tests/scenarios/automation/gaps.sh`、`docs/product-roadmap.md`、`docs/multi-node-management.md`、`docs/automation-multi-node.md`、`docs/automation/SKILL.md`。
 - 本文只是能力分析，不代替设计文档；具体接口与数据模型在立项时按现有文档风格补设计。路线图与多节点设计中的历史状态以本文与代码核对结果为准。

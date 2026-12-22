@@ -195,16 +195,13 @@ Commands:
   cluster node list              list registered nodes and their probe state
   cluster node show <name>       show one node (localhost is the local node)
   cluster node add --name <n> --url <u> --token <t>
-        [--auth service_token|legacy_basic] [--username <u>] [--password <p>]
-        [--insecure] [--label k=v]
-                                 register a node; legacy_basic uses HTTP Basic and
-                                 is read-only, service_token uses a Bearer token
-  cluster node update <name> [--url <u>] [--token <t>] [--auth <type>]
-        [--username <u>] [--password <p>] [--insecure[=false]]
+        [--auth service_token] [--insecure] [--label k=v]
+                                 register with a LightStar admin token
+  cluster node update <name> [--url <u>] [--token <t>] [--auth service_token]
+        [--insecure[=false]]
         [--role <role>] [--tenant <tenant>] [--label k=v]
         [--capacity-cpu N] [--capacity-mem MiB] [--capacity-disk GiB]
-                                 change only the fields that are given; an empty
-                                 token/password keeps the stored credential
+                                 omit --token to keep the stored admin token
   cluster node remove <name> [--force]
                                  unregister a node (keeps the node's data);
                                  --force is required if it still has instances

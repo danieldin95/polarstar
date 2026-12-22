@@ -5,14 +5,19 @@
 package janitor
 
 import (
+	"errors"
 	"sort"
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/libstar"
 )
 
+// ErrSkipped means a planned removal no longer applies to the current resource.
+var ErrSkipped = errors.New("stale expiry snapshot")
+
 // Item is one reclaimable resource with its absolute expiry.
 type Item struct {
+	Version   string            `json:"-"`
 	Kind      string            `json:"kind"`
 	Name      string            `json:"name"`
 	Labels    map[string]string `json:"labels,omitempty"`
@@ -76,6 +81,9 @@ func (r Reaper) Sweep() Result {
 	}
 	for _, item := range Plan(r.clock(), r.Items()) {
 		if err := r.Remove(item); err != nil {
+			if errors.Is(err, ErrSkipped) {
+				continue
+			}
 			result.Failed = append(result.Failed, Failure{Item: item, Err: err})
 			continue
 		}

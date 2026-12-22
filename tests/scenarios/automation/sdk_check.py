@@ -34,18 +34,18 @@ def parse_args(argv):
 def main(argv=None):
     args = parse_args(argv or sys.argv[1:])
     try:
-        from lightstar import LightStar, LightStarError
+        from polar import Polar, PolarError
     except Exception as exc:  # pragma: no cover - import guard for the suite
         print("FAIL sdk import %s" % exc)
         return 1
 
-    client = LightStar(args.url, token=args.token, user=args.user,
-                       password=args.password, verify=args.verify)
+    client = Polar(args.url, token=args.token, user=args.user,
+                   password=args.password, verify=args.verify)
 
     def report(label, fn, skip_status=()):
         try:
             fn()
-        except LightStarError as err:
+        except PolarError as err:
             if err.status in skip_status:
                 print("SKIP %s (not deployed: HTTP %s)" % (label, err.status))
             else:
@@ -101,7 +101,7 @@ def main(argv=None):
     def missing_image():
         try:
             client.image("lt-sdk-missing")
-        except LightStarError as err:
+        except PolarError as err:
             assert err.status == 404 and err.code == "not_found", \
                 "status=%s code=%s" % (err.status, err.code)
             return

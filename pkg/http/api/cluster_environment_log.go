@@ -14,8 +14,13 @@ import (
 // ClusterEnvironmentLog exposes only the bootstrap transcript of a confirmed
 // managed member. Neither the node nor the guest ID comes from the caller.
 func (Cluster) ClusterEnvironmentLog(w http.ResponseWriter, r *http.Request) {
-	_, record, ok := requestedClusterEnvironment(w, r)
+	user, record, ok := requestedClusterEnvironment(w, r)
 	if !ok {
+		return
+	}
+	// A public deployment shares its status, never its guest transcript.
+	if !environmentAccessible(user, record.Owner, false, "", http.MethodGet) {
+		ErrorJson(w, http.StatusNotFound, "not_found", "cluster environment not found")
 		return
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
