@@ -130,17 +130,24 @@ function distributeItemStatus(item) {
     return match ? match[1].toLowerCase() : "";
 }
 
-// Only group equivalent resources returned by every node. Node-local fields
-// such as storage paths and creation dates can differ after distribution.
+// Distribution resolves a named network to a local bridge on each node.
+// Preserve NIC order and compare raw bridges only for unnamed networks.
+function templateNetworkIdentity(nic) {
+    return [nic.network || "", nic.network ? "" : nic.source, nic.model || "virtio",
+        nic.type, nic.vlan, nic.hostDev, nic.address, nic.ipaddr, nic.device];
+}
+
+// A group is a display shortcut. Keep different permissions, specifications
+// and image contents separate even when their names match.
 function catalogIdentity(tab, item) {
     const fields = [item.name, item.owner, !!item.public, item.sharedTo];
     if (tab === "secrets") {
         fields.push(item.type, item.fingerprint || item.publicKey);
     } else {
-        fields.push(item.arch, item.osFamily, item.defaultUser);
-        if (tab === "images") fields.push(item.sha256, item.size, item.format);
+        fields.push(item.arch, item.osFamily || "", item.defaultUser || "");
+        if (tab === "images") fields.push((item.sha256 || "").trim().toLowerCase(), item.size, item.format);
         else fields.push(item.image, item.version, item.defaultCpu, item.defaultMem, item.minDisk,
-            item.consolePasswordSet, item.interfaces);
+            !!item.consolePasswordSet, (item.interfaces || []).map(templateNetworkIdentity));
     }
     return JSON.stringify(fields);
 }
@@ -2826,7 +2833,7 @@ export class Catalog extends Container {
         }
         const grouped = new Map();
         for (const copies of groups.values()) {
-            if (copies.length !== this.catalogNodes.size) continue;
+            if (copies.length < 2 || (this.tab === "secrets" && copies.length !== this.catalogNodes.size)) continue;
             const nodes = new Set(copies.map(item => item.node));
             if (nodes.size !== copies.length || !copies.every(item => this.catalogNodes.has(item.node))) continue;
             for (const item of copies) grouped.set(item, copies);
@@ -2839,6 +2846,9 @@ export class Catalog extends Container {
     }
 
     renderGroup(copies, index) {
+        const coverage = copies.length === this.catalogNodes.size
+            ? I18N.i("resource all nodes") + " (" + copies.length + ")"
+            : I18N.i("resource node count").replace("{count}", copies.length);
         const cells = copies.map(item => this.row(item));
         const values = cells[0].slice(1).map((value, i) =>
             cells.every(row => row[i + 1] === value) ? value : I18N.i("resource varies"));
@@ -2847,7 +2857,7 @@ export class Catalog extends Container {
             <td class="text-nowrap"><button type="button" data-catalog-expand="${index}" aria-expanded="false"
                 aria-label="${escapeAttr(I18N.i("resource view nodes") + " · " + copies[0].name)}"
                 class="btn btn-link btn-sm p-0"><i class="bi bi-chevron-right" aria-hidden="true"></i>
-                ${escapeHtml(I18N.i("resource all nodes"))} (${copies.length})</button></td>
+                ${escapeHtml(coverage)}</button></td>
             ${values.map(value => `<td>${escapeHtml(value)}</td>`).join("")}
             ${this.actionable() ? "<td></td>" : ""}
         </tr>`;

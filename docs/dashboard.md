@@ -1308,10 +1308,13 @@ with five tabs: **Guest Templates**, **Image Library**, **Deploy Keys**,
 **Codex Auth** and **Task Center**
 (`#/catalog?tab=templates|images|secrets|auth|tasks`).
 
-The same template, image or key on every node appears in one row. Expand
-**All nodes** to inspect or manage individual copies. Fields such as storage
-locations may show **Varies by node**. Partial coverage, differing specifications
-or permissions, and incomplete or stale catalogs keep separate rows.
+Matching templates and images on multiple nodes appear in one row. Expand
+**All nodes** or the node count to inspect or manage each copy. Deploy keys
+are grouped only when present on every node. Templates match interfaces in
+order by network name, falling back to the bridge for unnamed networks.
+Different image digests, specifications or permissions keep rows separate.
+Storage locations and other local fields may show **Varies by node**.
+Incomplete or stale catalogs keep individual rows.
 Select all applies to eligible rows visible on the current page. Collapsing a
 group clears selections within it.
 

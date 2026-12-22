@@ -309,6 +309,7 @@ function replyCatalog(res, url, data) {
 const catalogNodes = process.argv.includes("--resource-nodes")
     ? Array.from({length: 11}, (_, i) => "node-" + (i + 1)) : null;
 let partialCatalog = false;
+let templateVariants = false;
 const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const pathname = url.pathname;
@@ -359,11 +360,20 @@ const server = createServer(async (req, res) => {
     if (catalogNodes && /^\/api\/v1\/cluster\/(templates|images|secrets)$/.test(pathname)) {
         const items = catalogNodes.flatMap((node, i) => {
             const base = {node, owner: "admin"};
-            if (pathname.endsWith("/templates")) return [{...base, name: "ubuntu", arch: "x86_64"}];
+            if (pathname.endsWith("/templates")) {
+                const template = {...base, name: "ubuntu", arch: "x86_64", image: "ubuntu-24.04",
+                    defaultCpu: 4, defaultMem: 4096, interfaces: [{network: "private", source: "virbr" + i, model: "virtio"}]};
+                if (!templateVariants || i >= 2) return [template];
+                return [template, {...template, name: "subset"},
+                    {...template, name: "raw", interfaces: [{source: "br" + i}]},
+                    {...template, name: "memory", defaultMem: i ? 8192 : 4096},
+                    {...template, name: "access", public: !!i},
+                    {...template, name: "network", interfaces: [{network: "net-" + i, source: "virbr0"}]}];
+            }
             if (pathname.endsWith("/images")) return [
                 {...base, name: "everywhere", arch: "x86_64", sha256: "same", datastore: "ssd-" + i},
                 {...base, name: "different", sha256: "digest-" + i},
-                ...(i < 10 ? [{...base, name: "image-v1", arch: "x86_64"}] : []),
+                ...(i < 10 ? [{...base, name: "image-v1", arch: "x86_64", sha256: i ? "abc123" : "ABC123"}] : []),
             ];
             return [
                 {...base, name: "ci-key", type: "ssh_deploy_key", fingerprint: "SHA256:ci"},
@@ -1650,14 +1660,34 @@ checks: try {
     }
 
     if (catalogNodes) {
+        templateVariants = true;
+        await evaluate("location.hash = '#/catalog?tab=templates'");
+        await waitFor("$('#catalog-body .catalog-group').length === 2");
+        await check("templates group by logical network while preserving raw bridges, specs and access", `
+            $('#catalog-body .catalog-group:first').text().includes('All nodes (11)') &&
+            $('#catalog-body .catalog-group:last').text().includes('2 nodes') &&
+            ['raw', 'memory', 'access', 'network'].every(name => $('#catalog-body tr[data-name=' + name + ']').length === 2) &&
+            !$('#catalog-body .catalog-group .js-select, #catalog-body .catalog-group [data-action]').length &&
+            $('#catalog-pager-info').text() === '1–10 / 10'`);
+        await click("#catalog-body [data-catalog-expand='0']");
+        await click("#catalog-body .catalog-copy[data-node=node-11] .js-catalog-detail");
+        await waitFor("$('#catalog-detail-modal.show').length && !$('#catalog-detail-modal').data('bs.modal')._isTransitioning");
+        await check("template details keep the selected node's bridge", `
+            $('#catalog-detail-body').text().includes('node-11') &&
+            $('#catalog-detail-body').text().includes('private · virbr10')`);
+        await click("#catalog-detail-close");
+        await waitFor("!$('#catalog-detail-modal:visible').length");
+        templateVariants = false;
         await evaluate("location.hash = '#/catalog?tab=images'");
-        await waitFor("$('#catalog-body [data-catalog-expand]').length");
-        await check("only identical all-node images collapse before pagination", `
-            $('#catalog-body .catalog-group').length === 1 &&
-            $('#catalog-body .catalog-group').text().includes('All nodes (11)') &&
+        await waitFor("$('#catalog-body .catalog-group:last').text().includes('image-v1')");
+        await check("matching images collapse before pagination and different digests stay separate", `
+            $('#catalog-body .catalog-group').length === 2 &&
+            $('#catalog-body .catalog-group:first').text().includes('All nodes (11)') &&
+            $('#catalog-body .catalog-group:last').text().includes('10 nodes') &&
+            $('#catalog-body tr[data-name=different]').length === 8 &&
             $('#catalog-body .catalog-group').text().includes('Varies by node') &&
             !$('#catalog-body .catalog-group .js-select, #catalog-body .catalog-group [data-action]').length &&
-            $('#catalog-pager-info').text() === '1–10 / 22'`);
+            $('#catalog-pager-info').text() === '1–10 / 13'`);
         await click("#catalog-body [data-catalog-expand]");
         await check("expanding restores all per-node controls", `
             $('#catalog-body .catalog-copy .js-select').length === 11 &&
