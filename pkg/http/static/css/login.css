@@ -121,14 +121,25 @@ body .container {
 
 .login button { letter-spacing: inherit; }
 
-.login header { position: relative; }
-#login #polarstar-theme {
-    position: absolute;
-    top: -4px;
-    right: 0;
-    width: 40px;
+.login header {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+}
+.login header p { grid-column: 1 / -1; }
+#login #polarstar-language, #login #polarstar-theme {
     height: 40px;
     color: var(--muted);
+}
+#login #polarstar-language {
+    padding: 0 5px;
+    font: 500 13px/1.2 var(--font-family-sans-serif);
+    border-radius: 6px;
+    white-space: nowrap;
+}
+#login #polarstar-language:hover { color: var(--ink); text-decoration: underline; }
+#login #polarstar-theme {
+    width: 40px;
     font-size: 16px;
     border-radius: 50%;
 }
@@ -139,8 +150,7 @@ body .container {
 .login h1 {
     font: 500 31px/1.16 var(--serif);
     letter-spacing: .025em;
-    padding-right: 40px;
-    margin: 0 0 5px;
+    margin: 0;
 }
 
 #login h1 a {

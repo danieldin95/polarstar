@@ -742,6 +742,12 @@ PolarStar defaults to the dark theme. Use the sun or moon button beside the
 account area to switch themes without leaving the page. The browser remembers
 the selection for the console and the PolarStar login page.
 
+Choose **简体中文** or **English** beside the theme button on the login page
+or in the console account menu. The login form keeps your input. Save any
+edits before switching in the console because it reloads the current page.
+PolarStar and LightStar on the same site share the browser's language choice.
+In the LightStar console, select **Preferences → Language and region** and save.
+
 The aggregated list pages (Guests, Networks, Datastores, Environments) show an
 **updated** timestamp and warn when data is partial: a yellow banner lists each
 unreachable node with its error code, and data served from the stale window adds

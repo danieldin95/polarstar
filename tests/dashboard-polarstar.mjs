@@ -313,6 +313,13 @@ let templateVariants = false;
 const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const pathname = url.pathname;
+    if (pathname === "/ui/login" || pathname === "/node/login") {
+        const file = pathname === "/ui/login" ? "polarstar-login.html" : "login.html";
+        const html = await readFile(resolve(root, "ui", file), "utf8");
+        res.writeHead(200, {"Content-Type": "text/html; charset=utf-8"});
+        res.end(html.replace(/{{ if ne \.Error "" }}[\s\S]*?{{ end }}/, ""));
+        return;
+    }
     // The guest scenario loads the same shell under /guest; its cookie keeps
     // the API handlers aligned with the shell that was rendered.
     const role = /(?:^|;\s*)polarstar-role=guest(?:;|$)/.test(req.headers.cookie || "") ? "guest" : "admin";
@@ -1483,6 +1490,85 @@ checks: try {
 
     await send("Emulation.setDeviceMetricsOverride",
         {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+    if (process.argv.includes("--language")) {
+        const navigate = async path => send("Page.navigate", {url: new URL(path, url).href}, sessionId);
+        const waitForLanguage = async locale => {
+            // Reload replaces the execution context, so poll from the test process.
+            const deadline = Date.now() + 10000;
+            while (Date.now() < deadline) {
+                const ready = await evaluate(`document.documentElement?.lang === '${locale}' &&
+                    document.querySelector('#polarstar-language')?.textContent.trim()`).catch(() => false);
+                if (ready) return;
+                await new Promise(done => setTimeout(done, 25));
+            }
+            throw new Error("Language switch failed: " + locale);
+        };
+        const switchAccountLanguage = async locale => {
+            await click("#polarstar-user");
+            await waitFor("$('#polarstar-language').is(':visible')");
+            await click("#polarstar-language");
+            await waitForLanguage(locale);
+        };
+        await send("Page.addScriptToEvaluateOnNewDocument", {
+            source: "Object.defineProperty(navigator, 'language', {value: 'en-GB'})",
+        }, sessionId);
+        await navigate("/ui/login");
+        await waitFor("$('#submit').text() === 'Log in'");
+        await check("regional English loads the bundled catalog", `
+            document.documentElement.lang === 'en-US' && $('#polarstar-language').text() === '简体中文'`);
+        await evaluate("$('#name').val('tester'); $('#password').val('test'); $('#polarstar-theme').click()");
+        await click("#polarstar-language");
+        await waitFor("$('#submit').text() === '登录'");
+        await check("login language switch keeps credentials and theme", `
+            document.documentElement.lang === 'zh-CN' && document.title === '登录 - PolarStar' &&
+            $('#name').val() === 'tester' && $('#password').val() === 'test' &&
+            $('#polarstar-theme').attr('aria-label') === '切换主题' && $('html').attr('data-theme') === 'light'`);
+        await navigate("/ui#/guests");
+        await waitFor("$('#table-body .js-row').length === 3");
+        await check("manager uses login language", `
+            $('[data-tab=dashboard] .polarstar-tab-label').text() === '仪表盘' &&
+            $('#polarstar-language').text().trim() === 'English'`);
+        await evaluate("document.cookie = 'lang=zh-CN; Path=/ui'");
+        await switchAccountLanguage("en-US");
+        await waitFor("$('#table-body .js-row').length === 3");
+        await check("manager reload keeps route, theme and session", `
+            location.hash === '#/guests' && $('#polarstar-user-name').text() === 'admin' &&
+            $('[data-tab=dashboard] .polarstar-tab-label').text() === 'Dashboard' &&
+            $('html').attr('data-theme') === 'light'`);
+        await navigate("/guest/#/guests");
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#polarstar-language').text().trim()");
+        await switchAccountLanguage("zh-CN");
+        await check("guest can switch language without gaining admin tabs", `
+            !$('#polarstar-tabs [data-tab=users]').length && $('#polarstar-language').text().trim() === 'English'`);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 320, height: 700, deviceScaleFactor: 1, mobile: true}, sessionId);
+        await navigate("/node/login");
+        await waitFor("$('#submit').text() === '登录' && document.title.includes('LightStar')");
+        await click("[data-login-mode=token]");
+        await evaluate("$('#token').val('invalid')");
+        await click("#submit");
+        await click("#polarstar-language");
+        await waitFor("$('#login-error').text() === 'Enter a valid access token'");
+        await check("node login keeps token mode and fits a narrow screen", `
+            $('#token').val() === 'invalid' && $('#token').is(':enabled') && $('#password').is(':disabled') &&
+            $('#polarstar-language').text() === '简体中文' &&
+            $('h1 a')[0].getBoundingClientRect().right <= $('#polarstar-language')[0].getBoundingClientRect().left &&
+            document.documentElement.scrollWidth <= innerWidth`);
+        // Exercise the node console's actual preferences dialog with the same cookie.
+        await evaluate(`(async () => {
+            const {PreferencesWid} = await import('/static/js/widget/user/preferences.js');
+            $('body').append('<div class="modal" id="preferencesModal"></div>');
+            new PreferencesWid({id: '#preferencesModal'});
+            $('#preferencesModal').modal('show');
+        })()`);
+        await check("node preferences start with the active language", "$('#lang').val() === 'en-US'");
+        await evaluate("$('#lang').val('zh-CN')");
+        await click("#preferencesModal [name=finish-btn]");
+        await waitForLanguage("zh-CN");
+        await check("node language selection applies on save", "$('#submit').text() === '登录' && $.cookie('lang') === 'zh-CN'");
+        assert.equal(browserErrors, 0, "browser exceptions");
+        break checks;
+    }
     await send("Page.navigate", {url}, sessionId);
     await waitFor("$('#table-body .js-row').length === 3");
     // Theme changes can cancel an in-flight transition and reject its finished

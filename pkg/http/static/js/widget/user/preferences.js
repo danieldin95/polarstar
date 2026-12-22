@@ -1,4 +1,5 @@
 import {FormModalWid} from "../form/formmodal.js";
+import {I18N} from "../../lib/i18n.js";
 
 
 export class PreferencesWid extends FormModalWid {
@@ -10,10 +11,11 @@ export class PreferencesWid extends FormModalWid {
 
         this.render();
         this.loading();
-    }
-
-    render() {
-        super.render();
+        const language = this.view.find("#lang");
+        this.container().off("show.bs.modal.preferences").on("show.bs.modal.preferences", () => {
+            language.val(document.documentElement.lang);
+        });
+        this.onsubmit(() => I18N.changeLanguage(language.val()));
     }
 
     template(props) {
@@ -32,7 +34,7 @@ export class PreferencesWid extends FormModalWid {
                             <label for="lang" class="col-form-label-sm">{{'language and region' | i}}</label>
                             <div class="input-group">
                                 <select class="select-lg" id="lang" name="lang">
-                                    <option value="en-US" selected>English (US)</option>
+                                    <option value="en-US">English (US)</option>
                                     <option value="zh-CN">简体中文 (中国)</option>
                                 </select>
                             </div>

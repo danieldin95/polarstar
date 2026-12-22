@@ -399,6 +399,7 @@ $(function () {
         restorePolarStarMenu();
         initPolarStarMenu();
         $("[data-i18n]").i18n();
+        I18N.bindLanguageSwitch($("#polarstar-language"));
         initPasswordChange();
         $("#polarstar-show-about").on("click", () => $("#polarstar-about").modal("show"));
         $("#polarstar-about").on("hidden.bs.modal", () => $("#polarstar-user").trigger("focus"));

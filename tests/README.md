@@ -357,6 +357,7 @@ summary. It needs Node.js 22+ and Chrome/Chromium:
 
 ```bash
 make test-polarstar
+node tests/dashboard-polarstar.mjs --language
 node tests/dashboard-polarstar.mjs --guest-selection
 node tests/dashboard-polarstar.mjs --guest-template-images
 LIGHTSTAR_TEST_CHROME=/path/to/chromium node tests/dashboard-polarstar.mjs

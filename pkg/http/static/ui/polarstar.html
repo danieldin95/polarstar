@@ -828,6 +828,10 @@
                 <i class="bi bi-chevron-expand polarstar-user-more" aria-hidden="true"></i>
             </button>
             <div class="dropdown-menu" id="polarstar-account-menu" aria-labelledby="polarstar-user">
+                <button id="polarstar-language" class="dropdown-item" type="button">
+                    <i class="bi bi-translate" aria-hidden="true"></i>
+                    <span data-language-name></span>
+                </button>
                 {{ if .CanChangePassword }}
                 <button id="polarstar-change-password" class="dropdown-item" type="button"
                         aria-haspopup="dialog" aria-controls="polarstar-password">

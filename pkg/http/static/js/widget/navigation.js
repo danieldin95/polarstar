@@ -137,11 +137,7 @@ export class NavigationWid extends Widget {
                 .onsubmit((e) => {
                     new PasswordApi({uuids: userName}).set(Utils.toJSON(e.form));
                 });
-            new PreferencesWid({id: '#preferencesModal'})
-                .onsubmit((e) => {
-                    let data = Utils.toJSON(e.form);
-                    $.cookie('lang', data.lang);
-                });
+            new PreferencesWid({id: '#preferencesModal'});
         }, (e) => {
             this.role = Role.get();
             this.isAdmin = this.role === "admin";

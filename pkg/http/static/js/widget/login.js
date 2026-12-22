@@ -31,12 +31,22 @@ export class LoginWid extends Widget {
     }
 
     refresh() {
-        this.title(I18N.i('login'));
         $(this.parent).html(this.render());
+        this.translate();
+    }
+
+    translate() {
+        this.title(I18N.i("login"));
+        const parent = $(this.parent);
+        parent.find("[data-i18n]").i18n();
+        if (!this.brandDesc) parent.find("header p").text(I18N.i("brand tagline"));
+        if (this.errorKey) parent.find("#login-error").text(I18N.i(this.errorKey));
     }
 
     loading() {
         let parent = $(this.parent);
+        // Keep the form, credentials and selected login mode intact.
+        I18N.bindLanguageSwitch(parent.find("#polarstar-language"), () => this.translate());
         parent.find('[data-login-mode]').off('click.login').on('click.login', (e) => {
             this.setMode($(e.currentTarget).attr('data-login-mode'));
         });
@@ -92,24 +102,26 @@ export class LoginWid extends Widget {
         let token = ($(this.parent).find('#token').val() || "").trim();
         if (!token) {
             e.preventDefault();
-            this.showError(I18N.i("token required"));
+            this.showError("token required");
             return false;
         }
         if (token.indexOf(TOKEN_PREFIX) !== 0) {
             e.preventDefault();
-            this.showError(I18N.i("invalid token"));
+            this.showError("invalid token");
             return false;
         }
         return true;
     }
 
-    showError(message) {
+    showError(key) {
+        this.errorKey = key;
         let parent = $(this.parent);
-        parent.find('#login-error').text(message || "").removeClass('d-none');
+        parent.find('#login-error').text(I18N.i(key)).removeClass('d-none');
         parent.find(this.mode === "token" ? '#token' : '#name').trigger('focus');
     }
 
     clearError() {
+        this.errorKey = null;
         $(this.parent).find('#login-error').addClass('d-none').text("");
     }
 
@@ -125,49 +137,50 @@ export class LoginWid extends Widget {
             <input type="hidden" name="next" value="{{next}}"/>
             <header>
                 <h1><a href="{{brandURL}}">{{brand}}</a></h1>
-                <button type="button" id="polarstar-theme" aria-label="{{'toggle theme' | i}}">
+                <button type="button" id="polarstar-language"><span data-language-name></span></button>
+                <button type="button" id="polarstar-theme" data-i18n="[aria-label]toggle theme">
                     <i class="bi bi-sun" aria-hidden="true"></i>
                     <i class="bi bi-moon" aria-hidden="true"></i>
                 </button>
                 <p>{{description}}</p>
             </header>
-            <div class="login-modes" role="group" aria-label="{{'login' | i}}">
-                <button type="button" data-login-mode="password" aria-label="{{'login with password' | i}}">
-                    {{'password' | i}}
+            <div class="login-modes" role="group" data-i18n="[aria-label]login">
+                <button type="button" data-login-mode="password" data-i18n="[aria-label]login with password">
+                    <span data-i18n="password"></span>
                 </button>
-                <button type="button" data-login-mode="token" aria-label="{{'login with token' | i}}">
-                    {{'access token' | i}}
+                <button type="button" data-login-mode="token" data-i18n="[aria-label]login with token">
+                    <span data-i18n="access token"></span>
                 </button>
             </div>
             <div id="login-error" class="alert alert-danger d-none py-2" role="alert"></div>
             <div data-login-pane="password">
-                <label for="name">{{'username' | i}}</label>
+                <label for="name" data-i18n="username"></label>
                 <div class="login-field">
                     <i class="bi bi-person" aria-hidden="true"></i>
                     <input type="text" id="name" name="name" value="{{user}}" autocomplete="username"/>
                 </div>
-                <label for="password">{{'password' | i}}</label>
+                <label for="password" data-i18n="password"></label>
                 <div class="login-field">
                     <i class="bi bi-lock" aria-hidden="true"></i>
                     <input type="password" id="password" name="password" autocomplete="current-password"/>
-                    <button type="button" id="password-app" aria-pressed="false" aria-label="{{'show password' | i}}">
+                    <button type="button" id="password-app" aria-pressed="false" data-i18n="[aria-label]show password">
                         <i class="bi bi-eye" aria-hidden="true"></i>
                     </button>
                 </div>
             </div>
             <div data-login-pane="token" class="d-none">
-                <label for="token">{{'access token' | i}}</label>
+                <label for="token" data-i18n="access token"></label>
                 <div class="login-field">
                     <i class="bi bi-key" aria-hidden="true"></i>
                     <input type="password" id="token" name="token" autocomplete="off" placeholder="lst_..."
                            aria-describedby="token-hint"/>
                 </div>
-                <p id="token-hint">{{'token login hint' | i}}</p>
+                <p id="token-hint" data-i18n="token login hint"></p>
             </div>
-            <button id="submit" type="submit">{{'login' | i}}</button>
+            <button id="submit" type="submit" data-i18n="login"></button>
         </form>`, {
             next: this.next(), user: this.user, brand: this.brand,
-            brandURL: this.brandURL, description: this.brandDesc || I18N.i('brand tagline'),
+            brandURL: this.brandURL, description: this.brandDesc,
         });
     }
 }
