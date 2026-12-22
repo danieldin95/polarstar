@@ -1315,8 +1315,11 @@ order by network name, falling back to the bridge for unnamed networks.
 Different image digests, specifications or permissions keep rows separate.
 Storage locations and other local fields may show **Varies by node**.
 Incomplete or stale catalogs keep individual rows.
-Select all applies to eligible rows visible on the current page. Collapsing a
-group clears selections within it.
+Check a group to select all eligible copies, or expand it to select individual
+nodes. A partially selected group shows a mixed checkbox. Expanding or
+collapsing a group preserves the selection. Select all includes eligible
+copies in collapsed groups on the current page. Batch actions count each
+selected copy once.
 
 Templates, images, deploy keys and tasks show 10 rows per page by default.
 Choose 5, 10, 20 or 50 rows. Search covers all pages of the active tab.

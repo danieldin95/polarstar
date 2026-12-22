@@ -1,7 +1,7 @@
 import {osFamilyOptions, selectOSFamily} from "../lib/osfamily.js";
 import {bindSizePresets} from "../widget/common/sizepresets.js";
 import {selectPrivateNetwork} from "../widget/common/networkchoice.js";
-import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
+import {copySelection, copySelectionButton, syncSelectionCount} from "../widget/common/selection.js";
 import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
 import {clearTemplatePassword, readTemplatePassword, templatePasswordFields} from "../widget/automation/templatepassword.js";
 import {architectureOptions, architectureLabel} from "../lib/architecture.js";
@@ -188,6 +188,7 @@ export class Catalog extends Container {
         // resource name (task id on the tasks tab), so a reload, a tab switch
         // or a filter change can never act on a row that is no longer listed.
         this.selection = new Map();
+        this.pageRows = [];
         this.batchBusy = false;
         // Catalog distribute dialog state: the rows being copied, the node
         // list and the poll timer of the one manager task that carries the
@@ -326,7 +327,7 @@ export class Catalog extends Container {
                 })
                 .off("change.polarstar", ".js-select")
                 .on("change.polarstar", ".js-select", (e) => {
-                    this.toggleSelect($(e.currentTarget));
+                    this.toggleSelect(e.currentTarget);
                 })
                 .off("click.polarstar", "#catalog-batch-buttons [data-batch-action]")
                 .on("click.polarstar", "#catalog-batch-buttons [data-batch-action]", (e) => {
@@ -1107,56 +1108,43 @@ export class Catalog extends Container {
         this.updateBatchBar();
     }
 
-    rowKey(row) {
-        const name = row.attr("data-name") || row.attr("data-id") || "";
-        return `${row.attr("data-node") || ""}\u0000${name}`;
+    rowKey(item) {
+        const name = this.tab === "tasks" ? item.id : item.name;
+        return `${item.node || ""}\u0000${name}`;
     }
 
-    rowValue(row) {
-        return {
-            node: String(row.attr("data-node") || ""),
-            name: String(row.attr("data-name") || ""),
-            id: String(row.attr("data-id") || ""),
-            state: String(row.attr("data-state") || ""),
-            image: String(row.attr("data-image") || ""),
-            protected: row.is("[data-protected]"),
-        };
+    // Resolve checkboxes against page data so collapsed and expanded groups
+    // target the same copies. Only individual copies enter the batch.
+    selectionItems(row, copyIndex) {
+        const items = copyIndex == null ? (row.copies || [row]) : [row.copies[copyIndex]];
+        return items.filter(item => this.tab === "tasks"
+            ? this.ownerSelf || ["done", "failed"].includes(item.state)
+            : this.ownedByViewer(item));
     }
 
-    toggleSelect(input) {
-        if (input.prop("disabled")) return;
-        const row = input.closest("tr");
-        const key = this.rowKey(row);
-        if (input.prop("checked")) {
-            this.selection.set(key, this.rowValue(row));
-        } else {
-            this.selection.delete(key);
+    checkboxItems(input) {
+        return this.selectionItems(this.pageRows[input.dataset.row], input.dataset.copy);
+    }
+
+    setSelected(items, checked) {
+        for (const item of items) {
+            const key = this.rowKey(item);
+            if (checked) this.selection.set(key, item);
+            else this.selection.delete(key);
         }
         this.updateBatchBar();
     }
 
+    toggleSelect(input) {
+        if (!input.disabled) this.setSelected(this.checkboxItems(input), input.checked);
+    }
+
     selectPage(checked) {
-        $(this.id("#catalog-body")).find(".js-select").each((_, element) => {
-            const input = $(element);
-            if (input.prop("disabled")) {
-                return;
-            }
-            const row = input.closest("tr");
-            const key = this.rowKey(row);
-            input.prop("checked", !!checked);
-            if (checked) {
-                this.selection.set(key, this.rowValue(row));
-            } else {
-                this.selection.delete(key);
-            }
-        });
-        this.updateBatchBar();
+        this.setSelected(this.pageRows.flatMap(row => this.selectionItems(row)), checked);
     }
 
     clearSelection() {
         this.selection.clear();
-        $(this.id("#catalog-select-all")).prop({checked: false, indeterminate: false});
-        $(this.id("#catalog-body")).find(".js-select").prop("checked", false);
         this.updateBatchBar();
     }
 
@@ -1184,7 +1172,14 @@ export class Catalog extends Container {
             const eligible = this.eligibleBatchItems(def).items.length;
             button.prop("disabled", this.batchBusy || count === 0 || eligible === 0);
         });
-        syncSelectAll($(this.id("#catalog-select-all")), $(this.id("#catalog-body")).find(".js-select"));
+        let total = 0;
+        $(this.id("#catalog-body")).find(".js-select").each((_, input) => {
+            const items = this.checkboxItems(input);
+            const selected = items.filter(item => this.selection.has(this.rowKey(item))).length;
+            syncSelectionCount($(input), selected, items.length);
+            if (input.dataset.copy == null) total += items.length;
+        });
+        syncSelectionCount($(this.id("#catalog-select-all")), count, total);
     }
 
     // The confirmation names the batch by count and the first few rows, so the
@@ -2845,6 +2840,13 @@ export class Catalog extends Container {
         });
     }
 
+    selectCell(index, copyIndex) {
+        if (!this.selectable()) return "";
+        const copy = copyIndex == null ? "" : ` data-copy="${copyIndex}"`;
+        return `<td class="cell-select"><input type="checkbox" class="js-select" data-row="${index}"${copy}
+                aria-label="${escapeAttr(I18N.i("select row"))}"></td>`;
+    }
+
     renderGroup(copies, index) {
         const coverage = copies.length === this.catalogNodes.size
             ? I18N.i("resource all nodes") + " (" + copies.length + ")"
@@ -2853,7 +2855,7 @@ export class Catalog extends Container {
         const values = cells[0].slice(1).map((value, i) =>
             cells.every(row => row[i + 1] === value) ? value : I18N.i("resource varies"));
         return `<tr class="catalog-group">
-            ${this.selectable() ? '<td class="cell-select"></td>' : ""}
+            ${this.selectCell(index)}
             <td class="text-nowrap"><button type="button" data-catalog-expand="${index}" aria-expanded="false"
                 aria-label="${escapeAttr(I18N.i("resource view nodes") + " · " + copies[0].name)}"
                 class="btn btn-link btn-sm p-0"><i class="bi bi-chevron-right" aria-hidden="true"></i>
@@ -2869,14 +2871,12 @@ export class Catalog extends Container {
         button.attr("aria-expanded", String(expand)).find("i")
             .toggleClass("bi-chevron-right", !expand).toggleClass("bi-chevron-down", expand);
         if (expand) {
-            const {copies} = this.pageRows[Number(button.attr("data-catalog-expand"))];
-            const children = copies.map(item => this.renderRow(item, this.row(item))).join("");
+            const index = Number(button.attr("data-catalog-expand"));
+            const {copies} = this.pageRows[index];
+            const children = copies.map((item, i) => this.renderRow(item, index, i)).join("");
             row.after($(children).addClass("catalog-copy"));
         } else {
-            // A hidden row must never remain a target of a batch action.
-            const children = row.nextUntil(":not(.catalog-copy)");
-            for (const child of children.get()) this.selection.delete(this.rowKey($(child)));
-            children.remove();
+            row.nextUntil(":not(.catalog-copy)").remove();
         }
         this.updateBatchBar();
     }
@@ -2898,6 +2898,7 @@ export class Catalog extends Container {
         }
         updateListPager($(this.id("#catalog-pager")), rows.length, this.page, this.pageSize);
         if (rows.length === 0) {
+            this.pageRows = [];
             body.html(`<tr><td colspan="${columns.length}" class="text-center text-muted py-4">
                 ${escapeHtml(emptyText || I18N.i("no data to display"))}</td></tr>`);
             this.updateBatchBar();
@@ -2906,16 +2907,16 @@ export class Catalog extends Container {
         const start = (this.page - 1) * this.pageSize;
         this.pageRows = rows.slice(start, start + this.pageSize);
         body.html(this.pageRows.map((item, index) => item.copies
-            ? this.renderGroup(item.copies, index) : this.renderRow(item, this.row(item))).join(""));
+            ? this.renderGroup(item.copies, index) : this.renderRow(item, index)).join(""));
         this.updateBatchBar();
     }
 
     // renderRow keeps the data cells shared. On a resource tab the name opens
     // the read-only detail dialog (every viewer); the selection checkbox and
     // the action menu cell are added only for a writer.
-    renderRow(item, cells) {
+    renderRow(item, rowIndex, copyIndex) {
         const detail = this.detailable();
-        const cellsHtml = cells.map((value, index) => {
+        const cellsHtml = this.row(item).map((value, index) => {
             const text = escapeHtml(value);
             if (index === 0) {
                 return `<td class="text-nowrap"><span class="node-name">${text}</span></td>`;
@@ -2935,24 +2936,10 @@ export class Catalog extends Container {
         } else if (detail || this.selectable()) {
             identities.push(` data-name="${escapeAttr(item && item.name)}"`);
         }
-        if (this.selectable() && this.tab === "templates") {
-            identities.push(` data-image="${escapeAttr(item && item.image)}"`);
-        }
-        if (item?.protected) identities.push(" data-protected");
         const attrs = identities.join("");
-        if (!this.selectable()) {
-            return `<tr${attrs}>${cellsHtml}${this.actionable()
-                ? `<td class="text-nowrap">${this.rowActionsHTML(item)}</td>` : ""}</tr>`;
-        }
-        const eligible = this.tab === "tasks"
-            ? this.ownerSelf || ["done", "failed"].includes(item.state)
-            : this.ownedByViewer(item);
-        const select = `<td class="cell-select"><input type="checkbox" class="js-select"
-                aria-label="${escapeAttr(I18N.i("select row"))}"
-                ${eligible ? "" : "disabled"}></td>`;
         const actions = this.actionable()
             ? `<td class="text-nowrap">${this.rowActionsHTML(item)}</td>` : "";
-        return `<tr${attrs}>${select}${cellsHtml}${actions}</tr>`;
+        return `<tr${attrs}>${this.selectCell(rowIndex, copyIndex)}${cellsHtml}${actions}</tr>`;
     }
 
     destroy() {

@@ -5,11 +5,14 @@ import {Utils} from "../../lib/utils.js";
 // Only eligible rows on the rendered page contribute to the header state.
 export function syncSelectAll(header, boxes) {
     const enabled = boxes.filter(":enabled");
-    const count = enabled.filter(":checked").length;
-    header.prop({
-        disabled: enabled.length === 0,
-        checked: count > 0 && count === enabled.length,
-        indeterminate: count > 0 && count < enabled.length,
+    syncSelectionCount(header, enabled.filter(":checked").length, enabled.length);
+}
+
+export function syncSelectionCount(box, count, total) {
+    box.prop({
+        disabled: total === 0,
+        checked: count > 0 && count === total,
+        indeterminate: count > 0 && count < total,
     });
 }
 

@@ -361,7 +361,7 @@ const server = createServer(async (req, res) => {
         const items = catalogNodes.flatMap((node, i) => {
             const base = {node, owner: "admin"};
             if (pathname.endsWith("/templates")) {
-                const template = {...base, name: "ubuntu", arch: "x86_64", image: "ubuntu-24.04",
+                const template = {...base, name: "ubuntu", arch: "x86_64", image: "ubuntu-24.04", protected: i === 10,
                     defaultCpu: 4, defaultMem: 4096, interfaces: [{network: "private", source: "virbr" + i, model: "virtio"}]};
                 if (!templateVariants || i >= 2) return [template];
                 return [template, {...template, name: "subset"},
@@ -1667,9 +1667,23 @@ checks: try {
             $('#catalog-body .catalog-group:first').text().includes('All nodes (11)') &&
             $('#catalog-body .catalog-group:last').text().includes('2 nodes') &&
             ['raw', 'memory', 'access', 'network'].every(name => $('#catalog-body tr[data-name=' + name + ']').length === 2) &&
-            !$('#catalog-body .catalog-group .js-select, #catalog-body .catalog-group [data-action]').length &&
+            $('#catalog-body .catalog-group .js-select:enabled').length === 2 &&
+            !$('#catalog-body .catalog-group [data-action]').length &&
             $('#catalog-pager-info').text() === '1–10 / 10'`);
+        await click("#catalog-body .catalog-group .js-select");
+        await check("a collapsed template selects all its copies", `
+            $('#catalog-batch-count').text() === '11 selected' &&
+            $('#catalog-select-all').prop('indeterminate') && !$('#catalog-body .catalog-copy').length`);
+        await click("#catalog-batch-buttons [data-batch-action=delete]");
+        await waitFor("$('#catalog-remove-modal.show').length && !$('#catalog-remove-modal').data('bs.modal')._isTransitioning");
+        await check("a protected copy in a collapsed group still requires confirmation", `
+            $('#catalog-remove-name').text().startsWith('11 × ubuntu') &&
+            $('#catalog-remove-force-group:visible').length && $('#catalog-remove-submit').prop('disabled')`);
+        await click("#catalog-remove-cancel");
+        await waitFor("!$('#catalog-remove-modal:visible').length");
         await click("#catalog-body [data-catalog-expand='0']");
+        await check("expanding a checked group restores every checkbox",
+            "$('#catalog-body .catalog-copy .js-select:checked').length === 11");
         await click("#catalog-body .catalog-copy[data-node=node-11] .js-catalog-detail");
         await waitFor("$('#catalog-detail-modal.show').length && !$('#catalog-detail-modal').data('bs.modal')._isTransitioning");
         await check("template details keep the selected node's bridge", `
@@ -1686,7 +1700,8 @@ checks: try {
             $('#catalog-body .catalog-group:last').text().includes('10 nodes') &&
             $('#catalog-body tr[data-name=different]').length === 8 &&
             $('#catalog-body .catalog-group').text().includes('Varies by node') &&
-            !$('#catalog-body .catalog-group .js-select, #catalog-body .catalog-group [data-action]').length &&
+            $('#catalog-body .catalog-group .js-select:enabled').length === 2 &&
+            !$('#catalog-body .catalog-group [data-action]').length &&
             $('#catalog-pager-info').text() === '1–10 / 13'`);
         await click("#catalog-body [data-catalog-expand]");
         await check("expanding restores all per-node controls", `
@@ -1694,12 +1709,37 @@ checks: try {
             $('#catalog-body .catalog-copy[data-node=node-11] [data-action=delete]').length === 1`);
         await click("#catalog-body .catalog-copy[data-node=node-11] .js-select");
         await click("#catalog-body [data-catalog-expand]");
-        await check("collapsed rows cannot stay selected",
-            "!$('#catalog-body .catalog-copy, #catalog-batch-bar:visible').length");
+        await check("a collapsed partial group retains selection and both mixed states", `
+            !$('#catalog-body .catalog-copy').length && $('#catalog-batch-count').text() === '1 selected' &&
+            $('#catalog-body .catalog-group:first .js-select').prop('indeterminate') &&
+            $('#catalog-select-all').prop('indeterminate')`);
+        await click("#catalog-batch-buttons [data-batch-action=distribute]");
+        await waitFor("$('#catalog-distribute-modal.show').length && !$('#catalog-distribute-modal').data('bs.modal')._isTransitioning");
+        await check("the collapsed selection targets only the chosen image and node", `
+            $('#catalog-distribute-item dd').toArray().map(el => el.textContent).join(',') === 'everywhere,node-11'`);
+        await click("#catalog-distribute-close");
+        await waitFor("!$('#catalog-distribute-modal:visible').length");
+        await click("#catalog-body [data-catalog-expand]");
+        await check("reopening restores only the chosen node", `
+            $('#catalog-body .catalog-copy .js-select:checked').length === 1 &&
+            $('#catalog-body .catalog-copy[data-node=node-11] .js-select').prop('checked')`);
+        await click("#catalog-select-all");
+        await check("select all includes collapsed groups once and skips other pages", `
+            $('#catalog-batch-count').text() === '29 selected' &&
+            $('#catalog-select-all').prop('checked') && !$('#catalog-body .js-select:not(:checked)').length`);
+        await click("#catalog-body .catalog-group .js-select");
+        await check("unchecking a group clears just its copies", `
+            $('#catalog-batch-count').text() === '18 selected' &&
+            !$('#catalog-body .catalog-copy .js-select:checked').length && $('#catalog-select-all').prop('indeterminate')`);
+        await click("#catalog-batch-clear");
+        await check("clear resets all states", `
+            !$('#catalog-body :checked, #catalog-batch-bar:visible').length &&
+            !$('#catalog-select-all').prop('indeterminate')`);
+        await click("#catalog-body .catalog-group .js-select");
         await evaluate("$('#catalog-filter').val('node-11').trigger('input')");
         await check("node search returns just the matching copies", `
             $('#catalog-body tr').length === 2 && $('#catalog-body [data-node=node-11]').length >= 2 &&
-            !$('#catalog-body .catalog-group').length`);
+            !$('#catalog-body .catalog-group, #catalog-batch-bar:visible, #catalog-body :checked').length`);
         partialCatalog = true;
         await evaluate("$('#catalog-filter').val('everywhere').trigger('input')");
         await click("#catalog-refresh");
@@ -1712,6 +1752,13 @@ checks: try {
         await click("#catalog-body [data-catalog-expand='1']");
         await click("#catalog-body [data-catalog-expand='0']");
         await check("key groups expand independently", "$('#catalog-body .catalog-copy').length === 11");
+        await click("#catalog-select-all");
+        await click("#catalog-body [data-catalog-expand='1']");
+        await check("key groups stay selected after collapse", `
+            $('#catalog-body .catalog-group .js-select:checked').length === 2 &&
+            $('#catalog-select-all').prop('checked') && $('#catalog-batch-count').text() === '30 selected'`);
+        await click("#catalog-select-all");
+        await check("header deselects collapsed keys", "!$('#catalog-body :checked, #catalog-batch-bar:visible').length");
 
         await evaluate("location.hash = '#/environments'");
         await waitFor("$('#create:visible').length && $('#create-env-name').length");
@@ -1755,6 +1802,11 @@ checks: try {
         await check("same-name SSH keys keep separate identities and origins", `
             $('#deploy-ssh-keys').val().endsWith('ssh-ed25519 AAAAWEST') &&
             $('#deployment-keys .env-resource-nodes details div').text() === 'node-4, node-5, node-6'`);
+        await send("Page.navigate", {url: guestUrl.replace("#/guests", "#/catalog?tab=templates")}, sessionId);
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#catalog-body .catalog-group').length");
+        await check("read-only groups cannot be selected", `
+            $('#catalog-body .catalog-group .js-select:disabled').length === 1 &&
+            $('#catalog-select-all').prop('disabled') && !$('#catalog-batch-bar:visible').length`);
         assert.equal(browserErrors, 0);
         break checks;
     }
