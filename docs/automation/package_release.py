@@ -12,7 +12,6 @@ from package_polarstar_env import ROOT, package
 
 
 def main():
-    version = (ROOT / "VERSION").read_text().strip()
     output = ROOT / "build"
     output.mkdir(exist_ok=True)
     with TemporaryDirectory() as directory:
@@ -27,17 +26,16 @@ def main():
             shutil.copyfile(source, sdk / "polar" / source.name)
         subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps",
                         "--wheel-dir", str(work), str(sdk)], check=True)
-        wheel = work / f"polar_sdk-{version}-py3-none-any.whl"
-        if not wheel.is_file():
-            sys.exit(f"Expected {wheel.name}. Check VERSION and python/pyproject.toml.")
-        installed = subprocess.check_output([
+        # The SDK can ship independently of the server's VERSION.
+        wheel, = work.glob("polar_sdk-*.whl")
+        version = subprocess.check_output([
             sys.executable, "-I", "-S", "-c",
             "import sys; sys.path.insert(0, sys.argv[1]); "
             "from polar import Polar, PolarError, PolarTimeout, __version__; print(__version__)",
             str(wheel),
         ], text=True).strip()
-        if installed != version:
-            sys.exit("Version mismatch between VERSION and python/polar/__init__.py")
+        if wheel.name != f"polar_sdk-{version}-py3-none-any.whl":
+            sys.exit(f"{wheel.name} does not match polar.__version__ {version}")
         skill = work / "polarstar-env.zip"
         package(skill)
         with ZipFile(wheel) as dist, ZipFile(skill) as bundle:

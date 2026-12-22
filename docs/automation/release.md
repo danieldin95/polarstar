@@ -16,43 +16,45 @@ make package-automation
 ```
 
 命令运行 SDK 和 Skill 测试，检查 Wheel 导入、版本及两份 SDK 源码是否一致。
-以 2.1.0 为例，只分发以下三个文件。
+本次预发布版本为 **2.1.1-beta**，对应的 [Python 标准版本号](https://packaging.python.org/en/latest/specifications/version-specifiers/#implicit-pre-release-number)
+为 `2.1.1b0`。只分发以下三个文件。
 
 | 文件 | 用途 |
 | --- | --- |
-| `build/polar_sdk-2.1.0-py3-none-any.whl` | Python 安装包 |
+| `build/polar_sdk-2.1.1b0-py3-none-any.whl` | Python 安装包 |
 | `build/polarstar-env.zip` | Codex Skill、运行脚本、示例和 SDK |
 | `build/polar-SHA256SUMS` | 上述两个文件的 SHA-256 校验值 |
 
-打包读取当前工作区，不会上传。升级时同步修改 [VERSION](../../VERSION)、
-[发行包版本](../../python/pyproject.toml)和 [`__version__`](../../python/polar/__init__.py)。
+打包读取当前工作区，不会上传。升级 SDK 时同步修改[发行包版本](../../python/pyproject.toml)
+和 [`__version__`](../../python/polar/__init__.py)。服务端的 [VERSION](../../VERSION) 独立维护。
 只需要 Skill 时也可以[单独打包](README.md#打包-polarstar-env-skill)。
 
 ## 分发给使用者
 
-**内网分发**时，将这三个文件一起放进内部制品库的版本目录，例如 `polarstar/sdk/2.1.0/`。
+**内网分发**时，将这三个文件一起放进内部制品库的版本目录，例如 `polarstar/sdk/2.1.1-beta/`。
 使用者下载到同一目录后即可校验。不要上传整个 `build/`。
 
-**GitHub Release** 可用独立标签 `sdk-v2.1.0`。已有的 `v2.1.0` 对应改名前的代码。
+**GitHub Release** 使用独立标签 `sdk-v2.1.1-beta`。正式版 `sdk-v2.1.0` 仍可下载。
+本次标签推送后由 GitHub Actions 自动发布。以下命令供没有自动发布工作流时手动使用。
 先将要发布的改动提交并推送到目标仓库，从该提交的干净工作区重新打包。
 在仓库根目录用已登录且有发布权限的 [GitHub CLI](https://cli.github.com/manual/gh_release_create)
 创建草稿，使用新的标签名。
 
 ```bash
-version=$(cat VERSION)
-tag="sdk-v$version"
+version=$(PYTHONPATH=python python3 -c 'import polar; print(polar.__version__)')
+tag="sdk-v2.1.1-beta"
 gh release create "$tag" \
   "build/polar_sdk-${version}-py3-none-any.whl" \
   build/polarstar-env.zip build/polar-SHA256SUMS \
-  --target "$(git rev-parse HEAD)" --draft --latest=false \
-  --title "PolarStar SDK & Skill $version" \
+  --target "$(git rev-parse HEAD)" --draft --prerelease --latest=false \
+  --title "PolarStar SDK & Skill ${tag#sdk-v}" \
   --notes "从附件安装 polar-sdk Wheel，或解压自带 SDK 的 polarstar-env.zip。"
 ```
 
-核对草稿的目标提交与三个附件后，在同一个终端[正式发布](https://cli.github.com/manual/gh_release_edit)。
+核对草稿的目标提交与三个附件后，在同一个终端[发布预览版](https://cli.github.com/manual/gh_release_edit)。
 
 ```bash
-gh release edit "$tag" --draft=false --latest=false
+gh release edit "$tag" --draft=false --prerelease --latest=false
 ```
 
 ## 使用者下载和校验
@@ -62,7 +64,7 @@ gh release edit "$tag" --draft=false --latest=false
 分别进入下载目录或 `build/`。
 
 ```bash
-gh release download sdk-v2.1.0 --repo danieldin95/polarstar \
+gh release download sdk-v2.1.1-beta --repo danieldin95/polarstar \
   --pattern 'polar_sdk-*.whl' --pattern polarstar-env.zip --pattern polar-SHA256SUMS
 ```
 
@@ -90,7 +92,7 @@ export POLARSTAR_URL=https://polar.example.com:10011
 ```bash
 python3 -m venv .venv-polar
 . .venv-polar/bin/activate
-python3 -m pip install --no-index ./polar_sdk-2.1.0-py3-none-any.whl
+python3 -m pip install --no-index ./polar_sdk-2.1.1b0-py3-none-any.whl
 python3 - <<'PY'
 import os
 from polar import Polar

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "polar-sdk"
-version = "2.1.0"
+version = "2.1.1b0"
 description = "Dependency-free Python client for the PolarStar and LightStar automation APIs"
 readme = "README.md"
 requires-python = ">=3.8"

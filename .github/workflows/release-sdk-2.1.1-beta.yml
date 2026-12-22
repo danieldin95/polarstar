@@ -1,8 +1,8 @@
-name: Publish PolarStar SDK and Skill 2.1.0
+name: Publish PolarStar SDK and Skill 2.1.1-beta
 
 on:
   push:
-    tags: ['sdk-v2.1.0']
+    tags: ['sdk-v2.1.1-beta']
 
 permissions:
   contents: write
@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - name: Test the tagged source and build both packages
         run: |
-          test "$GITHUB_REF_NAME" = "sdk-v$(cat VERSION)"
+          test "$(PYTHONPATH=python python3 -c 'import polar; print(polar.__version__)')" = "2.1.1b0"
           make package-automation
           (cd build && sha256sum -c polar-SHA256SUMS)
       - name: Publish the verified assets
@@ -26,16 +26,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            build/polar_sdk-2.1.0-py3-none-any.whl \
+            build/polar_sdk-2.1.1b0-py3-none-any.whl \
             build/polarstar-env.zip build/polar-SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
-            --title "PolarStar SDK & Skill 2.1.0" --notes-file - <<'NOTES'
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "PolarStar SDK & Skill 2.1.1-beta" --notes-file - <<'NOTES'
+          这是 SDK 与 Skill 的预发布版。Python 版本标识为 `2.1.1b0`，服务端版本保持不变。
+
           ## PolarStar Python SDK
 
           下载本页的 Wheel，在独立虚拟环境中安装。公开 PyPI 的同名包属于其他项目。
 
           ```bash
-          python3 -m pip install --no-index ./polar_sdk-2.1.0-py3-none-any.whl
+          python3 -m pip install --no-index ./polar_sdk-2.1.1b0-py3-none-any.whl
           ```
 
           Python 3.8+。旧版脚本请改用 `from polar import Polar, PolarError, PolarTimeout`。
@@ -53,5 +55,5 @@ jobs:
           `python3 "$HOME/.agents/skills/polarstar-env/scripts/run_env.py" check` 检查权限。
 
           下载三个附件后，可用 `shasum -a 256 -c polar-SHA256SUMS` 校验。
-          [安装与使用指南](https://github.com/danieldin95/polarstar/blob/sdk-v2.1.0/docs/automation/release.md)
+          [安装与使用指南](https://github.com/danieldin95/polarstar/blob/sdk-v2.1.1-beta/docs/automation/release.md)
           NOTES
