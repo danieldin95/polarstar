@@ -479,7 +479,7 @@ func TestOpenLANProfile(t *testing.T) {
 		}
 		return serveAPI(router, req)
 	}
-	if call("bob", "bob-secret", true, "?format=compatible").Code != 403 ||
+	if call("bob", "bob-secret", false, "?format=compatible").Code != 400 ||
 		call("admin", password, false, "?format=compatible").Code != 400 || identity != nil {
 		t.Fatal("unconfirmed credential write")
 	}
@@ -522,8 +522,7 @@ func TestOpenLANProfile(t *testing.T) {
 		}
 		return current.LeaseTime
 	}
-	lease("bob", "bob-secret", "", 403)
-	lease("bob", "bob-secret", `{"leaseTime":"old"}`, 403)
+	lease("bob", "bob-secret", `{"leaseTime":"old","renewDate":"2027-01-01","account":"admin@polar"}`, 400)
 	lease("admin", password, "", 200)
 	lease("admin", password, `{"leaseTime":"old"}`, 400)
 	lease("admin", password, `{"leaseTime":"old","renewDate":"2027-01-01"}`, 409)
@@ -615,4 +614,89 @@ func TestOpenLANProfile(t *testing.T) {
 	identity["alias"] = "another-user"
 	lease("admin", password, "", 502)
 	lease("admin", password, body, 502)
+}
+
+func TestOpenLANGuestAccount(t *testing.T) {
+	var account map[string]string
+	running := true
+	password, _ := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/network/polar":
+			if !running {
+				io.WriteString(w, `{"name":"polar","config":{"snat":"disable"}}`)
+				return
+			}
+			io.WriteString(w, `{"name":"polar","config":{"snat":"disable","openvpn":{"listen":"0.0.0.0:1194","protocol":"tcp","state":"running","subnet":"10.93.0.0/24"}}}`)
+		case "GET /api/network/polar/ovpn":
+			io.WriteString(w, "<ca>CA</ca>\n<tls-auth>KEY</tls-auth>")
+		case "GET /api/user/bob@polar":
+			if account == nil {
+				http.Error(w, "bob@polar", 404)
+				return
+			}
+			writeTestJSON(t, w, account)
+		case "POST /api/user":
+			if json.NewDecoder(r.Body).Decode(&account) != nil || account["name"] != "bob" || account["role"] != "access-user" {
+				t.Error("incorrect guest identity")
+			}
+			io.WriteString(w, `{"code":0}`)
+		case "POST /api/user/bob@polar/check":
+			io.WriteString(w, `{"code":0}`)
+		case "POST /api/user/bob@polar":
+			var renewal map[string]string
+			if json.NewDecoder(r.Body).Decode(&renewal) != nil || renewal["name"] != "bob" || len(renewal) != 3 {
+				t.Error("unexpected renewal")
+			}
+			account["leaseTime"] = renewal["leaseTime"]
+			io.WriteString(w, `{"code":0}`)
+		case "GET /api/vpn/client/polar":
+			io.WriteString(w, `[{"name":"admin@polar","network":"polar","state":"success","address":"10.93.0.8"},
+				{"name":"bob@polar","network":"polar","state":"success","address":"10.93.0.3"}]`)
+		default:
+			t.Errorf("unexpected switch operation %s %s", r.Method, r.URL.Path)
+		}
+	})
+	t.Setenv("POLARSTAR_OPENLAN_PUBLIC", "192.0.2.1:1194")
+	router := federationRouter()
+	token := createTokenAsAdmin(t, tokenRoleRouter(true), password, `{"name":"network","user":"bob","scopes":["network:rw"]}`)
+	for _, path := range []string{"/lease", "/lease/renew", "/profile"} {
+		method := "POST"
+		if path == "/lease" {
+			method = "GET"
+		}
+		req := bearerTokenRequest(method, openLANURL+path, token.Token, "")
+		req.Header.Set("X-PolarStar-Profile", "rotate")
+		if w := serveAPI(router, req); w.Code != 403 {
+			t.Fatalf("resource token %s = %d", path, w.Code)
+		}
+	}
+	call := func(method, path, body string) string {
+		t.Helper()
+		req := basicRequest(method, openLANURL+path, "bob", "bob-secret", body)
+		req.Header.Set("X-PolarStar-Profile", "rotate")
+		w := serveAPI(router, req)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("guest %s = %d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+	initial := call("GET", "/lease", "")
+	if !strings.Contains(initial, `"canDownload":true`) || !strings.Contains(initial, `"exists":false`) || account != nil {
+		t.Fatal("reading an unissued lease should only offer download")
+	}
+	profile := call("POST", "/profile", "")
+	if !strings.Contains(profile, "<auth-user-pass>\nbob@polar\n"+account["password"]+"\n") {
+		t.Fatal("profile does not belong to guest")
+	}
+	data := call("GET", "/lease?account=admin@polar", "")
+	var lease struct{ Account, LeaseTime string }
+	if json.Unmarshal([]byte(data), &lease) != nil || lease.Account != "bob@polar" || !strings.Contains(data, "10.93.0.3") ||
+		strings.Contains(data, "10.93.0.8") || strings.Contains(data, "10.93.0.0/24") || strings.Contains(data, account["password"]) {
+		t.Fatal("guest lease not isolated")
+	}
+	running = false
+	renewed := call("POST", "/lease/renew", `{"leaseTime":"`+lease.LeaseTime+`","renewDate":"`+time.Now().AddDate(0, 0, 7).Format(time.DateOnly)+`"}`)
+	if !strings.Contains(renewed, `"canDownload":false`) || strings.Contains(renewed, lease.LeaseTime) {
+		t.Fatal("guest lease renewal or stopped VPN state incorrect")
+	}
 }

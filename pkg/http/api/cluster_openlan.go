@@ -143,7 +143,7 @@ func openLANClientError(w http.ResponseWriter, err error) {
 }
 
 func (Cluster) OpenLANLease(w http.ResponseWriter, r *http.Request) {
-	withOpenLANUser(w, r, func(ctx context.Context, client *openlan.Client, owner string) {
+	withOpenLANUser(w, r, func(ctx context.Context, client *openlan.Client, user schema.User) {
 		var lease openlan.Lease
 		var err error
 		if r.Method == http.MethodPost {
@@ -157,9 +157,9 @@ func (Cluster) OpenLANLease(w http.ResponseWriter, r *http.Request) {
 				ErrorJson(w, 400, "invalid_body", "expected the current leaseTime and renewDate")
 				return
 			}
-			lease, err = client.RenewLease(ctx, owner, input.LeaseTime, input.RenewDate)
+			lease, err = client.RenewLease(ctx, user.Name, input.LeaseTime, input.RenewDate)
 		} else {
-			lease, err = client.CurrentLease(ctx, owner)
+			lease, err = client.CurrentLease(ctx, user.Name)
 		}
 		if errors.Is(err, openlan.ErrRenewDate) {
 			ErrorJson(w, 422, "openlan_invalid_renew_date", err.Error())
@@ -176,13 +176,36 @@ func (Cluster) OpenLANLease(w http.ResponseWriter, r *http.Request) {
 		if lease.Exists {
 			lease.Client = client.ClientStatus(ctx, lease.Account)
 		}
+		if isManagerGuestSession(user) {
+			// Guests need download availability without the switch configuration,
+			// console URL or published routes. Keep the lease if the probe fails.
+			state, err := client.Read(ctx)
+			vpn := state.OpenVPN
+			ResponseJson(w, struct {
+				openlan.Lease
+				CanDownload bool `json:"canDownload"`
+			}{lease, err == nil && vpn != nil && vpn.State == "running" && vpn.Protocol == "tcp"})
+			return
+		}
 		ResponseJson(w, lease)
 	})
 }
 
-func withOpenLANUser(w http.ResponseWriter, r *http.Request, action func(context.Context, *openlan.Client, string)) {
+// CanUseOpenLANAccount permits only self-service. Switch management remains
+// behind userTokenAdmin and resource-scoped tokens get no VPN credentials.
+func CanUseOpenLANAccount(user schema.User) bool {
+	return isManagerGuestSession(user) || (IsAdmin(user) && HasScope(user, service.ScopeAdmin))
+}
+
+func withOpenLANUser(w http.ResponseWriter, r *http.Request, action func(context.Context, *openlan.Client, schema.User)) {
 	prepareClusterRequest(w, r)
-	if !userTokenAdmin(w, r) {
+	user, ok := GetUser(r)
+	if !ok {
+		ErrorJson(w, 401, "unauthorized", "authentication required")
+		return
+	}
+	if !CanUseOpenLANAccount(user) {
+		ErrorJson(w, 403, "forbidden", "VPN account access denied")
 		return
 	}
 	if !openLANLock.TryLock() {
@@ -190,11 +213,6 @@ func withOpenLANUser(w http.ResponseWriter, r *http.Request, action func(context
 		return
 	}
 	defer openLANLock.Unlock()
-	user, ok := GetUser(r)
-	if !ok {
-		ErrorJson(w, 401, "unauthorized", "authentication required")
-		return
-	}
 	client, err := newOpenLANClient()
 	if err != nil {
 		openLANClientError(w, err)
@@ -203,11 +221,11 @@ func withOpenLANUser(w http.ResponseWriter, r *http.Request, action func(context
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(r.Context(), clusterWriteTimeout)
 	defer cancel()
-	action(ctx, client, user.Name)
+	action(ctx, client, user)
 }
 
 func (Cluster) OpenLANProfile(w http.ResponseWriter, r *http.Request) {
-	withOpenLANUser(w, r, func(ctx context.Context, client *openlan.Client, owner string) {
+	withOpenLANUser(w, r, func(ctx context.Context, client *openlan.Client, user schema.User) {
 		if r.Header.Get("X-PolarStar-Profile") != "rotate" {
 			ErrorJson(w, 400, "confirmation_required", "confirm VPN credential rotation")
 			return
@@ -225,7 +243,7 @@ func (Cluster) OpenLANProfile(w http.ResponseWriter, r *http.Request) {
 			issue = client.IssueCompatibleProfile
 			contentType, filename = "application/zip", "polar.zip"
 		}
-		profile, err := issue(ctx, owner, os.Getenv("POLARSTAR_OPENLAN_PUBLIC"))
+		profile, err := issue(ctx, user.Name, os.Getenv("POLARSTAR_OPENLAN_PUBLIC"))
 		if err != nil {
 			ErrorJson(w, 502, "openlan_profile_error", err.Error())
 			return

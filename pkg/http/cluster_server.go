@@ -139,7 +139,7 @@ func (ClusterUI) Index(w http.ResponseWriter, r *http.Request) {
 		RoleLabel:           roleLabel,
 		RoleClass:           roleClass,
 		CanChangePassword:   user.Token == "",
-		OpenLANEnabled:      public.Type == "admin" && api.OpenLANEnabled(),
+		OpenLANEnabled:      api.CanUseOpenLANAccount(user) && api.OpenLANEnabled(),
 		OpenLANConfigurable: public.Type == "admin" && api.OpenLANConfigurable(),
 	}
 	file := api.GetFile("ui/polarstar.html")

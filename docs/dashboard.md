@@ -953,8 +953,11 @@ If the test confirms that `polar` is missing, create it there and then select
 The TCP listener accepts `IPv4:port` or `:1194` for all
 IPv4 interfaces. Ports range from 1024 to 65535.
 
+Guests signed in with a password can use **Networks → Access Network** to check
+their own VPN status, download profiles and renew their lease. Connection
+settings, routes and the OpenLAN console remain available only to administrators.
 When OpenVPN is running, select **Download profile**. Keep **Inline** selected
-and click **Sync and download** to get a single `polar.ovpn` with credentials.
+and click **Generate new password and download** to get a single `polar.ovpn` with credentials.
 For clients without inline authentication, select **Compatible** and extract
 `polar.zip`. Import `polar.ovpn` and enter the username and password from
 `auth.txt` when prompted. To sign in automatically, run
@@ -965,8 +968,9 @@ lease lasts about 24 hours. The page shows the expiration in your local time.
 Select **Renew** next to **OpenLAN account** in **Access Network** or on the
 **OpenLAN** page. Enter the number of days or choose
 a date and select **Confirm renewal**. The default is seven more days, capped
-at 365 days from today. The existing VPN profile stays valid. Downloading again
-rotates the password and preserves any longer lease. Keep all downloaded and extracted files private.
+at 365 days from today. Renewal keeps the existing VPN profile valid. Downloading
+either format resets your VPN password and preserves any longer lease. All devices
+need the new password to reconnect. Keep all downloaded and extracted files private.
 
 ### Networks page
 

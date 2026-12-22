@@ -16,6 +16,12 @@ func TestManagerGuestOwnerSelfServiceAllowList(t *testing.T) {
 		path   string
 		want   bool
 	}{
+		{http.MethodPost, "/api/v1/cluster/openlan/profile", true},
+		{http.MethodPost, "/api/v1/cluster/openlan/lease/renew", true},
+		{http.MethodPut, "/api/v1/cluster/openlan/profile", false},
+		{http.MethodPost, "/api/v1/cluster/openlan/connection/create", false},
+		{http.MethodPost, "/api/v1/cluster/openlan/plan", false},
+		{http.MethodPut, "/api/v1/cluster/openlan", false},
 		{http.MethodPost, "/api/v1/cluster/environments", true},
 		{http.MethodPost, "/api/v1/cluster/environments/lab/clone", true},
 		{http.MethodPut, "/api/v1/cluster/environments/lab/bootstrap/schedule", true},

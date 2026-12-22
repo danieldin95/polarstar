@@ -479,13 +479,16 @@ token 且有 env:rw                      -> 本账号托管环境读写、引导
 Dashboard 点击「应用」直接提交 PUT，服务端在写入前校验配置。
 API 客户端可选用 `POST /api/v1/cluster/openlan/plan` 预览。若随 PUT 提交预览返回的
 `revision`，当前配置或目标网段发生变化时返回 `409 openlan_changed`。
-读取和写入均要求管理员身份。使用 API Token 时还须有 `admin` scope。节点服务 Token
+读取和修改 OpenLAN 网络配置均要求管理员身份。使用 API Token 时还须有 `admin` scope。节点服务 Token
 需有 `node:networks:r`。只在管理端读取 OpenLAN 的专用 `network-admin` Token，范围限 `polar`。
 
 预览和应用均提交完整的 `nodes`（最多 64 个注册节点）及 `openvpnSubnet`。
 启用 VPN 时省略 `snat` 默认使用 `openvpn`。可选的 `listen` 支持 `IPv4:端口` 或 `:1194`，
 省略时保留已有监听。停用需显式提交 `{"nodes":[],"snat":"disable","openvpnSubnet":""}`。
-防火墙与实例 SSH 授权由 OpenLAN 管理。以下接口使用相同权限，前缀为 `/api/v1/cluster/openlan`。
+防火墙与实例 SSH 授权由 OpenLAN 管理。以下接口的前缀为 `/api/v1/cluster/openlan`。
+使用密码登录的 Guest 也可调用 `GET /lease`、`POST /lease/renew` 和 `POST /profile`。
+这三个接口只操作登录者的 VPN 账户。Guest 租期响应中的 `canDownload` 表示当前能否签发配置。
+Guest 无法查看控制台、连接设置和发布路由，资源范围的 Token 不获得 VPN 权限。
 
 | 接口 | 操作 |
 | --- | --- |
@@ -495,7 +498,7 @@ API 客户端可选用 `POST /api/v1/cluster/openlan/plan` 预览。若随 PUT �
 | `POST /connection/create` | 确认缺失后创建专用网络，默认网桥 `169.254.169.254/32`，开启 `snat=openvpn`。可选的 `createToken` 仅本次使用 |
 | `GET /lease` | 只查询当前登录名对应的 `用户名@polar`，返回 `account`、`exists`、`expired` 和可选的 RFC 3339 时间 `leaseTime`。账户存在时返回 `client.state`（`online`、`offline` 或 `unknown`），在线时可含 VPN 地址 `client.address` 和 RFC 3339 登录时间 `client.connectedAt`。可续期时 `renewal` 提供 `baseDate`、`defaultDate`、`maxDate` |
 | `POST /lease/renew` | 提交查询到的 `leaseTime` 和 `renewDate`（`YYYY-MM-DD`）。日期必须晚于基准日，最远为今天后 365 天，越界返回 `422`。默认日期顺延 7 天并受上限约束。账户缺失或租期已变化返回 `409 openlan_lease_changed` |
-| `POST /profile` | 需请求头 `X-PolarStar-Profile: rotate`。默认 `format=inline` 返回 `polar.ovpn`。`?format=compatible` 返回 `polar.zip`，含 `polar.ovpn`、`polar-auto.ovpn` 和 `auth.txt`。每次签发只轮换一次当前管理员的 VPN 口令，附件禁止缓存 |
+| `POST /profile` | 需请求头 `X-PolarStar-Profile: rotate`。默认 `format=inline` 返回 `polar.ovpn`。`?format=compatible` 返回 `polar.zip`，含 `polar.ovpn`、`polar-auto.ovpn` 和 `auth.txt`。每次签发只轮换一次当前登录者的 VPN 口令，附件禁止缓存 |
 
 删除虚拟网络时，节点和管理端会检查模板引用。优先按网络名匹配，只有网桥的旧网卡
 按网桥匹配。若存在引用，返回 `409 network_in_use` 和 `error.forceAllowed=true`。

@@ -44,7 +44,7 @@ function renderShell(role, scopes = "") {
         (_, block) => (admin ? block : ""));
     return html
         .replace(/\{\{ if \.CanChangePassword \}\}([\s\S]*?)\{\{ end \}\}/g, scopes ? "" : "$1")
-        .replaceAll("{{.OpenLANEnabled}}", String(admin))
+        .replaceAll("{{.OpenLANEnabled}}", String(admin || !scopes))
         .replaceAll("{{.OpenLANConfigurable}}", String(admin))
         .replaceAll("{{.User.Name}}", admin ? "admin" : "guest")
         .replaceAll("{{.User.Type}}", role)
@@ -259,6 +259,7 @@ let olMissing = false;
 let olConfigured = true;
 let olEnabled = true;
 let olLease = {account:"admin@polar", exists:false, expired:false};
+let guestLease = {account:"guest@polar", exists:false, expired:false, canDownload:true};
 const olConnection = {url: "https://127.0.0.1:10000", network: "polar", bridge: "192.168.231.1/24"};
 let memberLog = "booting\n".repeat(100);
 const memberBundles = new Map();
@@ -393,21 +394,24 @@ const server = createServer(async (req, res) => {
     }
     if (pathname === "/api/v1/cluster/openlan/lease") {
         assert.equal(req.method, "GET");
-        reply(res, olLease);
+        reply(res, role === "guest" ? guestLease : olLease);
         return;
     }
     if (pathname === "/api/v1/cluster/openlan/lease/renew") {
         assert.equal(req.method, "POST");
-        assert.deepEqual(JSON.parse(body), {leaseTime: olLease.leaseTime, renewDate:"2027-01-15"});
-        olLease.leaseTime = "2027-01-15T10:00:00Z";
-        olLease.renewal = {...olLease.renewal,baseDate:"2027-01-15",defaultDate:"2027-01-22"};
-        reply(res, olLease);
+        const lease = role === "guest" ? guestLease : olLease;
+        assert.deepEqual(JSON.parse(body), {leaseTime: lease.leaseTime, renewDate:"2027-01-15"});
+        lease.leaseTime = "2027-01-15T10:00:00Z";
+        lease.renewal = {...lease.renewal,baseDate:"2027-01-15",defaultDate:"2027-01-22"};
+        reply(res, lease);
         return;
     }
     if (pathname === "/api/v1/cluster/openlan/profile") {
-        olLease = {account:"admin@polar", exists:true, expired:false, leaseTime:"2027-01-02T10:00:00Z",
+        const issued = {account:role+"@polar", exists:true, expired:false, leaseTime:"2027-01-02T10:00:00Z",
             client: {state:"online", address:"10.93.0.8", connectedAt:"2026-12-20T01:30:00Z"},
             renewal: {baseDate:"2027-01-02", defaultDate:"2027-01-09", maxDate:"2028-01-01"}};
+        if (role === "guest") guestLease = {...issued, canDownload:true};
+        else olLease = issued;
         assert.equal(req.method, "POST");
         assert.equal(req.headers["x-polarstar-profile"], "rotate");
         if (url.search === "?format=compatible") {
@@ -3665,6 +3669,36 @@ checks: try {
     await waitFor("!$('#ol-connection').length && $('#access-console:visible').length && $('#access-lease time').length");
     console.log("PASS OpenLAN applies route changes directly");
     if (process.argv.includes("--openlan")) {
+        await send("Page.navigate", {url: guestUrl.replace("#/guests", "#/networks")}, sessionId);
+        await waitFor("$('#access-lease #ol-download').is(':visible') && $('#access-lease').text().includes('guest@polar')");
+        await check("guest Access Network exposes only the signed-in account", `
+            $('#access-title').text() === 'Access Network' && !$('#access-lease').text().includes('admin@polar') &&
+            !$('#access-edit,#access-console,#access-vpn,#access-bridge,#access-routes,#ol-renew,#create').length`);
+        await click("#ol-download");
+        await check("the default download explains password reset and renewal", `
+            $('#ol-inline').is(':checked') && $('#ol-download-modal .text-warning').text().includes('resets your VPN password') &&
+            $('#ol-download-modal').text().includes('cancel and select Renew') && $('#ol-issue').text().includes('new password')`);
+        await click("#ol-compatible");
+        await click("#ol-issue");
+        await waitFor("$('#access-lease #ol-renew').is(':visible:enabled') && !$('#ol-download-modal').length");
+        await check("guest can download again and view the personal VPN address", `
+            $('#ol-download').is(':visible') && $('#access-lease [data-vpn-session]').text().includes('10.93.0.8')`);
+        await click("#ol-renew");
+        await evaluate("$('#ol-renew-date').val('2027-01-15').trigger('input')");
+        await click("#ol-renew-confirm");
+        await waitFor("$('#access-lease time').attr('datetime') === '2027-01-15T10:00:00Z'");
+        guestLease.canDownload = false;
+        await click("#refresh");
+        await waitFor("$('#access-lease').text().includes('Contact your administrator') && !$('#ol-download').length");
+        await evaluate("location.hash = '#/openlan'");
+        await waitFor("location.hash === '#/dashboard'");
+        const guestVPN = requests.filter(r => r.role === "guest" && r.path.includes("/cluster/openlan"));
+        assert.deepEqual(guestVPN.filter(r => r.method === "POST").map(r => r.path), [
+            "/api/v1/cluster/openlan/profile?format=compatible", "/api/v1/cluster/openlan/lease/renew"]);
+        assert.ok(guestVPN.every(r => r.method === "POST" || r.path === "/api/v1/cluster/openlan/lease"));
+        await send("Page.navigate", {url: new URL("/owner-admin#/networks", url).href}, sessionId);
+        await waitFor("$('#table-body .js-row').length > 0 && location.hash === '#/networks'");
+        await check("scoped tokens do not inherit password-only VPN access", "!$('#access-network').length");
         assert.equal(browserErrors, 0, "browser exceptions");
         break checks;
     }
@@ -7609,8 +7643,9 @@ checks: try {
 
     await evaluate("location.hash = '#/networks'");
     await waitFor("$('#table-body .js-row').length === 2");
-    await check("guest networks page is read-only", `
-        !$('#access-setup,#access-network,#access-vpn,#access-console,#ol-connection').length &&
+    await waitFor("$('#access-lease').text().includes('guest@polar')");
+    await check("guest networks page offers personal VPN access and read-only virtual networks", `
+        $('#access-network').is(':visible') && !$('#access-edit,#access-vpn,#access-console,#ol-connection').length &&
         $('#create').length === 0 && $('#batch-bar').length === 1 &&
         $('#table-body .js-select').length === 2 && !$('#batch-buttons [data-batch-action]').length &&
         $('#table-body .table-row-more').length === 0 &&
@@ -7971,7 +8006,8 @@ checks: try {
     await evaluate("location.hash = '#/openlan'");
     await waitFor("location.hash === '#/dashboard'");
     await check("guest cannot open OpenLAN", `$('[data-tab="openlan"], #openlan').length === 0`);
-    assert.ok(!requests.some(r => r.role === "guest" && r.path.includes("/cluster/openlan")));
+    assert.ok(!requests.some(r => r.role === "guest" && r.path.includes("/cluster/openlan") &&
+        r.path !== "/api/v1/cluster/openlan/lease"));
 
     // A manager guest password session reads only its own audit trail: the
     // Audit tab appears, the badge counts its 12 records, and the page, meta

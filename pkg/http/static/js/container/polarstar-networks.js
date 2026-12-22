@@ -53,8 +53,9 @@ export class Networks extends PolarStarPage {
     }
 
     loading() {
-        if (Permission.isAdmin() && Permission.has("admin")) {
-            const configurable = document.documentElement.dataset.openlanConfigurable === "true";
+        this.guestAccess = Permission.isManagerGuestSession();
+        if (this.guestAccess || (Permission.isAdmin() && Permission.has("admin"))) {
+            const configurable = !this.guestAccess && document.documentElement.dataset.openlanConfigurable === "true";
             this.access = $(this.compile(`
               <section id="access-network" class="card shadow mb-3" aria-labelledby="access-title">
                 <div class="card-header">
@@ -63,9 +64,11 @@ export class Networks extends PolarStarPage {
                     <span class="page-head-text" style="flex:1 1 14rem">
                       <span class="page-head-line">
                         <span id="access-title" class="page-head-title">{{'access network' | i}}</span>
+                        {{if !guestAccess}}
                         <a id="access-console" class="small text-nowrap" target="_blank" rel="noopener noreferrer" hidden>
                           {{'ol console' | i}} <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
                         </a>
+                        {{/if}}
                       </span>
                       <span class="page-head-desc">{{'access network description' | i}}</span>
                     </span>
@@ -77,12 +80,12 @@ export class Networks extends PolarStarPage {
                   </div>
                 </div>
                 <div class="card-body mt-0 py-3">
-                  <div id="access-setup" class="text-muted small py-1" role="status">{{if configurable}}{{'ol first setup' | i}}{{else}}{{'ol setup' | i}}{{/if}}</div>
+                  <div id="access-setup" class="text-muted small py-1" role="status">{{if guestAccess}}{{'ol guest setup' | i}}{{else if configurable}}{{'ol first setup' | i}}{{else}}{{'ol setup' | i}}{{/if}}</div>
                   <div id="access-status" class="card flex-row flex-wrap align-items-center justify-content-between py-2"
                        role="status" hidden>
                   </div>
                 </div>
-              </section>`, {configurable})).insertBefore(this.id("#page-card"));
+              </section>`, {configurable, guestAccess: this.guestAccess})).insertBefore(this.id("#page-card"));
             this.access.find("#access-edit").on("click", () =>
                 editOpenLAN(this, () => this.refresh(), this.missingNetwork));
         }
@@ -564,6 +567,11 @@ export class Networks extends PolarStarPage {
         const setup = this.access.find("#access-setup").prop("hidden", true);
         const consoleLink = this.access.find("#access-console").prop("hidden", true).removeAttr("href");
         status.addClass("d-flex").prop("hidden", false).text(I18N.i("loading"));
+        if (this.guestAccess) {
+            const row = $('<div id="access-lease" class="d-flex flex-wrap align-items-center w-100 py-1"></div>');
+            showOpenLANLease(this, row.appendTo(status.empty()), {guestAccess: true});
+            return;
+        }
         this.api.openLAN(state => {
             if (!this.alive || seq !== this.seq) return;
             if (state.consoleURL || state.consolePort) {

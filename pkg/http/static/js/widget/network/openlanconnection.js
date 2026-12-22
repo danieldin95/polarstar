@@ -230,7 +230,8 @@ function renewOpenLANLease(page, lease, expires, done, failed) {
 // Keep unsaved route and listener edits when the account changes.
 export function showOpenLANLease(page, row, options = {}) {
     if (!row.length) return;
-    const {summary = false, canDownload = false} = options;
+    const {summary = false, guestAccess = false} = options;
+    let canDownload = options.canDownload === true;
     const request = {};
     const current = () => row[0].isConnected && row.data("leaseRequest") === request;
     const refresh = () => {
@@ -260,6 +261,7 @@ export function showOpenLANLease(page, row, options = {}) {
     };
     const render = (lease, renewed = false) => {
         if (!current()) return;
+        if (guestAccess) canDownload = lease.canDownload === true;
         const client = lease.client;
         const online = client?.state === "online";
         const login = online ? "ol client online" : client?.state === "offline" ? "ol client offline" : "ol client unknown";
@@ -284,6 +286,7 @@ export function showOpenLANLease(page, row, options = {}) {
               {{if connectedAt}}{{'ol connected at' | i}} · {{connectedAt}}{{/if}}
             </div>
             {{/if}}
+            {{if guestAccess && !canDownload}}<div class="small text-muted">{{'ol guest setup' | i}}</div>{{/if}}
             <div class="small {{if expired}}text-danger{{else}}text-muted{{/if}}">
               {{if expires}}
                 {{if expired}}{{'ol expired' | i}}{{else}}{{'ol lease' | i}}{{/if}} ·
@@ -304,7 +307,7 @@ export function showOpenLANLease(page, row, options = {}) {
                   {{if !renewal}}disabled{{/if}} title="{{hint}}">
             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> {{'ol renew' | i}}
           </button>
-          {{/if}}`, {...lease, expires, renewed, summary, canDownload, online, login: I18N.i(login),
+          {{/if}}`, {...lease, expires, renewed, summary, guestAccess, canDownload, online, login: I18N.i(login),
               connectedAt: formatTime(client?.connectedAt), hint: I18N.i(lease.renewal ? "ol keep profile" :
               expires ? "ol renew capped" : "ol no expiry")}));
         if (!summary || !lease.exists) addDownload();
@@ -346,8 +349,9 @@ function downloadOpenVPN(page, onDownloaded) {
                 </label>
               </div>
             </fieldset>
-            <p>{{'ol rotate' | i}}</p>
-            <p class="mb-0 text-warning">{{'ol protect' | i}}</p>
+            <p class="text-warning font-weight-bold">{{'ol rotate' | i}}</p>
+            <p>{{'ol renewal hint' | i}}</p>
+            <p class="mb-0 small">{{'ol protect' | i}}</p>
             <div id="ol-download-error" class="text-danger mt-2" role="alert"></div>
           </div>
           <div class="modal-footer">
