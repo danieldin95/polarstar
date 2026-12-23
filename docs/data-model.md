@@ -295,9 +295,9 @@ PolarStar 使用 `<conf>/cluster/manager`。两个目录分别保存 `auth.json`
 `tokens.json`、`history.json`、`catalog.json` 和 `catalog.key`。原有节点注册表、部署、
 网络及归属记录继续保存在 `<conf>/cluster`。同进程仍共享任务引擎。
 
-1. **建立管理面账号**。首次启动可预置独立的管理面 `auth.json`。缺失时只创建一个
+1. **建立管理员账号**。节点和管理面可以分别预置 `auth.json`。首次启动时，缺少该文件的服务只创建一个
    `admin`，初始随机密码不输出、不保存明文。用下列命令设置登录密码，认证文件会自动重载。
-   已有管理面文件会继续使用，损坏的认证文件会使启动失败。
+   已有账号会继续使用，损坏的认证文件会使启动失败。
 2. **核对旧账号**。旧共享库留在节点端。管理面重新建立账号、令牌和 Agent 认证。
    按原归属和共享记录核实用户名后再分配账号，避免新用户接管同名旧资源。
    节点端另行撤销不再需要的旧账号、令牌和会话。
@@ -310,8 +310,10 @@ PolarStar 使用 `<conf>/cluster/manager`。两个目录分别保存 `auth.json`
    节点上的历史 owner 不会被批量改写，需由节点管理员独立核查。
 
 ```bash
-# 仅用于内嵌管理面，按实际 -conf 调整路径
+# 仅为需要初始化或重置的账号执行对应命令，按实际 -conf 调整路径
+starctl passwd-reset --conf /etc/lightstar --generate
 starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
+starctl passwd-reset --conf /etc/polarstar --generate
 ```
 
 [部署创建](../pkg/http/api/cluster_environment.go)只把工作负载参数发给节点。

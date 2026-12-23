@@ -332,3 +332,46 @@ func TestCanAccessInstanceGrants(t *testing.T) {
 		t.Fatal("empty guest name granted access")
 	}
 }
+
+func TestFirstStartAdmin(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "config")
+	s := &Service{Users: &Users{}}
+	if err := s.loadUsers(dir); err != nil {
+		t.Fatal(err)
+	}
+	admin, ok := s.Users.Get("admin")
+	if !ok || admin.Type != "admin" || admin.Password != "" || admin.PasswordHash == "" || admin.AuthVersion == "" {
+		t.Fatal("missing hashed initial admin")
+	}
+	info, err := os.Stat(s.Users.File)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("initial credentials must be owner-only")
+	}
+	if err := s.Users.Update("admin", "admin", nil, "operator-password"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.Users.Get("admin")
+	restarted := &Service{Users: &Users{}}
+	if err := restarted.loadUsers(dir); err != nil {
+		t.Fatal(err)
+	}
+	after, ok := restarted.Users.Authenticate("admin", "operator-password")
+	if !ok || after.AuthVersion != before.AuthVersion {
+		t.Fatal("restart replaced administrator credentials")
+	}
+}
+
+func TestFirstStartPreservesInvalidAuth(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(file, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Users: &Users{}}
+	if err := s.loadUsers(dir); err == nil {
+		t.Fatal("expected malformed auth to fail startup")
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "broken" {
+		t.Fatal("startup overwrote malformed auth")
+	}
+}

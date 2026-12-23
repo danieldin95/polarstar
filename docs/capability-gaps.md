@@ -247,7 +247,7 @@
 | --- | --- | --- | --- | --- |
 | DE-1 | 没有 CI/发布流水线 | `.github/` 只有 `dependabot.yml`；`.travis.yml` 陈旧；`make test` 仍引用已删除的 `pkg/http/client`，会失败 | 加 GitHub Actions：`go build/vet/test -race`、Python/Node 测试、文档链接检查；tag 产出不可变镜像（tag+digest）、checksums、SBOM、release notes | P0 |
 | DE-2 | 版本无单一事实源 | `VERSION=2.0.2`，但 tag 之后 44 提交/106 文件；README/Compose/K8s/dist/python 30+ 处手写 2.0.2；同名镜像被反复重打 | 决定下一版本（2.1.0/3.0.0），用生成文件/脚本替代手写字面量；禁止重打同名 tag；写 CHANGELOG | P0 |
-| DE-3 | 安全默认值 | 随包固定 admin 密码 `2c814f8fd`；TLS 仅证书存在时启用；starctl 默认 `--insecure=true`；Python SDK `verify=False`；无登录限速 | 首启随机密码/强制改密；安装器生成自签证书并默认 HTTPS；客户端默认校验证书；登录限速/锁定 | P0 |
+| DE-3 | 安全默认值 | TLS 仅证书存在时启用；starctl 默认 `--insecure=true`；Python SDK `verify=False`；无登录限速 | 安装器生成自签证书并默认 HTTPS；客户端默认校验证书；登录限速/锁定 | P0 |
 | DE-4 | 升级/回滚安全 | 认证格式单向（旧二进制读不了新密码）；无升级前备份/健康断言；回滚靠手工恢复 compose+旧镜像 | 升级前自动备份配置+密钥；升级后健康断言；认证格式版本化；演练一次回滚 | P0 |
 | DE-5 | 备份/恢复 | 只有文档手工 `tar`；`secrets.json`+`secret.key`、`nodes.json`+`cluster.key` 必须成对 | 提供 `starctl system backup`、`restore`（校验和、版本、RTO/RPO），并纳入升级流程 | P1 |
 | DE-6 | 配置校验/迁移 | 部分状态文件损坏仅打错误继续跑，下一次落盘会覆盖；无 schema 版本 | `--check-config`/validate；迁移框架与 dry-run；损坏文件拒绝启动而非静默覆盖 | P1 |

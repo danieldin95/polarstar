@@ -313,18 +313,16 @@ install_files() {
 }
 
 post_install() {
-  local etc_dir="$ROOT/etc/lightstar" file
+  local etc_dir="$ROOT/etc/lightstar"
   act mkdir -p "$ROOT/etc/lightstar" "$ROOT/var/lightstar/cert"
   if [[ "$DRY_RUN" == "yes" ]]; then
     return 0
   fi
-  # Seed editable configuration from the shipped examples on a first install.
-  for file in auth permission; do
-    if [[ ! -e "$etc_dir/$file.json" && -e "$etc_dir/$file.json.example" ]]; then
-      cp "$etc_dir/$file.json.example" "$etc_dir/$file.json"
-      log "Seeded $etc_dir/$file.json from the shipped example."
-    fi
-  done
+  # Ignore any legacy auth example. The daemon initializes the admin account.
+  if [[ ! -e "$etc_dir/permission.json" && -e "$etc_dir/permission.json.example" ]]; then
+    cp "$etc_dir/permission.json.example" "$etc_dir/permission.json"
+    log "Seeded $etc_dir/permission.json from the shipped example."
+  fi
   if [[ -e "$etc_dir/auth.json" ]]; then
     chmod 0600 "$etc_dir/auth.json"
   fi
@@ -361,8 +359,9 @@ print_summary() {
   else
     log "  service: enabled; start it with: systemctl start lightstar"
   fi
-  if [[ "$UPGRADE" == "no" ]]; then
-    log "Change the default admin password in $ROOT/etc/lightstar/auth.json."
+  if [[ ! -e "$ROOT/etc/lightstar/auth.json" ]]; then
+    log "After first start, run: starctl passwd-reset --conf /etc/lightstar --generate"
+    log "For embedded PolarStar, also run: starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate"
   else
     log "Existing configuration and TLS certificate were preserved."
   fi

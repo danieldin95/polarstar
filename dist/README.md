@@ -54,12 +54,16 @@ sudo ./lightstar-<distribution>-2.1.1-rc.bin --version    # print the packaged v
 `--target <dir>` installs into a staging rootfs: it copies files, seeds missing
 configuration, never installs dependencies and never touches system services.
 
-On a live host a first install enables the unit; check `/etc/lightstar/auth.json`
-and change the default admin password, then start the service:
+The installer enables the systemd unit. On a fresh install, start the service
+and generate the node admin password. Save the output. Run the last command
+only if embedded PolarStar is enabled. Upgrades preserve passwords. Reset any
+account still using the old default.
 
 ```bash
 sudo systemctl start lightstar
 sudo systemctl status lightstar
+sudo starctl passwd-reset --conf /etc/lightstar --generate
+sudo starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 ```
 
 See the repository [README](../README.en.md) for the Dashboard and the

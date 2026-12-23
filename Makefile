@@ -51,7 +51,6 @@ tar: env lightstar starctl ## build tar packages
 
 	@cp $(SRC_DIR)/dist/README.md $(LIN_DIR)
 	@mkdir -p $(LIN_DIR)/etc/lightstar
-	@cp -rvf $(SRC_DIR)/dist/resource/auth.json.example $(LIN_DIR)/etc/lightstar
 	@cp -rvf $(SRC_DIR)/dist/resource/permission.json.example $(LIN_DIR)/etc/lightstar
 
 	@mkdir -p $(LIN_DIR)/etc/sysconfig

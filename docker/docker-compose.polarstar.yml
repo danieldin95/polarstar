@@ -66,10 +66,8 @@ services:
     # follows the port above without a curl dependency.
 #
 # First start:
-#   - the entrypoint seeds /etc/polarstar/auth.json from the packaged example,
-#     so the default admin exists; copy the node's auth.json into
-#     ${POLARSTAR_ROOT}/conf before the first start to keep one login, or set a
-#     real password afterwards.
+#   - initialize the standalone manager's admin password once:
+#       docker exec polarstar starctl passwd-reset --conf /etc/polarstar --generate
 #   - register each node once, from the manager or over the API:
 #
 #       docker exec polarstar starctl \

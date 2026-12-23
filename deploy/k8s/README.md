@@ -49,13 +49,19 @@ docker run --rm --entrypoint tar lightstar-libvirtd:2.1.1-rc \
 
 # 4. Apply (the namespace is part of the directory).
 kubectl apply -f deploy/k8s/
-kubectl get pod -o wide -l app.kubernetes.io/part-of=lightstar
+kubectl -n lightstar get pod -o wide -l app.kubernetes.io/part-of=lightstar
 ```
 
 The UI then listens on the node IP, `http://<node>:10010/ui`, because the pods
-use the host network. The packaged `admin` password is `2c814f8fd`; change it
-on the first login, it is stored (in clear text) in
-`/var/lib/lightstar/conf/auth.json` on the node.
+use the host network. New deployments have no shared default password. Once
+the pod is running, generate and save separate `admin` passwords. Skip the
+second command if embedded PolarStar is disabled. Upgrades preserve passwords.
+Reset any account still using the old default.
+
+```bash
+kubectl -n lightstar exec deployment/lightstar -- starctl passwd-reset --conf /etc/lightstar --generate
+kubectl -n lightstar exec deployment/lightstar -- starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
+```
 
 ## Things to know
 

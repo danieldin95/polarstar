@@ -144,10 +144,17 @@ LIGHTSTAR_SOCKET=/var/run/libvirt \
   docker compose -f docker/docker-compose.yml up -d lightstar
 ```
 
-The entrypoint seeds `/etc/lightstar/{auth,permission}.json` from the
-packaged examples on first start and then `exec`s the daemon, so `docker stop`
-delivers SIGTERM directly to LightStar (it flushes session and history on the
-way out).
+The entrypoint seeds only a missing `permission.json`, then uses `exec` to
+start the daemon. For each missing `auth.json`, the daemon initializes an
+independent admin account and stores only a password hash. On a fresh install,
+generate and save each password separately. Skip the second command if the
+embedded manager is disabled. Upgrades preserve passwords. Reset any account
+still using the old default.
+
+```bash
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar --generate
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
+```
 
 ### Migrating a host that runs the binary package
 
@@ -219,9 +226,8 @@ The files use mode `0600`. Passwords must be at most 72 bytes. Migration or
 credential-file failures stop startup. Hashed server credentials cannot be used
 as CLI passwords: pass `LIGHTSTAR_PASSWORD` or `--password` explicitly. Password
 changes invalidate all previous sessions, and visiting the login page revokes
-the current session on the server. Keep the config volume private and change the
-shipped administrator password on first login. Older binaries cannot read the
-new password format.
+the current session on the server. Keep the config volume private. Older
+binaries cannot read the new password format.
 
 If the administrator password is lost, reset it offline without the old
 password; this writes a new bcrypt hash and credential version into the config
@@ -249,8 +255,7 @@ LightStar does not trust client-supplied forwarded headers to detect HTTPS.
 
 - validates `LIGHTSTAR_ROLE` (`node` or `polarstar`, default `node`) and
   refuses anything else,
-- seeds `auth.json` and `permission.json` from the packaged examples when the
-  configuration volume is empty; a missing example is a warning, not a crash,
+- seeds a missing `permission.json` and warns if the example is unavailable,
 - creates the configuration directory (mode `0700` when new) and, for the node
   only, the certificate directory,
 - always passes `-crt:dir` explicitly: TLS is on only when
@@ -316,10 +321,10 @@ it down disables it.
 curl -sI http://127.0.0.1:10010/ui | head -1        # 301 to /ui/login
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:10010/ui/login   # 200
 
-# The shipped admin password is 2c814f8fd: change it right after the first
-# login. The POST sets the session cookies used by everything below.
-curl -c /tmp/c -s -o /dev/null -d 'name=admin&password=2c814f8fd' \
-  http://127.0.0.1:10010/ui/login
+read -rsp 'LightStar admin password: ' password && printf '\n'
+printf '%s' "$password" | curl -c /tmp/c -s -o /dev/null -d 'name=admin' \
+  --data-urlencode 'password@-' http://127.0.0.1:10010/ui/login
+unset password
 curl -b /tmp/c -s http://127.0.0.1:10010/api/hyper
 
 docker exec lightstar virsh --connect qemu:///system uri
@@ -436,6 +441,7 @@ First start and registration:
 
 ```bash
 # Standalone PolarStar uses /etc/polarstar/auth.json. Set a separate password.
+docker exec polarstar starctl passwd-reset --conf /etc/polarstar --generate
 # For the embedded manager, initialize its password after first startup with
 # docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 

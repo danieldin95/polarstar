@@ -1,9 +1,12 @@
 package service
 
 import (
+	"os"
+	"path/filepath"
+	"time"
+
 	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
-	"time"
 )
 
 type Service struct {
@@ -86,9 +89,45 @@ var SERVICE = Service{
 // file-watcher dependency. It is a variable so tests can shorten it.
 var authReloadInterval = 2 * time.Second
 
+// Initialize credentials only at daemon startup. A missing file during a
+// reload must never replace live users. Each listener has its own directory.
+func (s *Service) loadUsers(path string) error {
+	auth := filepath.Join(path, "auth.json")
+	if _, err := os.Lstat(auth); !os.IsNotExist(err) {
+		if err != nil {
+			return err
+		}
+		return s.Users.Load(auth)
+	}
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	password, err := NewToken()
+	if err != nil {
+		return err
+	}
+	// Publish a complete, hashed account without overwriting credentials
+	// provisioned by another process during first startup.
+	dir, err := os.MkdirTemp(path, ".bootstrap-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	initial := &Users{File: filepath.Join(dir, "auth.json")}
+	if err := initial.Add(&schema.User{Name: "admin", Type: "admin", Password: password}); err != nil {
+		return err
+	}
+	if err := os.Link(initial.File, auth); err == nil {
+		libstar.Warn("initialize admin login with starctl passwd-reset --conf %s --generate", path)
+	} else if !os.IsExist(err) {
+		return err
+	}
+	return s.Users.Load(auth)
+}
+
 func (s *Service) loadIdentity(path string) error {
 	s.Path = path
-	if err := s.Users.Load(path + "/auth.json"); err != nil {
+	if err := s.loadUsers(path); err != nil {
 		return err
 	}
 	if err := s.History.Load(path + "/history.json"); err != nil {

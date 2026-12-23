@@ -134,9 +134,15 @@ LIGHTSTAR_SOCKET=/var/run/libvirt \
   docker compose -f docker/docker-compose.yml up -d lightstar
 ```
 
-入口脚本会在首次启动时从打包的示例生成
-`/etc/lightstar/{auth,permission}.json`，然后 `exec` 守护进程，因此
-`docker stop` 会将 SIGTERM 直接送达 LightStar（退出时会刷新会话和历史记录）。
+入口脚本仅在缺少 `permission.json` 时复制权限示例，再通过 `exec` 启动守护进程。
+首次启动时，守护进程为缺少 `auth.json` 的节点和管理面独立创建管理员，只保存密码哈希。
+全新部署请运行以下命令并分开保存密码，禁用内嵌管理面时跳过第二条。
+升级保留原密码，仍使用旧版默认密码的账号请立即重置。
+
+```bash
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar --generate
+docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
+```
 
 ### 迁移运行二进制安装包的宿主机
 
@@ -203,8 +209,7 @@ systemctl enable --now lightstar
 重新登录。文件权限模式为 `0600`。密码不得超过 72 字节。迁移或凭据文件失败
 会阻止启动。经过哈希的服务端凭据不能用作 CLI 密码：请显式传入
 `LIGHTSTAR_PASSWORD` 或 `--password`。修改密码会使所有先前的会话失效，访问
-登录页面会吊销服务器上的当前会话。请保持配置卷私有，并在首次登录时修改随附
-的管理员密码。旧版二进制无法读取新的密码格式。
+登录页面会吊销服务器上的当前会话。请保持配置卷私有。旧版二进制无法读取新的密码格式。
 
 如果忘记管理员密码，可离线重置（不需要旧密码）；命令会向配置卷写入新的
 bcrypt 哈希和凭据版本，并只打印一次生成的密码：
@@ -228,8 +233,7 @@ docker exec lightstar /usr/bin/starctl passwd-reset \
 `docker/entrypoint.sh`（同一镜像的两个角色）：
 
 - 校验 `LIGHTSTAR_ROLE`（`node` 或 `polarstar`，默认 `node`），非法值直接退出，
-- 配置卷为空时从打包示例生成 `auth.json` 和 `permission.json`（示例缺失只告警，
-  不中断启动），
+- 仅在缺少 `permission.json` 时复制权限示例，示例缺失会告警，
 - 创建配置目录（新建时 `0700`）以及节点角色的证书目录，
 - 始终显式传 `-crt:dir`：仅当 `<crt-dir>/{crt,key}` 都在时启用 TLS，否则传
   空值让监听器保持 HTTP —— 两个守护进程都是「目录存在即上 HTTPS」，空值才能
@@ -286,10 +290,10 @@ docker exec lightstar /usr/bin/starctl passwd-reset \
 curl -sI http://127.0.0.1:10010/ui | head -1        # 301 跳转到 /ui/login
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:10010/ui/login   # 200
 
-# 随附的管理员密码是 2c814f8fd：请在首次登录后立即修改。
-# 该 POST 会设置下方所有操作使用的会话 Cookie。
-curl -c /tmp/c -s -o /dev/null -d 'name=admin&password=2c814f8fd' \
-  http://127.0.0.1:10010/ui/login
+read -rsp 'LightStar admin password: ' password && printf '\n'
+printf '%s' "$password" | curl -c /tmp/c -s -o /dev/null -d 'name=admin' \
+  --data-urlencode 'password@-' http://127.0.0.1:10010/ui/login
+unset password
 curl -b /tmp/c -s http://127.0.0.1:10010/api/hyper
 
 docker exec lightstar virsh --connect qemu:///system uri
@@ -395,6 +399,7 @@ Compose 文件旁，在部署用的 `docker-compose.polarstar.yml` 中给现有�
 
 ```bash
 # 独立 PolarStar 使用 /etc/polarstar/auth.json。请设置独立密码。
+docker exec polarstar starctl passwd-reset --conf /etc/polarstar --generate
 # 内嵌模式首次启动后，可在节点容器里设置管理面密码
 # docker exec lightstar starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 

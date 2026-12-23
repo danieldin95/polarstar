@@ -48,12 +48,18 @@ docker run --rm --entrypoint tar lightstar-libvirtd:2.1.1-rc \
 
 # 4. 应用清单（命名空间包含在该目录中）。
 kubectl apply -f deploy/k8s/
-kubectl get pod -o wide -l app.kubernetes.io/part-of=lightstar
+kubectl -n lightstar get pod -o wide -l app.kubernetes.io/part-of=lightstar
 ```
 
 随后 UI 监听节点 IP 上的 `http://<node>:10010/ui`，因为这些 Pod 使用宿主机
-网络。安装包中的 `admin` 密码是 `2c814f8fd`；请在首次登录时修改，它以明文
-形式存储在节点上的 `/var/lib/lightstar/conf/auth.json` 中。
+网络。全新部署没有通用默认密码。Pod 启动后，分别为节点和内嵌管理面
+生成 `admin` 密码并单独保存。禁用内嵌 PolarStar 时跳过第二条命令。
+升级保留原密码，仍使用旧版默认密码的账号请立即重置。
+
+```bash
+kubectl -n lightstar exec deployment/lightstar -- starctl passwd-reset --conf /etc/lightstar --generate
+kubectl -n lightstar exec deployment/lightstar -- starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
+```
 
 ## 注意事项
 

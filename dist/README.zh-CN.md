@@ -51,12 +51,14 @@ sudo ./lightstar-<distribution>-2.1.1-rc.bin --version    # 打印安装包版�
 `--target <dir>` 安装到暂存根目录：只复制文件、补齐缺失配置，不安装宿主机
 依赖，也不会操作系统服务。
 
-首次安装在活动宿主机上会启用 systemd 单元；检查 `/etc/lightstar/auth.json`
-并修改默认管理员密码，然后启动服务：
+首次安装会启用 systemd 单元。启动后为节点生成管理员密码，并单独保存命令输出。
+仅在启用内嵌 PolarStar 时运行最后一条命令。升级保留原密码，仍使用旧版默认密码的账号请立即重置。
 
 ```bash
 sudo systemctl start lightstar
 sudo systemctl status lightstar
+sudo starctl passwd-reset --conf /etc/lightstar --generate
+sudo starctl passwd-reset --conf /etc/lightstar/cluster/manager --generate
 ```
 
 Dashboard 参见仓库 [README](../README.md)，认证和命令示例参见

@@ -21,7 +21,7 @@ LIGHTSTAR_SOCKET=/var/run/libvirt \
   docker compose -f docker/docker-compose.yml up -d --build lightstar
 ```
 
-The node and the manager have separate `admin` accounts. On a fresh installation, wait for the container to start, then set both passwords. Each command prints the new password once. Store them separately. Skip the command for any account you have already configured. A password reset invalidates that account’s sessions.
+The node and manager have separate `admin` accounts with no shared default password. Upgrades preserve passwords. Reset any account still using the old default. On a fresh installation, wait for the container to start, then set both passwords. Each command prints the new password once. Store them separately. Skip the command for any account you have already configured. A password reset invalidates that account’s sessions.
 
 ```bash
 # LightStar node

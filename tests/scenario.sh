@@ -10,7 +10,7 @@
 # Environment (flags win):
 #   LIGHTSTAR_URL       https://127.0.0.1:10010
 #   LIGHTSTAR_USER      admin
-#   LIGHTSTAR_PASSWORD  2c814f8fd
+#   LIGHTSTAR_PASSWORD  required unless --password is given
 #   LIGHTSTAR_STORE     datastore@01     datastore used for the guest disk
 #   LIGHTSTAR_INSECURE  1                skip TLS verification
 #   LIGHTSTAR_STARCTL  build/starctl   CLI binary
@@ -20,7 +20,7 @@ set -uo pipefail
 
 URL="${LIGHTSTAR_URL:-https://127.0.0.1:10010}"
 USER="${LIGHTSTAR_USER:-admin}"
-PASSWORD="${LIGHTSTAR_PASSWORD:-2c814f8fd}"
+PASSWORD="${LIGHTSTAR_PASSWORD:-}"
 STORE="${LIGHTSTAR_STORE:-datastore@01}"
 INSECURE="${LIGHTSTAR_INSECURE:-1}"
 KEEP=0
@@ -69,6 +69,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ -z "$PASSWORD" ]]; then
+    echo 'Set LIGHTSTAR_PASSWORD or provide --password.' >&2
+    exit 2
+fi
 URL="${URL%/}"
 if [[ ! "$TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
     printf 'timeout must be a positive integer\n' >&2

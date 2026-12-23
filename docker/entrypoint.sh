@@ -63,19 +63,17 @@ if [[ "$role" == node ]]; then
     mkdir -p -m 700 "$cert"
 fi
 
-# Seed the shipped examples once. An existing file is never overwritten, so
-# users and permissions survive `docker compose up --force-recreate`.
-for name in auth permission; do
-    target="${conf}/${name}.json"
-    [[ -f "$target" ]] && continue
-    example="/usr/share/lightstar/${name}.json"
+# The daemon initializes its own admin account on first start.
+target="$conf/permission.json"
+example=/usr/share/lightstar/permission.json
+if [[ ! -f "$target" ]]; then
     if [[ -f "$example" ]]; then
         install -m 0600 "$example" "$target"
         log "seeded ${target} from the packaged example"
     else
         log "warning: ${example} is missing, ${target} was not seeded"
     fi
-done
+fi
 
 # Flags shared by both roles.
 args=(
