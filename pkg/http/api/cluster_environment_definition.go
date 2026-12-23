@@ -218,10 +218,8 @@ func (Cluster) EnvironmentDefinitions(w http.ResponseWriter, r *http.Request) {
 	}
 	items := visibleDefinitions(user)
 	counts := make(map[[2]string]int)
-	for _, record := range clusterEnvironmentStore().List("") {
-		if record.EnvRevision > 0 && environmentAccessible(user, record.Owner, record.Public, record.SharedTo, http.MethodGet) {
-			counts[[2]string{record.Environment, record.EnvID}]++
-		}
+	for _, record := range visibleDeployments(user) {
+		counts[[2]string{record.Environment, record.EnvID}]++
 	}
 	for index := range items {
 		items[index].DeploymentCount = counts[[2]string{items[index].Name, items[index].ID}]
@@ -238,6 +236,17 @@ func visibleDefinitions(user schema.User) []schema.ClusterEnvironmentDefinition 
 		}
 	}
 	return items
+}
+
+func visibleDeployments(user schema.User) []schema.ClusterEnvironmentRecord {
+	records := clusterEnvironmentStore().List("")
+	runs := records[:0]
+	for _, record := range records {
+		if record.EnvRevision > 0 && environmentAccessible(user, record.Owner, record.Public, record.SharedTo, http.MethodGet) {
+			runs = append(runs, record)
+		}
+	}
+	return runs
 }
 
 // A deployment remains visible independently of its source. Only link back
@@ -265,13 +274,7 @@ func (Cluster) Deployments(w http.ResponseWriter, r *http.Request) {
 		Members     []schema.ClusterEnvironmentMember `json:"members,omitempty"`
 		UpdatedAt   string                            `json:"updatedAt,omitempty"`
 	}
-	records := clusterEnvironmentStore().List("")
-	runs := records[:0]
-	for _, record := range records {
-		if record.EnvRevision > 0 && environmentAccessible(user, record.Owner, record.Public, record.SharedTo, http.MethodGet) {
-			runs = append(runs, record)
-		}
-	}
+	runs := visibleDeployments(user)
 	refreshDeploymentStates(r, runs)
 	items := make([]summary, 0, len(runs))
 	for _, record := range runs {

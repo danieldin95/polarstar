@@ -10,6 +10,11 @@ import (
 // Only update response copies. Power changes must not alter the provisioning
 // ledger used to authorize guest operations, deletion and retries.
 func refreshDeploymentStates(r *http.Request, records []schema.ClusterEnvironmentRecord) {
+	resolveDeploymentStates(r, records, nil)
+}
+
+// The dashboard passes its own inventory. Other callers still require live power states.
+func resolveDeploymentStates(r *http.Request, records []schema.ClusterEnvironmentRecord, inventory map[string][]schema.Instance) {
 	type target struct {
 		member *schema.ClusterEnvironmentMember
 		label  string
@@ -41,29 +46,34 @@ func refreshDeploymentStates(r *http.Request, records []schema.ClusterEnvironmen
 		}
 	}
 
-	// Share the guest list cache and fan out once per participating node.
-	// Each callback owns a disjoint set of members. Never report stale power.
-	if len(q.nodes) > 0 {
+	apply := func(name string, instances []schema.Instance) {
+		guests := make(map[string]*schema.Instance, len(instances))
+		for i := range instances {
+			guests[instances[i].UUID] = &instances[i]
+		}
+		for _, t := range byNode[name] {
+			m := t.member
+			guest := guests[m.Instance]
+			if guest != nil && guest.Name == m.InstanceName && guest.Labels[EnvironmentLabel] == t.label {
+				switch guest.State {
+				case "running", "shutoff", "shutdown", "paused", "blocked", "crashed", "pm-suspended", "no-state":
+					m.State = guest.State
+				}
+			}
+		}
+	}
+	if inventory != nil {
+		for name := range byNode {
+			apply(name, inventory[name])
+		}
+	} else if len(q.nodes) > 0 {
 		aggregateNodeRead(r, q, nil, func(ctx context.Context, node schema.ClusterNode) (clusterNodeRead, error) {
 			var list schema.ListInstance
 			_, err := cachedNodeGetJSON(ctx, node, "/api/v1/node/instances", clusterInstancesTTL, q.timeout, true, &list)
 			if err != nil {
 				return clusterNodeRead{}, err
 			}
-			guests := make(map[string]*schema.Instance, len(list.Items))
-			for i := range list.Items {
-				guests[list.Items[i].UUID] = &list.Items[i]
-			}
-			for _, t := range byNode[node.Name] {
-				m := t.member
-				guest := guests[m.Instance]
-				if guest != nil && guest.Name == m.InstanceName && guest.Labels[EnvironmentLabel] == t.label {
-					switch guest.State {
-					case "running", "shutoff", "shutdown", "paused", "blocked", "crashed", "pm-suspended", "no-state":
-						m.State = guest.State
-					}
-				}
-			}
+			apply(node.Name, list.Items)
 			return clusterNodeRead{items: len(list.Items)}, nil
 		})
 	}

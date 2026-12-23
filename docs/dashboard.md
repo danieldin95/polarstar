@@ -756,9 +756,14 @@ health timestamp. Missing nodes are never silently presented as empty.
 
 ### Dashboard page
 
-The Dashboard (`#/dashboard`, the default page) is the manager-wide monitoring
-snapshot. It uses the existing aggregate lists and node facts and works for
-read-only sessions. Eight KPI cards show ready nodes over the registered total,
+The Dashboard (`#/dashboard`, the default page) and sidebar share a snapshot
+from `GET /api/v1/cluster/dashboard`. PolarStar warms its in-memory cache at
+startup and refreshes each node in the background about every 15 seconds.
+One request per node collects usage for all guests. The manager applies current
+account permissions on every read and uses the same inventory for guest and
+deployment states. Read-only sessions can also view the dashboard.
+
+Eight KPI cards show ready nodes over the registered total,
 running guests over the aggregate, vCPU and memory assigned to running guests
 over the corresponding node totals, datastore allocation over capacity,
 active networks over the total, and the guest-template / registered-image
@@ -780,8 +785,12 @@ usage, memory used and total, and disk read and write rates.
 values and the borders of the vCPU, memory and datastore cards are green below
 50%, blue from 50% to below 70%, yellow from 70% through 90% and red above 90%.
 Cards with unknown capacity keep their default border.
-The page refreshes every 30 seconds and on demand; the last successful refresh
-time is shown in the header.
+The page reads the snapshot every 30 seconds. **Refresh** requests a background
+update and displays the current snapshot immediately. During initial collection,
+the page shows **Refreshing in background** and retries automatically. The
+header shows the oldest contributing sample time. A failed refresh or a sample
+older than 30 seconds triggers a stale-data warning. Samples over 60 seconds old
+are discarded. A dash marks an incomplete total.
 
 ### Cluster page
 

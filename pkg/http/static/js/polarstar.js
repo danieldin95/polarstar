@@ -406,7 +406,6 @@ $(function () {
             $("#polarstar-account-menu [data-account-divider]").remove();
         }
         restorePolarStarMenu();
-        initPolarStarMenu();
         $("[data-i18n]").i18n();
         I18N.bindLanguageSwitch($("#polarstar-language"));
         initPasswordChange();
@@ -417,5 +416,6 @@ $(function () {
         applyReadOnlyShell();
         bindRowActionMenus();
         new PolarStarRouter({parent: "#container"}).navigate();
+        initPolarStarMenu();
     });
 });

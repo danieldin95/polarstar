@@ -75,6 +75,9 @@ func (c *clusterReadCache) reset() {
 // invalidateNode removes every cached endpoint of one node. Called after a
 // successful write so the next read does not show pre-write state.
 func (c *clusterReadCache) invalidateNode(name string) {
+	if c == clusterCache {
+		dashboard.invalidate(name)
+	}
 	prefix := name + "|"
 	c.mu.Lock()
 	defer c.mu.Unlock()

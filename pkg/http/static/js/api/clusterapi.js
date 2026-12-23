@@ -30,6 +30,10 @@ export class ClusterApi extends V1Api {
         this.getJSON("/cluster/quotas", done, fail);
     }
 
+    dashboard(done, fail, refresh = false) {
+        this.getJSON("/cluster/dashboard" + (refresh ? "?refresh=1" : ""), done, fail);
+    }
+
     // Registered nodes plus the built-in localhost node.
     nodes(done, fail) {
         this.getJSON("/nodes", done, fail);

@@ -360,6 +360,7 @@ func (Cluster) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/cluster/catalog/copy", Cluster{}.CatalogCopy).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/instances", Cluster{}.CreateInstance).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/networks", Cluster{}.CreateNetwork).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/dashboard", Cluster{}.Dashboard).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/health", Cluster{}.Health).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/quota", Cluster{}.MyQuota).Methods("GET")
 	router.HandleFunc("/api/v1/cluster/quotas", Cluster{}.UserQuotas).Methods("GET")

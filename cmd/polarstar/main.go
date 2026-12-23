@@ -78,6 +78,7 @@ func main() {
 	if _, err := os.Stat(*crtDir); err == nil {
 		server.SetCert(*crtDir+"/key", *crtDir+"/crt")
 	}
+	api.StartDashboardCache()
 	if err := api.StartBootstrapSchedules(*conf); err != nil {
 		libstar.Warn("bootstrap schedules disabled: %v", err)
 	}

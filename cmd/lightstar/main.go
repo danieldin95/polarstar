@@ -157,6 +157,7 @@ func main() {
 	// Start
 	go h.Start()
 	if cfg.ClusterListen != "" {
+		api.StartDashboardCache()
 		if err := api.StartBootstrapSchedules(service.Manager.Path); err != nil {
 			libstar.Warn("bootstrap schedules disabled: %v", err)
 		}

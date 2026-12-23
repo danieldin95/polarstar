@@ -59,6 +59,8 @@ function renderShell(role, scopes = "") {
 }
 let quotaUnavailable = false;
 let capacityUnavailable = false;
+let dashboardCold = process.argv.includes("--dashboard-capacity");
+let dashboardRefreshing = false;
 let nodeBState = "ready";
 let nodeBURL;
 let nodeBReservation;
@@ -294,6 +296,29 @@ let authHoldMs = 0;
 const emptyZip = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...Array(18).fill(0)]);
 const mime = {".js": "text/javascript", ".css": "text/css", ".json": "application/json",
     ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".html": "text/html"};
+
+function nodeFacts(name) {
+    if (name === "node-a") {
+        return {node: "node-a", cpu: {
+            arch: "aarch64", cores: 8, threads: 16, utilPercent: 28.7, utilSampledAt: new Date().toISOString()},
+            memory: {totalMiB: 16384, availableMiB: 6144, usedPercent: 62.5},
+            storage: [
+                {name: "datastore@01", totalGiB: 500, freeGiB: 200},
+                {name: "datastore@02", totalGiB: 300, freeGiB: 240},
+            ],
+            instances: {allocCpu: 4, allocMemMiB: 4096}};
+    }
+    if (capacityUnavailable) return {node: "node-b"};
+    return {node: "node-b", cpu: {model: "Xeon", cores: 4, threads: 8, utilPercent: 0},
+        memory: {totalMiB: 8192, freeMiB: 6144},
+        storage: [{name: "datastore@01", totalGiB: 1000, freeGiB: 600}],
+        instances: {allocCpu: 2, allocMemMiB: 2048}};
+}
+
+function guestSample() {
+    return {uuid: "g-3", state: "running", vcpu: 4, cpu: 23.5,
+        memUsed: 1536, memTotal: 4096, diskRead: 2097152, diskWrite: 524288, at: Math.floor(Date.now() / 1000)};
+}
 
 function reply(res, value, status = 200) {
     res.writeHead(status, {"Content-Type": "application/json"});
@@ -1135,9 +1160,8 @@ const server = createServer(async (req, res) => {
         reply(res, {items: [{cpu: 12.5, memUsed: 524288, memTotal: 1048576}]});
         return;
     case "/api/v1/cluster/instances/g-3/usage": {
-        const at = Math.floor(Date.now() / 1000);
-        reply(res, {at, items: [{uuid: "g-3", state: "running", vcpu: 4, cpu: 23.5,
-            memUsed: 1536, memTotal: 4096, diskRead: 2097152, diskWrite: 524288, at}]});
+        const sample = guestSample();
+        reply(res, {at: sample.at, items: [sample]});
         return;
     }
     case "/api/v1/cluster/instances/g-1/ssh":
@@ -1247,6 +1271,21 @@ const server = createServer(async (req, res) => {
         });
         return;
     }
+    case "/api/v1/cluster/dashboard":
+        if (dashboardCold) return reply(res, {
+            metadata: {refreshing: true, stale: false, partial: {instances: true}},
+            nodes: [], instances: [], datastores: [],
+        });
+        return reply(res, {
+            metadata: {capturedAt: new Date().toISOString(), refreshing: dashboardRefreshing,
+                stale: dashboardRefreshing, partial: capacityUnavailable ? {facts: true, datastores: true} : {}},
+            nodes: ["node-a", "node-b"].map(name => ({
+                name, status: {state: name === "node-a" ? "ready" : nodeBState}, ...nodeFacts(name),
+            })),
+            instances: guests.map(g => ({...g, usage: g.uuid === "g-3" ? guestSample() : undefined})),
+            datastores, networks: networks.length, activeNetworks: networks.filter(n => n.state === "active").length,
+            templates: 3, images: 1, environments: 2, attachedDeployments: 2, deployments: {running: 1, creating: 1, failed: 1},
+        });
     case "/api/v1/cluster/instances":
         reply(res, {
             metadata: {...meta(), stale:process.argv.includes("--dashboard-capacity") && !url.searchParams.has("fresh")},
@@ -1346,22 +1385,9 @@ const server = createServer(async (req, res) => {
         ]});
         return;
     case "/api/v1/nodes/node-a/facts":
-        reply(res, {node: "node-a", cpu: {
-            arch: "aarch64", cores: 8, threads: 16, utilPercent: 28.7, utilSampledAt: new Date().toISOString()},
-            memory: {totalMiB: 16384, availableMiB: 6144, usedPercent: 62.5},
-            storage: [
-                {name: "datastore@01", totalGiB: 500, freeGiB: 200},
-                {name: "datastore@02", totalGiB: 300, freeGiB: 240},
-            ],
-            instances: {allocCpu: 4, allocMemMiB: 4096}});
-        return;
+        return reply(res, nodeFacts("node-a"));
     case "/api/v1/nodes/node-b/facts":
-        if (capacityUnavailable) return reply(res, {node: "node-b"});
-        reply(res, {node: "node-b", cpu: {model: "Xeon", cores: 4, threads: 8, utilPercent: 0},
-            memory: {totalMiB: 8192, freeMiB: 6144},
-            storage: [{name: "datastore@01", totalGiB: 1000, freeGiB: 600}],
-            instances: {allocCpu: 2, allocMemMiB: 2048}});
-        return;
+        return reply(res, nodeFacts("node-b"));
     case "/api/v1/nodes/node-a/proxy/api/datastore":
         reply(res, {items: [
             {name: "datastore@01", state: "running"},
@@ -1650,8 +1676,16 @@ checks: try {
         assert.equal(browserErrors, 0, "browser exceptions");
         break checks;
     }
-    await send("Page.navigate", {url}, sessionId);
-    await waitFor("$('#table-body .js-row').length === 3");
+    if (process.argv.includes("--dashboard-capacity")) {
+        await send("Page.navigate", {url: url.replace("#/guests", "")}, sessionId);
+        await waitFor("location.hash === '#/dashboard' && $('#dashboard-updated').text().includes('Refreshing in background')");
+        await check("cold cache never renders an empty inventory as zero", "!$('#dashboard-body .dash-kpi').length");
+        dashboardCold = false;
+        await waitFor("$('#dashboard-body [data-capacity=vcpu]').length");
+    } else {
+        await send("Page.navigate", {url}, sessionId);
+        await waitFor("$('#table-body .js-row').length === 3");
+    }
     async function checkNodeInfo() {
         await click('#node-body tr[data-name=node-a] .js-node-detail');
         await waitFor("location.hash === '#/cluster/node-a' && $('#node-page-body .node-storage').length");
@@ -1759,6 +1793,78 @@ checks: try {
         assert.equal(browserErrors, 0);
         break checks;
     }
+    async function checkDashboard() {
+        // The dashboard and rail share one manager snapshot.
+        await waitFor("location.hash === '#/dashboard' && $('#dashboard-body .dash-kpi').length === 8");
+        await check("Dashboard is the default page and leads the rail", `
+            $('#polarstar-tabs .polarstar-tab').first().attr('data-tab') === 'dashboard' &&
+            $('#polarstar-tabs .polarstar-tab[data-tab=dashboard]').hasClass('active') &&
+            $('#dashboard-body .dash-kpi').length === 8`);
+        await checkDashboardCapacity();
+        await check("Dashboard KPIs aggregate nodes, guests, CPU, memory, storage and catalog", `
+            $('#dashboard-body .dash-kpi').eq(0).find('.dash-kpi-value').text().trim() === '2/2' &&
+            $('#dashboard-body .dash-kpi').eq(1).find('.dash-kpi-value').text().trim() === '1/3' &&
+            $('#dashboard-body .dash-kpi').eq(4).find('.dash-kpi-value').text().trim() === '37%' &&
+            $('#dashboard-body .dash-kpi').eq(5).find('.dash-kpi-value').text().trim() === '1/2' &&
+            $('#dashboard-body .dash-kpi').eq(6).find('.dash-kpi-value').text().trim() === '3' &&
+            $('#dashboard-body .dash-kpi').eq(7).find('.dash-kpi-value').text().trim() === '1'`);
+        await check("Dashboard panels show node health, running guest usage and datastore usage", `
+            $('#dashboard-nodes tr').length === 2 &&
+            $('#dashboard-nodes [data-state=ready] .st-running').length === 2 &&
+            $('#dashboard-nodes').text().includes('node-a') &&
+            $('#dashboard-nodes').text().includes('1/2') &&
+            $('#dashboard-guest-usage tbody tr').length === 1 &&
+            $('#dashboard-guest-usage tbody tr[data-guest=g-3][data-node=node-a]').length === 1 &&
+            $('#dashboard-datastores').text().includes('store-a') &&
+            $('#dashboard-datastores').text().includes('store-b') &&
+            $('#dashboard-inventory').length === 0 &&
+            !$('#dashboard-body').text().includes('Automation inventory')`);
+        await waitFor("$('#dashboard-guest-usage [data-guest-usage=cpu]').text() === '23.5%'");
+        await check("Dashboard shows sampled metrics on the running guest's own row", `
+            $('#dashboard-guest-usage tr[data-guest=g-3] a').attr('href') === '#/guests/node-a/g-3' &&
+            $('#dashboard-guest-usage tr[data-guest=g-3] [data-guest-usage]').map((_, cell) => $(cell).text())
+                .get().join('|') === '23.5%|1.5 MiB / 4.0 MiB|2.00 MiB/s|512 KiB/s' &&
+            $('[data-guest-usage-status]').hasClass('d-none')`);
+        {
+            const tally = await evaluate("fetch('/__requests').then((r) => r.json())");
+            const usage = tally.filter((item) => item.path.includes("/instances/") && item.path.includes("/usage"));
+            assert.deepEqual(usage, []);
+            assert.ok(tally.some(item => item.path === "/api/v1/cluster/dashboard"));
+        }
+        await waitFor("$('#dashboard-nodes [data-node=node-a] [data-utilization=cpu]').text() === '28.7%' && " +
+            "$('#dashboard-nodes [data-node=node-b] [data-utilization=disk]').text() === '40%'");
+        await check("Node health shows sampled CPU, memory usage and capacity-weighted disk usage", `
+            $('#dashboard-nodes [data-node=node-a] [data-utilization]').map((_, cell) => $(cell).text())
+                .get().join(',') === '28.7%,62.5%,45%' &&
+            $('#dashboard-nodes [data-node=node-b] [data-utilization]').map((_, cell) => $(cell).text())
+                .get().join(',') === '—,25%,40%' &&
+            $('#dashboard-nodes [data-node=node-a] [data-utilization=cpu]').hasClass('is-ok') &&
+            $('#dashboard-nodes [data-node=node-a] [data-utilization=memory]').hasClass('is-info') &&
+            $('#dashboard-nodes [data-node=node-a] [data-utilization=disk]').hasClass('is-ok') &&
+            $('#dashboard-nodes [data-node=node-b] [data-utilization=memory]').hasClass('is-ok') &&
+            $('#dashboard-nodes [data-node=node-b] [data-utilization=disk]').hasClass('is-ok') &&
+            $('#dashboard-guest-usage [data-guest-usage=cpu]').hasClass('is-ok') &&
+            $('#dashboard-guest-usage [data-guest-usage=memory]').hasClass('is-ok')`);
+        await check("Dashboard renders the updated timestamp and refresh button", `
+            $('#dashboard-updated').text().includes('Updated') &&
+            $('#dashboard-refresh').length === 1`);
+        await check("Only the two node cards are marked healthy when all nodes are ready", `
+            $('#dashboard-body .is-healthy').length === 2 &&
+            $('#dashboard-body .dash-kpi[href="#/cluster"]').hasClass('is-healthy') &&
+            $('#dashboard-node-health').hasClass('is-healthy') &&
+            $('#dashboard-nodes [data-state=ready] .dash-dot.up').length === 2`);
+        nodeBState = "degraded";
+        await click("#dashboard-refresh");
+        await waitFor("$('#dashboard-nodes [data-node=node-b]').attr('data-state') === 'degraded'");
+        await check("A degraded node clears both healthy marks and leaves only the ready node marked", `
+            $('#dashboard-body .is-healthy').length === 0 &&
+            $('#dashboard-nodes [data-node=node-a] .dash-dot.up').length === 1 &&
+            $('#dashboard-nodes [data-node=node-b] .dash-dot.up').length === 0 &&
+            $('#dashboard-nodes [data-node=node-b] .st-paused').length === 1`);
+        nodeBState = "ready";
+        console.log("PASS PolarStar dashboard aggregates the cluster statistics");
+    }
+
     async function checkDashboardCapacity() {
         await waitFor("$('#dashboard-body [data-capacity=vcpu]').attr('title')");
         await check("CPU and memory follow the datastore percentage and allocation layout", `
@@ -1786,17 +1892,30 @@ checks: try {
             swatch.remove();
             return matches;
         })()`);
-        await evaluate("location.hash = '#/dashboard'");
-        await checkDashboardCapacity();
+        await checkDashboard();
+        await check("the rail shows the same counts as the dashboard", `
+            $('[data-tab-count=guests]').text() === '1/3' && $('[data-tab-count=networks]').text() === '1/2' &&
+            $('[data-tab-count=datastores]').text() === '2' && $('[data-tab-count=catalog]').text() === '4'`);
         await waitForBorders("ok", "ok", "ok");
         await click("#polarstar-theme");
         await waitFor("document.documentElement.dataset.theme === 'light'");
         await waitForBorders("ok", "ok", "ok");
+        dashboardRefreshing = true;
+        await click("#dashboard-refresh");
+        await waitFor("$('#dashboard-updated').text().includes('Refreshing in background')");
+        await check("a stale snapshot stays visible during background refresh",
+            "$('#dashboard-updated').text().includes('Data may be stale')");
+        await checkDashboardCapacity();
+        const requests = await evaluate("fetch('/__requests').then(r => r.json())");
+        assert.ok(requests.some(item => item.path === "/api/v1/cluster/dashboard?refresh=1"));
+        assert.deepEqual(requests.filter(item =>
+            /\/(facts|usage)(\?|$)|\/cluster\/(instances|deployments|datastores|networks|templates|images|envs)(\?|$)/.test(item.path)), []);
+        dashboardRefreshing = false;
         guests[2].maxCpu = 18;
         guests[2].maxMem = 12 * 1024 ** 2;
         datastores[0].allocation = 900;
         datastores[1].allocation = 1800;
-        await click("#dashboard-refresh");
+        // A pending refresh polls the cache until the new snapshot arrives.
         await waitFor("$('[data-capacity=vcpu] .dash-kpi-value').text() === '150%'");
         await waitForBorders("danger", "info", "warn");
         await check("CPU overcommit and memory allocation remain visible after refresh", `
@@ -1809,6 +1928,8 @@ checks: try {
         await waitFor("$('[data-capacity=vcpu]').attr('title') === 'Statistics unavailable'");
         await waitForBorders("panel-border", "panel-border", "panel-border");
         await check("missing facts hide percentages and partial totals", `
+            $('#dashboard-updated').text().includes('Partial data') &&
+            $('[data-tab-count=datastores]').text() === '—' &&
             $('[data-capacity] .dash-kpi-value').text() === '——' &&
             $('[data-capacity=vcpu] .dash-kpi-meta').text() === '18 / —' &&
             $('[data-capacity=memory] .dash-kpi-meta').text() === '12.0 GiB / —'`);
@@ -5144,76 +5265,8 @@ checks: try {
     console.log("PASS environments page renders safely and links to guest detail");
 
     // ---- dashboard: aggregate monitoring (administrator) ------------------
-    // The PolarStar dashboard is the default page and reads the same
-    // aggregate lists as the management pages; no extra manager endpoint.
     await evaluate("location.hash = ''");
-    await waitFor("location.hash === '#/dashboard' && $('#dashboard-body .dash-kpi').length === 8");
-    await check("Dashboard is the default page and leads the rail", `
-        $('#polarstar-tabs .polarstar-tab').first().attr('data-tab') === 'dashboard' &&
-        $('#polarstar-tabs .polarstar-tab[data-tab=dashboard]').hasClass('active') &&
-        $('#dashboard-body .dash-kpi').length === 8`);
-    await checkDashboardCapacity();
-    await check("Dashboard KPIs aggregate nodes, guests, CPU, memory, storage and catalog", `
-        $('#dashboard-body .dash-kpi').eq(0).find('.dash-kpi-value').text().trim() === '2/2' &&
-        $('#dashboard-body .dash-kpi').eq(1).find('.dash-kpi-value').text().trim() === '1/3' &&
-        $('#dashboard-body .dash-kpi').eq(4).find('.dash-kpi-value').text().trim() === '37%' &&
-        $('#dashboard-body .dash-kpi').eq(5).find('.dash-kpi-value').text().trim() === '1/2' &&
-        $('#dashboard-body .dash-kpi').eq(6).find('.dash-kpi-value').text().trim() === '3' &&
-        $('#dashboard-body .dash-kpi').eq(7).find('.dash-kpi-value').text().trim() === '1'`);
-    await check("Dashboard panels show node health, running guest usage and datastore usage", `
-        $('#dashboard-nodes tr').length === 2 &&
-        $('#dashboard-nodes [data-state=ready] .st-running').length === 2 &&
-        $('#dashboard-nodes').text().includes('node-a') &&
-        $('#dashboard-nodes').text().includes('1/2') &&
-        $('#dashboard-guest-usage tbody tr').length === 1 &&
-        $('#dashboard-guest-usage tbody tr[data-guest=g-3][data-node=node-a]').length === 1 &&
-        $('#dashboard-datastores').text().includes('store-a') &&
-        $('#dashboard-datastores').text().includes('store-b') &&
-        $('#dashboard-inventory').length === 0 &&
-        !$('#dashboard-body').text().includes('Automation inventory')`);
-    await waitFor("$('#dashboard-guest-usage [data-guest-usage=cpu]').text() === '23.5%'");
-    await check("Dashboard shows sampled metrics on the running guest's own row", `
-        $('#dashboard-guest-usage tr[data-guest=g-3] a').attr('href') === '#/guests/node-a/g-3' &&
-        $('#dashboard-guest-usage tr[data-guest=g-3] [data-guest-usage]').map((_, cell) => $(cell).text())
-            .get().join('|') === '23.5%|1.5 MiB / 4.0 MiB|2.00 MiB/s|512 KiB/s' &&
-        $('[data-guest-usage-status]').hasClass('d-none')`);
-    {
-        const tally = await evaluate("fetch('/__requests').then((r) => r.json())");
-        const usage = tally.filter((item) => item.path.includes("/instances/") && item.path.includes("/usage"));
-        assert.deepEqual(usage.map((item) => item.path), ["/api/v1/cluster/instances/g-3/usage?node=node-a"]);
-    }
-    await waitFor("$('#dashboard-nodes [data-node=node-a] [data-utilization=cpu]').text() === '28.7%' && " +
-        "$('#dashboard-nodes [data-node=node-b] [data-utilization=disk]').text() === '40%'");
-    await check("Node health shows sampled CPU, memory usage and capacity-weighted disk usage", `
-        $('#dashboard-nodes [data-node=node-a] [data-utilization]').map((_, cell) => $(cell).text())
-            .get().join(',') === '28.7%,62.5%,45%' &&
-        $('#dashboard-nodes [data-node=node-b] [data-utilization]').map((_, cell) => $(cell).text())
-            .get().join(',') === '—,25%,40%' &&
-        $('#dashboard-nodes [data-node=node-a] [data-utilization=cpu]').hasClass('is-ok') &&
-        $('#dashboard-nodes [data-node=node-a] [data-utilization=memory]').hasClass('is-info') &&
-        $('#dashboard-nodes [data-node=node-a] [data-utilization=disk]').hasClass('is-ok') &&
-        $('#dashboard-nodes [data-node=node-b] [data-utilization=memory]').hasClass('is-ok') &&
-        $('#dashboard-nodes [data-node=node-b] [data-utilization=disk]').hasClass('is-ok') &&
-        $('#dashboard-guest-usage [data-guest-usage=cpu]').hasClass('is-ok') &&
-        $('#dashboard-guest-usage [data-guest-usage=memory]').hasClass('is-ok')`);
-    await check("Dashboard renders the updated timestamp and refresh button", `
-        $('#dashboard-updated').text().includes('Updated') &&
-        $('#dashboard-refresh').length === 1`);
-    await check("Only the two node cards are marked healthy when all nodes are ready", `
-        $('#dashboard-body .is-healthy').length === 2 &&
-        $('#dashboard-body .dash-kpi[href="#/cluster"]').hasClass('is-healthy') &&
-        $('#dashboard-node-health').hasClass('is-healthy') &&
-        $('#dashboard-nodes [data-state=ready] .dash-dot.up').length === 2`);
-    nodeBState = "degraded";
-    await click("#dashboard-refresh");
-    await waitFor("$('#dashboard-nodes [data-node=node-b]').attr('data-state') === 'degraded'");
-    await check("A degraded node clears both healthy marks and leaves only the ready node marked", `
-        $('#dashboard-body .is-healthy').length === 0 &&
-        $('#dashboard-nodes [data-node=node-a] .dash-dot.up').length === 1 &&
-        $('#dashboard-nodes [data-node=node-b] .dash-dot.up').length === 0 &&
-        $('#dashboard-nodes [data-node=node-b] .st-paused').length === 1`);
-    nodeBState = "ready";
-    console.log("PASS PolarStar dashboard aggregates the cluster statistics");
+    await checkDashboard();
 
     // The cluster table fills the capacity column from each node's facts; the
     // fact read is asynchronous, so wait for the allocated/total pairs.
