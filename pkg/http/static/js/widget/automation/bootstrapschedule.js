@@ -1,23 +1,31 @@
 import {listPager, updateListPager} from "../../container/polarstar-guests.js";
-import {closeRowActionMenu} from "../common/rowactions.js";
+import {ansiToHtml} from "../../lib/ansilog.js";
+import {markdownToHtml} from "../../lib/markdown.js";
 import {I18N} from "../../lib/i18n.js";
 
 const tr = key => I18N.i("schedule " + key);
 const pad = number => String(number).padStart(2, "0");
 
-export function openBootstrapSchedule(page, name, member, trigger) {
+export function openBootstrapSchedule(page, name, trigger) {
     if ($("#bootstrapSchedule").length) return;
     const base = "/cluster/environments/" + encodeURIComponent(name) + "/bootstrap/";
-    const query = "?member=" + encodeURIComponent(member);
+    const query = "?scope=deployment";
     const modal = $('<div id="bootstrapSchedule" class="modal" role="dialog" tabindex="-1" aria-labelledby="scheduleTitle">')
         .appendTo(page.id());
     modal.html(`
         <div class="modal-dialog modal-lg" role="document"><div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="scheduleTitle"></h5>
-                <button type="button" class="close" data-dismiss="modal" aria-label="${tr("close")}">×</button>
+            <div class="modal-header align-items-center">
+                <h5 class="modal-title flex-grow-1" id="scheduleTitle"></h5>
+                <div class="schedule-controls flex-nowrap d-none" data-log-actions>
+                    <select class="form-control form-control-sm" data-log-file aria-label="${tr("logs")}"></select>
+                    <a class="btn btn-outline-dark btn-sm text-nowrap" data-log-download download
+                       aria-label="${tr("download file")}" title="${tr("download file")}">
+                        <i class="bi bi-download" aria-hidden="true"></i><span class="d-none d-sm-inline">${tr("download file")}</span>
+                    </a>
+                </div>
+                <button type="button" class="close ml-0" data-dismiss="modal" aria-label="${tr("close")}">×</button>
             </div>
-            <div class="modal-body">
+            <div class="modal-body" data-schedule-body>
                 <section class="card" aria-labelledby="scheduleSettings">
                     <div class="card-header">
                         <h6 id="scheduleSettings" class="mb-0">
@@ -56,10 +64,9 @@ export function openBootstrapSchedule(page, name, member, trigger) {
                                 <i class="bi bi-check-lg" aria-hidden="true"></i>${tr("save")}
                             </button>
                             <button class="btn btn-outline-dark btn-sm" type="button" data-toggle-plan></button>
-                            <button class="btn btn-outline-danger btn-sm" type="button" data-delete-plan>
+                            <button class="btn btn-outline-danger btn-sm" type="button" data-delete-plan aria-haspopup="dialog">
                                 <i class="bi bi-trash" aria-hidden="true"></i>${tr("delete")}
                             </button>
-                            <span data-next class="small ml-auto" role="status"></span>
                         </div>
                     </form>
                 </section>
@@ -100,14 +107,44 @@ export function openBootstrapSchedule(page, name, member, trigger) {
                         ${page.compile(listPager("schedule-"), {})}
                     </div>
                 </section>
-        </div></div>`);
+            </div>
+            <section class="modal-body d-none" data-log-view aria-labelledby="scheduleLogTitle">
+                <div class="schedule-controls mb-2">
+                    <button type="button" class="btn btn-outline-dark btn-sm" data-log-back>
+                        <i class="bi bi-arrow-left" aria-hidden="true"></i>${tr("history")}
+                    </button>
+                    <strong class="text-break" id="scheduleLogTitle"></strong>
+                </div>
+                <div class="small text-muted" data-log-status role="status"></div>
+                <div class="bootstrap-log diag-log" data-log-output tabindex="0" aria-labelledby="scheduleLogTitle"></div>
+            </section>
+            <div class="modal-footer">
+                <span data-next class="small mr-auto" role="status"></span>
+                <button type="button" class="btn btn-outline-dark btn-sm" data-dismiss="modal">${tr("close")}</button>
+            </div>
+        </div></div>
+        <dialog id="scheduleDelete" role="alertdialog" aria-labelledby="scheduleDeleteTitle"
+                aria-describedby="scheduleDeleteScope scheduleDeleteRisk scheduleDeleteHistory">
+            <h5 id="scheduleDeleteTitle">
+                <i class="bi bi-exclamation-triangle mr-2" aria-hidden="true"></i>${tr("confirm")}
+            </h5>
+            <p class="text-break mb-2" id="scheduleDeleteScope"></p>
+            <p id="scheduleDeleteRisk" class="mb-2">${tr("delete risk")}</p>
+            <p id="scheduleDeleteHistory" class="small text-muted mb-0">${tr("delete history")}</p>
+            <div class="schedule-controls justify-content-end mt-4">
+                <button type="button" class="btn btn-outline-dark btn-sm" data-cancel-delete autofocus>${I18N.i("cancel")}</button>
+                <button type="button" class="btn btn-danger btn-sm" data-confirm-delete>${tr("delete")}</button>
+            </div>
+        </dialog>`);
     const find = selector => modal.find(selector);
     const field = name => find('[name="'+name+'"]');
+    const deleteDialog = find("#scheduleDelete")[0];
     const weekdays = new Intl.DateTimeFormat($.i18n().locale, {weekday:"long", timeZone:"UTC"});
     for (const n of [1,2,3,4,5,6,0]) {
         field("weekday").append(new Option(weekdays.format(Date.UTC(2024,0,7+n)), n));
     }
-    find("#scheduleTitle").text(tr("title")+" · "+name+" / "+member);
+    const title = tr("title")+" · "+name;
+    find("#scheduleTitle").text(title).attr("title", title);
     const layout = () => {
         const period = field("period").val();
         find("[data-when]").each((_, el) => {
@@ -145,11 +182,61 @@ export function openBootstrapSchedule(page, name, member, trigger) {
             });
         }, 250);
     };
+    const logURL = (run, file) => "/api/v1/cluster/bootstrap/runs/" + encodeURIComponent(run.id) +
+        "/logs/" + encodeURIComponent(file);
+    const scheduleView = find("[data-schedule-body], [data-next]");
+    const logView = find("[data-log-view], [data-log-actions]");
+    const logFile = find("[data-log-file]");
+    const logOutput = find("[data-log-output]");
+    const logStatus = find("[data-log-status]");
+    let activeRun, logRequest, returnTo;
+    function loadLog() {
+        logRequest?.abort();
+        const file = logFile.val();
+        const report = file === "ai-report.md";
+        const url = logURL(activeRun, file);
+        find("[data-log-download]").attr("href", url + "?download=1");
+        logOutput.empty().toggleClass("diag-markdown", report);
+        logStatus.text(I18N.i("loading"));
+        // Read only a bounded slice. Full downloads always use the original file.
+        const range = report ? "bytes=0-262143" : "bytes=-262144";
+        logRequest = $.ajax({url, dataType:"text", headers:{Range:range}}).done((text, _, xhr) => {
+            const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(xhr.getResponseHeader("Content-Range"));
+            const truncated = match && (+match[1] > 0 || +match[2] + 1 < +match[3]);
+            logStatus.text(truncated ? tr(report ? "report head" : "log tail") : "");
+            if (!text) logStatus.text(tr("empty file"));
+            logOutput.html(report ? markdownToHtml(text) : ansiToHtml(text));
+            logOutput.scrollTop(report ? 0 : logOutput[0].scrollHeight);
+        }).fail((xhr, status) => {
+            if (status !== "abort") logStatus.text(tr(xhr.status === 416 ? "empty file" : "log unavailable"));
+        });
+    }
+    function showLogs(run, button) {
+        activeRun = run;
+        returnTo = button;
+        find("#scheduleLogTitle").text([run.member, run.node, new Date(run.started).toLocaleString()].filter(Boolean).join(" · "));
+        logFile.empty();
+        for (const file of run.files) logFile.append(new Option(file.name, file.name));
+        scheduleView.addClass("d-none");
+        logView.removeClass("d-none").scrollTop(0);
+        logFile.trigger("focus");
+        loadLog();
+    }
+    function backToHistory() {
+        logRequest?.abort();
+        activeRun = null;
+        logOutput.empty();
+        logView.addClass("d-none");
+        scheduleView.removeClass("d-none");
+        if (returnTo.isConnected) returnTo.focus();
+        else find("[data-refresh]").trigger("focus");
+    }
+    logFile.on("change", loadLog);
+    find("[data-log-back]").on("click", backToHistory);
     const renderRows = () => {
-        closeRowActionMenu();
         const body = find("tbody").empty();
         const term = find("[data-search]").val().trim().toLowerCase();
-        const matches = term ? rows.filter(r => [r.id,r.project,r.auto,r.state,tr(r.state),r.started,
+        const matches = term ? rows.filter(r => [r.id,r.member,r.node,r.project,r.auto,r.state,tr(r.state),r.started,
             new Date(r.started).toLocaleString(),r.actor,r.reason].join(" ").toLowerCase().includes(term)) : rows;
         pageNumber = Math.max(1, Math.min(pageNumber, Math.ceil(matches.length / pageSize)));
         const start = (pageNumber - 1) * pageSize;
@@ -163,7 +250,9 @@ export function openBootstrapSchedule(page, name, member, trigger) {
             const stamp = new Date(run.started);
             const elapsed = Math.max(0, Math.floor(((run.state === "running" ? Date.now() : Date.parse(run.ended)) - stamp) / 1000));
             const cell = () => $("<td>").appendTo(row);
-            cell().text(stamp.toLocaleString()).append($('<div class="text-muted small">').text(tr(run.trigger)+" · "+run.actor));
+            const started = cell();
+            $("<div>").addClass("font-weight-bold text-break").text([run.member, run.node].filter(Boolean).join(" · ")).appendTo(started);
+            started.append($("<div>").text(stamp.toLocaleString())).append($('<div class="text-muted small">').text(tr(run.trigger)+" · "+run.actor));
             const versions = cell();
             for (const [label,sha] of [["project",run.project],["auto",run.auto]]) {
                 if (sha) $("<div>").text(tr(label)+" ").append($("<code>").text(sha.slice(0,8)).attr("title",sha)).appendTo(versions);
@@ -177,21 +266,17 @@ export function openBootstrapSchedule(page, name, member, trigger) {
             if (run.archive && run.archive !== "complete") {
                 $('<div class="small text-muted">').text(tr("archive "+run.archive)).appendTo(result);
             }
-            const actions = $('<div class="table-row-actions">').appendTo(cell());
-            const button = $('<button type="button" class="btn btn-outline-dark btn-sm table-row-more" aria-haspopup="true" aria-expanded="false">')
-                .attr({title:tr("logs"), "aria-label":I18N.i("actions")+" · "+stamp.toLocaleString()})
-                .prop("disabled", !run.files?.length)
-                .append('<i class="bi bi-three-dots" aria-hidden="true"></i>').appendTo(actions);
-            const menu = $('<div class="table-row-menu" hidden>').insertAfter(button);
-            for (const file of run.files || []) {
-                const href = "/api/v1/cluster/bootstrap/runs/"+encodeURIComponent(run.id)+"/logs/"+encodeURIComponent(file.name);
-                const line = $('<div class="d-flex align-items-center">').appendTo(menu);
-                $("<a>", {href, target:"_blank", rel:"noopener", title:file.sha256, class:"dropdown-item", "data-action":"view"})
-                    .text(file.name).appendTo(line);
-                $("<a>", {href:href+"?download=1", class:"dropdown-item", "data-action":"download",
-                    title:tr("download"), "aria-label":tr("download")+" "+file.name})
-                    .append('<i class="bi bi-download" aria-hidden="true"></i>').appendTo(line);
-            }
+            const actions = cell().addClass("text-nowrap");
+            const available = !!run.files?.length;
+            $('<button type="button" class="btn btn-outline-dark btn-sm" data-log-preview>')
+                .prop("disabled", !available)
+                .append('<i class="bi bi-eye" aria-hidden="true"></i>', tr("preview logs"))
+                .on("click", e => showLogs(run, e.currentTarget)).appendTo(actions);
+            const download = $('<a class="btn btn-outline-dark btn-sm ml-1" data-log-archive download>')
+                .attr("title", tr("zip")).append('<i class="bi bi-download" aria-hidden="true"></i>', tr("download"))
+                .appendTo(actions);
+            if (available) download.attr("href", logURL(run, "archive.zip"));
+            else download.addClass("disabled").attr("aria-disabled", "true");
         }
     };
     const request = (method, body, edit = true) => {
@@ -209,8 +294,9 @@ export function openBootstrapSchedule(page, name, member, trigger) {
             done();
             find("[data-error]").empty();
             if (method === "POST") return request("GET", undefined, false);
-            find("[data-refs]").text(tr("project")+" · "+(data.projectRef || tr("default"))+
+            find("[data-refs]").text(tr("instances")+" · "+data.memberCount+" / "+tr("project")+" · "+(data.projectRef || tr("default"))+
                 (data.separateAuto ? " / "+tr("auto")+" · "+(data.autoRef || tr("default")) : ""));
+            find("#scheduleDeleteScope").text(tr("delete scope").replace("{count}", data.memberCount).replace("{name}", () => name));
             plan = data.plan;
             rows = data.runs || [];
             if (edit && plan) {
@@ -220,17 +306,16 @@ export function openBootstrapSchedule(page, name, member, trigger) {
             layout();
             if (edit) preview();
             find("[data-toggle-plan]").toggle(!!plan).text(tr(plan?.enabled ? "pause" : "resume"));
-            find("[data-delete-plan]").toggle(!!plan);
-            const text = plan?.enabled ? tr("next")+" "+localTime(plan.nextAt,plan.zone)+" "+plan.zone
+            find("[data-delete-plan]").toggle(!!plan || data.mixed === true);
+            const text = data.mixed ? tr("mixed") : plan?.enabled ? tr("next")+" "+localTime(plan.nextAt,plan.zone)+" "+plan.zone
                 : plan ? tr("paused")+" "+(plan.reason || "") : tr("none");
             find("[data-next]").text(text+(data.expiresAt ? " · "+tr("expires")+" "+new Date(data.expiresAt).toLocaleString() : ""));
             renderRows();
             const running = rows.some(r => r.state === "running");
-            if (running || plan?.enabled) {
+            if (running || plan?.enabled || data.mixed) {
                 const delay = running ? 5000 : 30000;
                 const poll = () => {
-                    // Leave the current file menu in place while the user is choosing a log.
-                    if (find(".table-row-menu.show").length) timer = setTimeout(poll, delay);
+                    if (activeRun || deleteDialog.open) timer = setTimeout(poll, delay);
                     else request("GET", undefined, false);
                 };
                 timer = setTimeout(poll, delay);
@@ -238,7 +323,7 @@ export function openBootstrapSchedule(page, name, member, trigger) {
         }, (_, reason) => {
             done();
             find("[data-error]").text(reason);
-        });
+        }, method === "GET" ? undefined : page.view.version);
     };
     field("period").on("change",layout);
     find("[data-search]").on("input", () => { pageNumber = 1; renderRows(); });
@@ -253,13 +338,10 @@ export function openBootstrapSchedule(page, name, member, trigger) {
         renderRows();
         find(".card-body-hdl")[0].scrollIntoView({block:"nearest"});
     });
-    find(".modal-body,.card-body-tbl").on("scroll", closeRowActionMenu);
     modal.on("keydown", e => {
-        const open = find('.table-row-more[aria-expanded="true"]');
-        if (e.key === "Escape" && open.length) {
+        if (e.key === "Escape" && activeRun) {
             e.stopImmediatePropagation();
-            closeRowActionMenu();
-            open.trigger("focus");
+            backToHistory();
         }
     });
     find("form").on("input change",preview).on("submit",e=>{
@@ -270,13 +352,28 @@ export function openBootstrapSchedule(page, name, member, trigger) {
         const {period,zone,hour,minute,day,weekday} = plan;
         request("PUT",{period,zone,hour,minute,day,weekday,enabled:!plan.enabled});
     });
-    find("[data-delete-plan]").on("click",()=>{if (window.confirm(tr("confirm"))) request("DELETE");});
+    find("[data-delete-plan]").on("click", e => {
+        if (pending) return;
+        e.currentTarget.focus({preventScroll: true});
+        deleteDialog.showModal();
+    });
+    // Escape dismisses only the warning, leaving the schedule and history intact.
+    find("#scheduleDelete").on("keydown", e => {
+        if (e.key === "Escape") e.stopPropagation();
+    });
+    find("[data-cancel-delete]").on("click", () => deleteDialog.close());
+    find("[data-confirm-delete]").on("click", () => {
+        if (!deleteDialog.open || pending) return;
+        deleteDialog.close();
+        request("DELETE");
+    });
     find("[data-run-now]").on("click",()=>{ pageNumber = 1; request("POST",{}); });
     find("[data-refresh]").on("click",()=>request("GET", undefined, false));
 
     modal.one("hidden.bs.modal",()=>{
         closed=true;
-        closeRowActionMenu();
+        if (deleteDialog.open) deleteDialog.close();
+        logRequest?.abort();
         clearTimeout(previewTimer);
         clearTimeout(timer);
         modal.remove();

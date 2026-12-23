@@ -278,7 +278,7 @@ plus the expanded scopes the token stores. Fine scopes can still be passed
 to the API directly, and a token created that way reports every group whose
 complete scope set it holds.
 
-Guest self-service tokens live on a guest-only **Access Tokens** rail page
+Guests open **Access Tokens** from their account menu
 (`#/tokens`), which appears for guest password sessions and guest-owned tokens
 on the manager (the node shell has no such page). It lists only the signed-in
 account's tokens and has no owner selector or owner filter. The create dialog
@@ -564,8 +564,7 @@ stay local. `LIGHTSTAR_PUBLIC_HOST` (or `--public:host`) only changes the addres
 returned in commands and URLs; it does not move the listener. When a guest was
 rebuilt at the same address, ssh reports that the host key changed; the
 **Copy host key fix** button copies a shell command that runs `ssh-keygen -R`
-for the endpoint and appends the keys the guest currently offers, after which
-the normal `ssh` command reconnects without the warning.
+for the endpoint. Verify the new host key on the next connection.
 
 The guest detail page also has **Actions → Console log**, which opens the
 host-side serial console transcript (`<guest dir>/console.log`). The dialog
@@ -713,17 +712,14 @@ page.
 
 ### Navigation rail
 
-The left rail lists, in order, **Dashboard**, **Cluster**, **Guests**,
-**Networks**, **Datastores**, **Environments**, **Catalog**, **Audit** and —
-for administrators only — **Users**. **Audit** is available to administrators
-(every record) and to manager guest password sessions (only their own records);
-guest-owned tokens do not get the entry. The Dashboard carries no counter.
+The left rail lists **Dashboard**, **Environments**, **Catalog**, **Guests**,
+**Networks**, **Datastores** and **Cluster**, in that order. The Dashboard carries no counter.
 Every other entry carries one counter that refreshes every 30 seconds, right
 after boot and again after a successful change: cluster shows ready nodes over
 the registered total (for example `3/4`), guests shows running over the
 aggregated total, networks shows active over the total, catalog shows the
-combined template and image counts, audit shows the number of audit records,
-and datastores, environments and users show their counts. Counts above 99 render
+combined template and image counts,
+and datastores and environments show their counts. Counts above 99 render
 `99+` (the node ratio caps at `999+` for the total); the full value is in the
 tooltip. A failed load shows `—` instead of
 a fabricated count. The rail collapses to icons with a toggle that keeps its
@@ -733,8 +729,11 @@ Administrator/Guest role; the full "Signed in as" identity is in the tooltip,
 and the collapsed rail keeps the avatar. The identity is rendered on the server
 (first initial, role label and rail tint) so the first paint already matches
 the hydrated shell instead of showing an empty avatar or the raw `admin`/`guest`
-account type while the scripts and locale catalog load. Select the avatar at
-the bottom left to view the manager version or log out. Choose **About PolarStar**
+account type while the scripts and locale catalog load. Select the avatar to open the account menu.
+Administrators can open **Users** and **Access Tokens** there. Guests can open
+**Access Tokens** to manage their own tokens. Administrators and password-authenticated
+guests can also open **Audit**. The menu shows the manager
+version and the logout button. Choose **About PolarStar**
 to see the commit, license, documentation and source links in a dialog.
 Press Esc or click outside the dialog to return to your current view.
 
@@ -1184,8 +1183,21 @@ and each instance must join at least one configured network. Cloning preserves
 the selections, names, prefixes and MTUs and allocates new VNIs. Nodes hosting
 multiple private NICs must advertise `environment-multi-network`.
 
-In deployment details, select **SSH access** next to **Bootstrap logs** in the instance
-row to copy the command, launch a local client or open WebSSH when available.
+Click a task ID in the deployment list or the task progress on the deployment
+page to open a details dialog. Closing it preserves your search and selection.
+Use the search box at the top right of **Deployed instances** to filter by name, UUID, IP, node or status.
+If nothing matches, click **Clear search** to see all instances again.
+Select all applies to visible, selectable rows. Filtering out an instance clears its selection.
+
+Select instances to show **Start**, **Shutdown**, **Reboot** and **Download logs** above
+the table. Confirm the target VMs and nodes before sending a power command.
+The manager skips VMs whose live state does not match the action. For a reboot,
+it waits up to 90 seconds for a graceful shutdown before starting the VM.
+Check the VM state if the wait times out. Renew an expired deployment before
+starting or rebooting its VMs.
+
+In deployment details, open **Bootstrap logs** in the instance row. Select the
+**SSH access** tab to copy the command, launch a local client or open WebSSH when available.
 The connection uses the guest's current node and requires guest access.
 
 **TTL (days)** defaults to 365. Choose 1–365 days when creating the environment.
@@ -1193,7 +1205,8 @@ The list and detail page warn you during the last seven days. Select **Renew**
 on the deployment detail page. In the dialog, check the current expiry, enter
 the number of days from today and select **Renew** to confirm. The new expiry
 must be later than the current expiry and at most 365 days from renewal.
-The manager reclaims expired environments, their guests and private networks.
+At expiry the manager shuts down the VMs and retains the deployment, VMs, disks
+and networks. You can start the VMs manually after renewal.
 Existing environments keep their original expiry, including no expiry.
 
 If no environment network is added, a template-selected shared VXLAN network can
@@ -1488,9 +1501,11 @@ is configured. SSH password login stays disabled. Existing guests are unchanged.
 
 This requires a Linux image supporting bcrypt and cloud-init `hashed_passwd`.
 A different login user, a custom seed ISO or a replacement `users` section
-overrides the template setting. To move a password-enabled template to another
-node, use **Clone template** and enter a new password. **Distribute** skips
-copying the credential and reports an error for that template.
+overrides the template setting. **Distribute** preserves the console password
+by transferring its bcrypt hash over HTTPS between supported nodes through
+PolarStar. If either node lacks support, the transfer fails. An existing
+target template keeps its own password. To set a different password, use
+**Clone template**.
 
 **Clone template** opens an editable copy from the template row menu or its
 details. The suggested name is `<name>-copy`. Edit the version, image, OS,
@@ -1518,7 +1533,7 @@ rows (up to 8) and the row's remove button to drop one.
 
 ### Audit page
 
-The **Audit** page (`#/audit`) sits between Catalog and Users. Administrators
+Open **Audit** (`#/audit`) from the account menu. Administrators
 read the whole trail; a manager guest password session reads, filters, facets
 and exports only its own records (`user` is forced to its username, even if the
 URL asks for another account), while a guest-owned token does not see the entry
@@ -1531,7 +1546,7 @@ access tokens and the node registry, and writes routed to a node through
 `/api/v1/nodes/{node}/proxy/...`, which are audited as
 `node.proxy.create`/`node.proxy.update`/`node.proxy.delete` against the node
 they targeted. The owning node keeps its own detailed record of the same
-request, and `requestId` joins the two. The rail badge shows the record count.
+request, and `requestId` joins the two. The audit page shows the record count.
 In the in-process manager form the trail is the node's shared history, so that
 node's local records appear too.
 

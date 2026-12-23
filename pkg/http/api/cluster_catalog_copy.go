@@ -823,31 +823,30 @@ func (r *catalogCopyRun) copyTemplateInterface(source schema.ClusterNode, nic *s
 }
 
 func (r *catalogCopyRun) copyTemplate(source schema.ClusterNode, template schema.Template) error {
-	if template.ConsolePasswordSet {
-		return errors.New("template has a console password. Clone it on the target node and enter a new password")
-	}
 	interfaces := append([]schema.Interface(nil), template.Interfaces...)
 	for i := range interfaces {
 		if err := r.copyTemplateInterface(source, &interfaces[i]); err != nil {
 			return fmt.Errorf("interface %d: %w", i+1, err)
 		}
 	}
-	body := struct {
-		Name        string             `json:"name"`
-		Arch        string             `json:"arch,omitempty"`
-		Version     string             `json:"version"`
-		Image       string             `json:"image"`
-		OsFamily    string             `json:"osFamily"`
-		DefaultUser string             `json:"defaultUser"`
-		DefaultCpu  uint               `json:"defaultCpu"`
-		DefaultMem  uint               `json:"defaultMem"`
-		MinDisk     string             `json:"minDisk,omitempty"`
-		Interfaces  []schema.Interface `json:"interfaces,omitempty"`
-	}{
+	body := templateRequest{
 		Name: template.Name, Version: template.Version, Image: template.Image, Arch: catalogArch(template.Arch),
 		OsFamily: template.OsFamily, DefaultUser: template.DefaultUser,
 		DefaultCpu: template.DefaultCpu, DefaultMem: template.DefaultMem,
 		MinDisk: template.MinDisk, Interfaces: interfaces,
+	}
+	if template.ConsolePasswordSet {
+		// Network lookups may take time. Recheck ownership before reading
+		// the credential and exclude manager ownership changes during transfer.
+		key := managedResource{clusterResourceTemplate, source.Name, template.Name}
+		if !managerOps.try(key) {
+			return errResourceBusy
+		}
+		defer managerOps.release(key)
+		if !r.sourceResourceVisible(key.kind, key.node, key.id) {
+			return errors.New("source template is no longer available")
+		}
+		return transferPasswordTemplate(source, r.target, template, body)
 	}
 	return nodeRequestJSON(r.target, http.MethodPost, "/api/v1/template", body, nil)
 }

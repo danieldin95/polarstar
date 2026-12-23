@@ -1,6 +1,6 @@
 // PolarStar dashboard: row selection and the per-page batch bar, confirmation
 // dialogs, per-node request fan-out and the partial-failure summary for an
-// administrator, the manager-local audit trail (rail entry, live search
+// administrator, the manager-local audit trail (account menu, live search
 // toolbar, rows-per-page pager, row action menu and the record dialog), then the
 // guest shell (owner-scoped writes, no Users tab and no admin-only API
 // calls). Uses a local mock manager API with the
@@ -824,18 +824,30 @@ const server = createServer(async (req, res) => {
         reply(res, {code: 0, message: "success"});
         return;
     }
+    if (pathname.startsWith("/api/v1/cluster/bootstrap/runs/sample/logs/")) {
+        const file = pathname.split("/").pop();
+        assert.equal(req.headers.range, file === "ai-report.md" ? "bytes=0-262143" : "bytes=-262144");
+        const text = {"bootstrap.log":"boot <b>literal</b>", "star-auto.log":"case rc=7", "ai-report.md":"# Review"}[file];
+        if (!text) return reply(res,{},404);
+        const offset = file === "star-auto.log" ? 100 : 0;
+        res.writeHead(206, {"Content-Type":"text/plain", "Content-Range":`bytes ${offset}-${offset + text.length - 1}/${offset + text.length}`});
+        return res.end(text);
+    }
     if (pathname.startsWith("/api/v1/cluster/environments/run-c/bootstrap/")) {
-        if (url.searchParams.get("member") !== "env-1-b") return reply(res, {}, 404);
+        assert.equal(url.searchParams.get("scope"), "deployment");
+        assert.equal(url.searchParams.has("member"), false);
         if (url.searchParams.has("preview")) return reply(res,{dates:["2028-01-31T02:00:00Z","2028-02-29T02:00:00Z","2028-03-31T02:00:00Z"]});
         if (req.method === "PUT") bootstrapPlan = {...JSON.parse(body),nextAt:"2028-01-01T02:00:00Z"};
         if (req.method === "DELETE") bootstrapPlan = null;
         if (req.method === "POST") {
-            bootstrapRuns.push({id:"sample",actor:"admin",trigger:"manual",state:"failed",case:7,
+            bootstrapRuns.push({id:"sample",member:"env-1-b",node:"node-b",actor:"admin",trigger:"manual",state:"failed",case:7,
                 project:"123456789abc",auto:"abcdef01234",started:"2026-12-01T10:00:00Z",ended:"2026-12-01T10:05:00Z",
                 files:[{name:"bootstrap.log"},{name:"star-auto.log"},{name:"ai-report.md"}]});
-            return reply(res,bootstrapRuns[0]);
+            bootstrapRuns.push({...bootstrapRuns[0], id:"second", member:"env-1", node:"node-a",
+                state:"passed", case:0, project:"99999999", files:[]});
+            return reply(res,{runs:bootstrapRuns});
         }
-        return reply(res,{plan:bootstrapPlan,runs:bootstrapRuns});
+        return reply(res,{plan:bootstrapPlan,runs:bootstrapRuns,memberCount:2});
     }
     if (req.method === "PUT" && pathname.startsWith("/api/v1/cluster/envs/") && pathname.endsWith("/visibility")) {
         const key = pathname.slice("/api/v1/cluster/envs/".length, -"/visibility".length);
@@ -849,6 +861,12 @@ const server = createServer(async (req, res) => {
         return reply(res, {error: {code: "already_exists", message: "environment already exists"}}, 409);
     }
     if (req.method === "POST" && pathname.startsWith("/api/v1/cluster/envs/")) {
+        if (pathname === "/api/v1/cluster/envs/other/deployments/run-c/power") {
+            const {action, targets} = JSON.parse(body);
+            await new Promise(done => setTimeout(done, 150));
+            return reply(res, {items:targets.map((target, i) => ({...target,
+                status:i === 0 ? "submitted" : action === "shutdown" ? "busy" : "skipped"})).reverse()});
+        }
         if (pathname === "/api/v1/cluster/envs/other/deployments/run-c/renew") {
             const {ttl} = JSON.parse(body);
             if (ttl === "1d") return reply(res, {error: {
@@ -1006,7 +1024,8 @@ const server = createServer(async (req, res) => {
         if (pathname.endsWith("/log")) {
             return reply(res, {log: `${run} / ${url.searchParams.get("member")}`});
         }
-        return reply(res, {...environments[0], name: run, owner: "admin",
+        const ownTask = process.argv.includes("--deployment-search") && role === "guest" && run === "run-c";
+        return reply(res, {...environments[0], name: run, owner: ownTask ? "guest" : "admin",
             public: publicEnvironments.has(`${env}/deployments/${run}`),
             envRevision: items.find(item => item.name === run)?.envRevision,
             members: environments[0].members.map((member, i) => ({
@@ -1103,6 +1122,7 @@ const server = createServer(async (req, res) => {
     case "/api/v1/cluster/instances/g-4/ssh":
         assert.equal(url.searchParams.get("node"), "node-b");
         reply(res, {host: "10.77.0.3", port: 2222, user: "ubuntu",
+            knownHosts: "[10.77.0.3]:2222 ssh-ed25519 AAAA-test",
             webssh: "/static/sshy/index.html?target=10.77.0.3%3A2222&user=ubuntu"});
         return;
     case "/api/v1/cluster/instances/g-9/ssh":
@@ -1175,6 +1195,9 @@ const server = createServer(async (req, res) => {
     case "/api/v1/cluster/tasks/t-failed":
         reply(res, {id: "t-failed", state: "failed", stage: "guest", progress: 60,
             error: "clone failed"});
+        return;
+    case "/api/v1/cluster/tasks/ct-env-1":
+        reply(res, {id:"ct-env-1",state:"done",stage:"done",progress:100});
         return;
     case "/api/v1/cluster/tasks/ct-retry-1":
         reply(res, {id: "ct-retry-1", state: "running", stage: "create", progress: 20});
@@ -1514,17 +1537,35 @@ checks: try {
         }, sessionId);
         await navigate("/ui/login");
         await waitFor("$('#submit').text() === 'Log in'");
+        const loginFonts = () => evaluate(`[...new Set([...document.querySelectorAll(
+            '#login h1 a, #login button, #login label, #login input, #login .login-tagline, #login-error'
+        )].map(el => getComputedStyle(el).fontFamily))]`);
+        const englishFonts = await loginFonts();
         await check("regional English loads the bundled catalog", `
-            document.documentElement.lang === 'en-US' && $('#polarstar-language').text() === '简体中文'`);
+            document.documentElement.lang === 'en-US' && $('#polarstar-language').text() === '简体中文' &&
+            $('#login .login-tagline').text() === 'Make every test reliable. Make every deployment easy.'`);
+        await check("login keeps both modes aligned and the tagline below the action", `
+            (() => {
+                const [password, token] = [...document.querySelectorAll('[data-login-mode]')];
+                const submit = document.querySelector('#submit').getBoundingClientRect();
+                const tagline = document.querySelector('.login-tagline').getBoundingClientRect();
+                return Math.abs(password.offsetWidth - token.offsetWidth) <= 1 &&
+                    tagline.top >= submit.bottom && tagline.bottom <= innerHeight;
+            })()`);
         await evaluate("$('#name').val('tester'); $('#password').val('test'); $('#polarstar-theme').click()");
         await click("#polarstar-language");
         await waitFor("$('#submit').text() === '登录'");
         await check("login language switch keeps credentials and theme", `
             document.documentElement.lang === 'zh-CN' && document.title === '登录 - PolarStar' &&
+            $('#login .login-tagline').text() === '让每一次测试变得可靠，让每一次部署变得便捷。' &&
             $('#name').val() === 'tester' && $('#password').val() === 'test' &&
             $('#polarstar-theme').attr('aria-label') === '切换主题' && $('html').attr('data-theme') === 'light'`);
+        const chineseFonts = await loginFonts();
         await navigate("/ui#/guests");
         await waitFor("$('#table-body .js-row').length === 3");
+        const dashboardFont = await evaluate("getComputedStyle(document.body).fontFamily");
+        assert.deepEqual(englishFonts, [dashboardFont], "English login panel uses the dashboard font");
+        assert.deepEqual(chineseFonts, [dashboardFont], "Chinese login panel uses the dashboard font");
         await check("manager uses login language", `
             $('[data-tab=dashboard] .polarstar-tab-label').text() === '仪表盘' &&
             $('#polarstar-language').text().trim() === 'English'`);
@@ -1544,6 +1585,7 @@ checks: try {
             {width: 320, height: 700, deviceScaleFactor: 1, mobile: true}, sessionId);
         await navigate("/node/login");
         await waitFor("$('#submit').text() === '登录' && document.title.includes('LightStar')");
+        assert.deepEqual(await loginFonts(), [dashboardFont], "node login uses the dashboard font on mobile");
         await click("[data-login-mode=token]");
         await evaluate("$('#token').val('invalid')");
         await click("#submit");
@@ -1571,6 +1613,49 @@ checks: try {
     }
     await send("Page.navigate", {url}, sessionId);
     await waitFor("$('#table-body .js-row').length === 3");
+    if (process.argv.includes("--account-menu")) {
+        const openAccount = async () => {
+            await click("#polarstar-user");
+            await waitFor("$('#polarstar-account-menu').is(':visible')");
+            await check("account pages are absent from the rail", `
+                !$('#polarstar-tabs [data-tab=users], #polarstar-tabs [data-tab=tokens], #polarstar-tabs [data-tab=audit], [data-tab-count=users], [data-tab-count=audit]').length`);
+        };
+        await openAccount();
+        await check("admin menu offers users, tokens and audit", `
+            $('#polarstar-account-menu [data-account-page]').map((_, a) => a.hash).get().join('|') === '#/users|#/users?tab=tokens|#/audit'`);
+        assert.ok(!requests.some(r => r.path.split("?")[0] === "/api/user"));
+        await click('#polarstar-account-menu a[href="#/users"]');
+        await waitFor("$('#users-content').text().includes('bob') && !$('#polarstar-account-menu').is(':visible')");
+        await openAccount();
+        await click('#polarstar-account-menu a[href="#/users?tab=tokens"]');
+        await waitFor("$('#users-content').text().includes('cluster-ci')");
+        await check("admin tokens link opens the token tab", `
+            $('#polarstar-account-menu [aria-current=page]').attr('href') === '#/users?tab=tokens'`);
+        assert.ok(!requests.some(r => r.path.split("?")[0] === "/api/audit"));
+        await openAccount();
+        await click('[data-account-page=audit]');
+        await waitFor("$('#audit-total').text() === '60 records'");
+        await check("the audit link opens all admin records", "$('[data-account-page=audit]').attr('aria-current') === 'page'");
+        await send("Page.navigate", {url: guestUrl}, sessionId);
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#table-body .js-row').length === 3");
+        await openAccount();
+        await check("guest menu offers self-service tokens and audit", `
+            $('#polarstar-account-menu [data-account-page]').length === 2 &&
+            $('#polarstar-account-menu a[href="#/tokens"]').text().trim() === 'Access Tokens'`);
+        await click('#polarstar-account-menu a[href="#/tokens"]');
+        await waitFor("$('#access-tokens').text().includes('guest-own')");
+        await check("guest sees no manager tokens", "!$('#access-tokens').text().includes('cluster-ci')");
+        await openAccount();
+        await click('[data-account-page=audit]');
+        await waitFor("$('#audit-total').text() === '12 records'");
+        await check("guest audit remains owner-scoped", "!$('#audit-body').text().includes('alice')");
+        await send("Page.navigate", {url: new URL("/reader#/guests", url).href}, sessionId);
+        await waitFor("$('#table-body .js-row').length === 3 && !$('[data-account-page=audit]').length");
+        await check("guest token cannot open audit from the account menu", "!$('#polarstar-account-menu [data-account-page=audit]').length");
+        assert.ok(!requests.some(r => r.role === "guest" && r.path.split("?")[0] === "/api/user"));
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
     // Theme changes can cancel an in-flight transition and reject its finished
     // promise. Check the currently active transitions before measuring colours.
     const settle = () => waitFor("!document.getAnimations().some(animation => animation instanceof CSSTransition)");
@@ -1961,51 +2046,313 @@ checks: try {
         assert.equal(browserErrors, 0);
         break checks;
     }
+    if (process.argv.includes("--deployment-search")) {
+        environments[0].taskId = "ct-env-1";
+        await evaluate("location.hash = '#/deployments/other/run-c'");
+        await waitFor("$('#env-task-state').text() === 'Completed · done (100%)'");
+        await check("instance search sits between the heading and the table", `
+            $('.card-header + .deployment-toolbar #deployment-search').length === 1 &&
+            $('.deployment-toolbar').prev()[0].getBoundingClientRect().bottom <= $('#deployment-search')[0].getBoundingClientRect().top &&
+            $('#deployment-search')[0].getBoundingClientRect().bottom <= $('#deployment-instances table')[0].getBoundingClientRect().top`);
+        const search = text => evaluate(`$('#deployment-search').val(${JSON.stringify(text)}).trigger('input')`);
+        for (const term of ["DB-2", "node-b", "10.77.0.3", "running", "g-4"]) {
+            await search(term);
+            await check("filter instances by " + term, `
+                $('#deployment-instances tbody tr:visible').length === 1 &&
+                $('#deployment-instances tbody tr:visible a').text() === 'db-2'`);
+        }
+        await click("[data-log-all]");
+        await check("select all targets only visible search results", `
+            $('[data-log-select]:checked').length === 1 && $('[data-log-select]:checked').is(':visible')`);
+        await click("#refresh");
+        await waitFor("$('#deployment-search').val() === 'g-4' && $('[data-log-select]:checked').length === 1");
+        await search("db-1");
+        await check("filtering out a selected guest clears it", `
+            !$('[data-log-select]:checked, [data-log-batch]:visible').length`);
+        await send("Emulation.setDeviceMetricsOverride", {width:375, height:800, deviceScaleFactor:1, mobile:false}, sessionId);
+        await search("nothing-matches");
+        await evaluate("$('#deployment-instances').scrollLeft(1000)");
+        await check("no matches remains visible in a scrolled table and disables select all", `(() => {
+            const table = $('#deployment-instances')[0];
+            const bounds = table.getBoundingClientRect();
+            const message = $('[data-member-empty] [role=status]')[0];
+            const rect = message.getBoundingClientRect();
+            return table.scrollLeft > 0 && rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right &&
+                message.textContent === 'No matching instances' && $('[data-log-all]').prop('disabled');
+        })()`);
+        await click("[data-clear-search]");
+        await check("clearing search restores all instances and focuses the search box", `
+            $('#deployment-search').is(':focus') && !$('#deployment-search').val() && !$('[data-member-empty]:visible').length &&
+            $('#deployment-instances tbody tr:visible').length === 2 && $('[data-log-all]').is(':enabled')`);
+        await send("Emulation.setDeviceMetricsOverride", {width:1440, height:1000, deviceScaleFactor:1, mobile:false}, sessionId);
+        await waitFor("$('#env-task-state').text().includes('100%')");
+        await search("db-2");
+        await click("[data-log-all]");
+        const openTask = async (trigger, hash) => {
+            await click(trigger);
+            await waitFor("$('#catalog-detail-modal.show #catalog-detail-body').text().includes('ct-env-1')");
+            await check("the manager task opens in place on " + hash, `
+                location.hash === ${JSON.stringify(hash)} && !$('#catalog-filter').length &&
+                $('#catalog-detail-body').text().includes('PolarStar') &&
+                $('#catalog-detail-body [role=progressbar]').attr('aria-valuenow') === '100'`);
+            await click("#catalog-detail-close");
+            await waitFor("!$('#catalog-detail-modal, .modal-backdrop').length");
+            assert.equal(await evaluate("location.hash"), hash);
+        };
+        await openTask("#env-task-state", "#/deployments/other/run-c");
+        await check("closing the dialog keeps the filter, selection and focus", `
+            $('#deployment-search').val() === 'db-2' && $('[data-log-select]:checked').length === 1 &&
+            document.activeElement === $('[data-deployment-task]')[0]`);
+        await evaluate("location.hash = '#/deployments'");
+        await waitFor("$('#table-body [data-deployment-task]').length === 3");
+        await openTask("#table-body [data-deployment-task]", "#/deployments");
+        await evaluate("location.hash = '#/environments/shared'");
+        await waitFor("$('[data-deployment=run-a] [data-deployment-task]').length === 1");
+        await openTask("[data-deployment=run-a] [data-deployment-task]", "#/environments/shared");
+        await send("Page.navigate", {url: new URL("/guest/#/deployments/other/run-c", url).href}, sessionId);
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#env-task-state').text().includes('100%')");
+        await openTask("#env-task-state", "#/deployments/other/run-c");
+        await evaluate("location.hash = '#/deployments/shared/run-a'");
+        await waitFor("$('#env-title').text() === 'run-a' && $('#env-task-state').length");
+        await check("guest cannot open another owner's task", "!$('[data-deployment-task]').length");
+        environments[0].members = [];
+        await click("#refresh");
+        await waitFor("$('[data-member-empty]:visible').length && !$('#deployment-instances tbody tr').length");
+        await check("an empty deployment has its own message and no irrelevant actions", `
+            $('[data-member-empty] [role=status]').text() === 'This deployment has no instances yet.' &&
+            !$('[data-clear-search]:visible, [data-log-all], [data-log-batch]').length`);
+        await search("db");
+        await check("a search in an empty deployment explains that there are no instances", `
+            $('[data-member-empty] [role=status]').text() === 'This deployment has no instances yet.' &&
+            $('[data-clear-search]').is(':visible')`);
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
+    if (process.argv.includes("--deployment-power")) {
+        environments[0].members.forEach(m => m.state = "ready");
+        environments[0].members.push({name:"gone", instance:"g-7", state:"deleted"});
+        const power = () => requests.filter(r => r.path.endsWith("/run-c/power") && r.method === "POST");
+        await evaluate("location.hash = '#/deployments/other/run-c'");
+        await waitFor("$('[data-log-select]').length === 2");
+        await click("[data-log-select]");
+        await check("all three power actions appear alongside log download above the table", `
+            $('.deployment-toolbar:has([data-log-batch]:visible) + #deployment-instances').length === 1 &&
+            $('[data-member-power]:visible:enabled').length === 3 && $('[data-download-logs]:enabled').length === 1`);
+        await send("Emulation.setDeviceMetricsOverride", {width:1024, height:800, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("instance search is right-aligned beside the batch buttons", `(() => {
+            const search = document.querySelector('#deployment-search').getBoundingClientRect();
+            const toolbar = document.querySelector('.deployment-toolbar').getBoundingClientRect();
+            return Math.abs(toolbar.right - search.right) < 2 &&
+                [...document.querySelectorAll('[data-member-power], [data-download-logs]')].every(button => {
+                    const rect = button.getBoundingClientRect();
+                    return rect.right < search.left && Math.abs(rect.top + rect.height/2 - search.top - search.height/2) < 2;
+                });
+        })()`);
+        await send("Emulation.setDeviceMetricsOverride", {width:1440, height:1000, deviceScaleFactor:1, mobile:false}, sessionId);
+        const choose = async action => {
+            await click('[data-member-power="' + action + '"]');
+            await waitFor("$('#confirm-modal.show').length && !$('#confirm-modal').data('bs.modal')._isTransitioning");
+        };
+        await choose("reboot");
+        await check("confirmation identifies only the selected instance and node", `
+            $('#confirm-modal').text().includes('db-1 (node-a)') && !$('#confirm-modal').text().includes('db-2')`);
+        await click("#confirm-modal [name=cancel-btn]");
+        await waitFor("!$('.modal-backdrop').length");
+        assert.equal(power().length, 0);
+        const targets = [{node:"node-a",instance:"g-1"},{node:"node-b",instance:"g-4"}];
+        for (const action of ["start","shutdown","reboot"]) {
+            if (action === "shutdown") await click("[data-log-all]");
+            await choose(action);
+            await click("#confirm-modal [name=finish-btn]");
+            await check("selection locks while " + action + " runs", `
+                !$('[data-log-select]:enabled, [data-member-power]:enabled, [data-download-logs]:enabled').length`);
+            await waitFor("!$('.modal-backdrop').length && $('[data-log-summary]').text().includes('submitted')");
+            assert.deepEqual(JSON.parse(power().at(-1).body), {action, targets:action === "start" ? targets.slice(0,1) : targets});
+            if (action === "shutdown") await check("partial failure results match node and UUID", `
+                $('[data-power-result]').eq(0).text().includes('Shutdown requested') &&
+                $('[data-power-result]').eq(1).text().includes('busy') && $('[data-log-summary]').text().includes('1 failed')`);
+        }
+        assert.equal(power().length, 3);
+        await check("skip results keep the original selection", `
+            $('[data-log-summary]').text().includes('1 skipped') && $('[data-log-select]:checked').length === 2`);
+        environments[0].expiresAt = new Date(Date.now() - 60000).toISOString();
+        await click("#refresh");
+        await waitFor("$('[data-member-power=shutdown]:enabled').length");
+        await check("expired deployments retain shutdown and download only", `
+            $('[data-member-power]:disabled').length === 2 && $('[data-download-logs]').is(':enabled')`);
+        await send("Page.navigate", {url:new URL("/reader#/deployments/shared/run-a",url).href},sessionId);
+        await waitFor("$('#env-title').text() === 'run-a' && $('[data-log-select]').length");
+        await click("[data-log-select]");
+        await check("read-only users may download logs without power controls", `
+            !$('[data-member-power]').length && $('[data-download-logs]').is(':visible')`);
+        assert.equal(browserErrors,0);
+        break checks;
+    }
+    if (process.argv.includes("--deployment-logs")) {
+        environments[0].project.auto = {url: "https://example.org/automation.git", ref: "qa", dir: "ops"};
+        environments[0].members.push({name:"gone", instance:"g-7", state:"deleted"});
+        await evaluate("location.hash = '#/deployments/other/run-c'");
+        await waitFor("$('#deployment-instances [data-member-log]').length === 2");
+        await check("one project card contains deployment and automation fields with the inherited key", `
+            $('#env-project dl').length === 2 && $('#env-project h4').text() === 'Automation repository' &&
+            $('#env-project dl:first').text().includes('/srv/app') &&
+            ['https://example.org/automation.git','qa','ops','ci-key'].every(s => $('#env-project dl:last').text().includes(s)) &&
+            !$('#env-body > .card > .card-header:contains("Automation repository")').length`);
+        await check("only accessible instances can be selected and the batch bar starts hidden", `
+            $('[data-log-select]').length === 2 && !$('#deployment-instances tr:last input').length &&
+            !$('[data-log-batch]').is(':visible') && $('[data-download-logs]').is(':disabled')`);
+        await click("[data-log-select]");
+        await check("selection reveals actions between the heading and the scrolling instance table", `
+            $('.deployment-toolbar:has([data-log-batch]:visible) + #deployment-instances').length === 1 &&
+            $('[data-log-batch] [data-log-count]').text() === '1 selected' &&
+            $('[data-download-logs]')[0].getBoundingClientRect().bottom <=
+                $('#deployment-instances')[0].getBoundingClientRect().top &&
+            $('[data-log-all]').prop('indeterminate') && $('[data-download-logs]').is(':enabled')`);
+        await click("[data-log-clear]");
+        await check("clearing selection hides the bar and focuses the header checkbox", `
+            !$('[data-log-batch]:visible, [data-log-select]:checked').length &&
+            $('[data-log-all]:focus').length === 1 && !$('[data-log-all]').prop('indeterminate')`);
+        await click("[data-log-select]");
+        await click("#refresh");
+        await waitFor("$('[data-log-select]:checked').length === 1");
+        await click("[data-download-logs]");
+        const archive = resolve(profile, "downloads", "run-c-logs.zip");
+        const requests = await waitRequests(() => existsSync(archive), "single instance ZIP");
+        const single = await readFile(archive);
+        assert.ok(single.includes("1-db-1/bootstrap.log") && single.includes("1-db-1/console.log") &&
+            !single.includes("db-2/") && !single.includes("ai-report.md") &&
+            !requests.some(r => r.path.includes("/g-4/logs/") || r.path.includes("member=env-1-b")));
+        console.log("PASS refresh keeps the selection and the ZIP excludes unselected instances");
+        await rm(archive);
+        await click("[data-log-all]");
+        await check("select all skips deleted instances", `
+            $('[data-log-select]:checked').length === 2 && $('[data-log-count]').text() === '2 selected'`);
+        await click("[data-download-logs]");
+        await waitRequests(() => existsSync(archive), "multiple instance ZIP");
+        const zip = await readFile(archive);
+        for (const entry of ["1-db-1/console.log", "1-db-1/bootstrap.log", "2-db-2/console.log",
+            "2-db-2/bootstrap.log", "2-db-2/ai-report.md", "notes.txt"]) assert.ok(zip.includes(entry), entry);
+        await check("partial results keep available logs and identify the ZIP notes", `
+            $('[data-log-summary]').text().includes('notes.txt') && $('[data-download-logs]').is(':enabled')`);
+        await send("Emulation.setDeviceMetricsOverride", {width:375, height:800, deviceScaleFactor:1, mobile:false}, sessionId);
+        await evaluate("$('#deployment-instances').scrollLeft(1000)");
+        await check("the action bar stays above the table on a narrow screen after scrolling", `
+            $('#deployment-instances').scrollLeft() > 0 &&
+            $('[data-log-batch]')[0].getBoundingClientRect().bottom <=
+                $('#deployment-instances')[0].getBoundingClientRect().top &&
+            $('#env-project, [data-log-batch], [data-log-clear], [data-download-logs], [data-log-summary]').toArray().every(el =>
+                el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth)`);
+        await rm(archive);
+        await send("Network.enable", {}, sessionId);
+        await send("Network.setBlockedURLs", {urls:["*/instance/*/logs/*", "*/deployments/run-c/log*"]}, sessionId);
+        await click("[data-download-logs]");
+        await waitFor("$('[data-log-summary]').text() === 'Download failed'");
+        assert.ok(!existsSync(archive));
+        await check("failed downloads preserve selections for retry", `
+            $('[data-download-logs]').is(':enabled') && $('[data-log-select]:checked').length === 2`);
+        await click("[data-log-all]");
+        await check("unchecking all hides the action bar", `
+            !$('[data-log-select]:checked, [data-log-batch]:visible').length && $('[data-download-logs]').is(':disabled')`);
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
     if (process.argv.includes("--bootstrap-schedule")) {
         await evaluate("location.hash = '#/deployments/other/run-c'");
-        await waitFor("$('#deployment-instances [data-schedule-member=env-1-b]').length");
+        await waitFor("$('#env-actions [data-action=schedule]').length");
+        await check("one Schedule button follows Renew for the deployment", `
+            $('#env-actions [data-action=renew] + [data-action=schedule]').length === 1 &&
+            !$('#deployment-instances [data-schedule-member], #deployment-instances [data-action=schedule]').length &&
+            $('[data-action=renew]')[0].offsetTop === $('[data-action=schedule]')[0].offsetTop`);
         await check("Deployed instances shows live and allocated IPs in the correct rows", `
-            $('#deployment-instances tbody tr').map((_, row) => $(row).children().eq(3).text().trim()).get().join('|')
+            $('#deployment-instances tbody tr').map((_, row) => $(row).children('.res-code').text().trim()).get().join('|')
                 === '192.168.236.141|10.77.0.3'`);
-        await click("#deployment-instances [data-schedule-member=env-1-b]");
+        await click("#env-actions [data-action=schedule]");
         await waitFor("$('#bootstrapSchedule [data-next]').text().includes('No schedule')");
+        const checkDeleteHidden = async action => {
+            const state = await evaluate(`(() => {
+                const dialog = document.querySelector('#scheduleDelete');
+                return {open: dialog.open, visible: dialog.getClientRects().length > 0};
+            })()`);
+            assert.deepEqual(state, {open: false, visible: false}, "delete warning hidden " + action);
+        };
+        await checkDeleteHidden("when Schedule opens");
         await evaluate("$('#bootstrapSchedule [name=period]').val('monthly').trigger('change'); $('#bootstrapSchedule [name=day]').val(31)");
         await click("#bootstrapSchedule [type=submit]");
         await waitFor("$('#bootstrapSchedule [data-next]').text().includes('Next run')");
         await waitFor("$('#bootstrapSchedule [data-preview]').text().includes('Next three runs')");
+        await checkDeleteHidden("with a saved schedule");
         assert.equal(bootstrapPlan.day,31);
         assert.equal(bootstrapPlan.period,"monthly");
+        await click("#bootstrapSchedule [data-dismiss=modal]");
+        await waitFor("!$('#bootstrapSchedule').length");
+        await click("#env-actions [data-action=schedule]");
+        await waitFor("$('#bootstrapSchedule [data-delete-plan]').is(':visible')");
+        await checkDeleteHidden("when reopening an existing schedule");
         await click("#bootstrapSchedule [data-toggle-plan]");
         await waitFor("$('#bootstrapSchedule [data-next]').text().includes('Paused')");
+        assert.equal(bootstrapPlan.enabled, false);
+        await click("#bootstrapSchedule [data-toggle-plan]");
+        await waitFor("$('#bootstrapSchedule [data-next]').text().includes('Next run')");
+        assert.equal(bootstrapPlan.enabled, true);
         await click("#bootstrapSchedule [data-run-now]");
         await waitFor("$('#bootstrapSchedule tbody').text().includes('case rc=7')");
+        await check("the deployment history names both instances", `
+            $('#scheduleTitle').text() === 'Schedule · run-c' &&
+            $('#bootstrapSchedule [data-refs]').text().includes('All instances · 2') &&
+            $('#bootstrapSchedule tbody').text().includes('env-1-b · node-b') &&
+            $('#bootstrapSchedule tbody').text().includes('env-1 · node-a')`);
         await check("manual test history retains versions, result and log downloads", `
             $('#bootstrapSchedule tbody').text().includes("12345678") &&
             $('#bootstrapSchedule tbody').text().includes("abcdef01") &&
-            $('#bootstrapSchedule tbody a[href$="ai-report.md"]').text() === "ai-report.md" &&
-            $('#bootstrapSchedule tbody a[href$="download=1"]').length === 3`);
+            $('#bootstrapSchedule tbody [data-log-preview]:enabled').length === 1 &&
+            $('#bootstrapSchedule tbody [data-log-archive][download]').first().attr('href') ===
+                '/api/v1/cluster/bootstrap/runs/sample/logs/archive.zip'`);
         await check("settings and history use cards with the guest list toolbar and pager", `
             $('#bootstrapSchedule .modal-body > .card').length === 2 &&
             $('#bootstrapSchedule .card-body-hdl [data-run-now]').length === 1 &&
             $('#bootstrapSchedule .list-toolbar-right .list-filter [data-search]').length === 1 &&
             $('#bootstrapSchedule .list-toolbar-right [data-refresh]').length === 1 &&
             $('#bootstrapSchedule .card-body-tbl .table-striped').length === 1 &&
-            $('#schedule-pager-info').text() === '1–1 / 1'`);
-        await click("#bootstrapSchedule .table-row-more");
-        await check("row menu exposes view and download actions next to the trigger", `(() => {
-            const menu = $('#bootstrapSchedule .table-row-menu.show:visible');
-            const btn = menu.prev()[0].getBoundingClientRect();
-            const rect = menu[0].getBoundingClientRect();
-            return menu.find('[data-action=view]:visible').length === 3 &&
-                menu.find('[data-action=download]:visible').length === 3 &&
-                menu.find('a').toArray().every(a => a.getBoundingClientRect().right <= rect.right + 1) &&
-                Math.abs(rect.right - btn.right) < 2 && (rect.top >= btn.bottom || rect.bottom <= btn.top);
-        })()`);
-        await evaluate("$('#bootstrapSchedule .table-row-more').trigger($.Event('keydown',{key:'Escape',which:27}))");
-        await check("Escape closes only the row menu", `
-            $('#bootstrapSchedule.show .table-row-more[aria-expanded=false]').length === 1 &&
-            !$('#bootstrapSchedule .table-row-menu:visible').length`);
-        bootstrapRuns.push(...Array.from({length:10}, (_, i) => ({
+            $('#schedule-pager-info').text() === '1–2 / 2'`);
+        await click("#bootstrapSchedule [data-log-preview]");
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('boot <b>literal</b>')");
+        const logHeaderFits = `(() => {
+            const header = document.querySelector('#bootstrapSchedule .modal-header');
+            const boxes = ['#scheduleTitle', '[data-log-file]', '[data-log-download]', '.close']
+                .map(selector => header.querySelector(selector).getBoundingClientRect());
+            const center = box => box.top + box.height / 2;
+            return header.scrollWidth <= header.clientWidth + 1 && boxes.every((box, i) =>
+                box.width > 0 && Math.abs(center(box) - center(boxes[0])) < 2 &&
+                (!i || boxes[i - 1].right <= box.left));
+        })()`;
+        await check("log selector and download share the Schedule title row", logHeaderFits);
+        await send("Emulation.setDeviceMetricsOverride", {width:390, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("log actions fit beside the Schedule title on mobile", logHeaderFits);
+        await check("log preview keeps Close in the footer without schedule status", `
+            $('#bootstrapSchedule .modal-footer [data-dismiss=modal]').is(':visible') &&
+            !$('#bootstrapSchedule [data-next]').is(':visible')`);
+        await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+        await check("log preview escapes guest output and offers all three files", `
+            !$('#bootstrapSchedule [data-log-output] b').length &&
+            $('#bootstrapSchedule [data-log-file] option').length === 3 &&
+            $('#bootstrapSchedule [data-log-download]').attr('href').endsWith('bootstrap.log?download=1')`);
+        await evaluate("$('#bootstrapSchedule [data-log-file]').val('star-auto.log').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('case rc=7')");
+        await check("large logs show a tail notice and link to the full file", `
+            $('#bootstrapSchedule [data-log-status]').text().includes('last 256 KiB') &&
+            $('#bootstrapSchedule [data-log-download]').attr('href').endsWith('star-auto.log?download=1')`);
+        await evaluate("$('#bootstrapSchedule [data-log-file]').val('ai-report.md').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('Review')");
+        await check("report preview switches the download and clears the tail notice", `
+            !$('#bootstrapSchedule [data-log-status]').text() &&
+            $('#bootstrapSchedule [data-log-download]').attr('href').endsWith('ai-report.md?download=1')`);
+        await evaluate("$('#bootstrapSchedule [data-log-file]').trigger($.Event('keydown',{key:'Escape',which:27}))");
+        await check("Escape returns to the same run in history", `
+            $('#bootstrapSchedule.show [data-log-preview]:focus').length === 1 &&
+            !$('#bootstrapSchedule [data-log-view]:visible, #bootstrapSchedule [data-log-actions]:visible').length`);
+        await click("#bootstrapSchedule [data-log-preview]");
+        await click("#bootstrapSchedule [data-log-back]");
+        bootstrapRuns.push(...Array.from({length:9}, (_, i) => ({
             ...bootstrapRuns[0], id:"older-"+i, project:"fedcba"+i, state:"passed", case:0, files:[], archive:"expired",
         })));
         await click("#bootstrapSchedule [data-refresh]");
@@ -2013,7 +2360,11 @@ checks: try {
         await click("#schedule-page-next a");
         await check("next page shows the last run and disables unavailable logs", `
             $('#schedule-pager-info').text() === '11–11 / 11' &&
-            $('#bootstrapSchedule tbody tr').length === 1 && $('#bootstrapSchedule .table-row-more:disabled').length === 1`);
+            $('#bootstrapSchedule tbody tr').length === 1 && $('#bootstrapSchedule [data-log-preview]:disabled').length === 1 &&
+            !$('#bootstrapSchedule [data-log-archive][href]').length`);
+        await evaluate("$('#bootstrapSchedule [data-search]').val('node-a').trigger('input')");
+        await check("filter history by instance node", `
+            $('#bootstrapSchedule tbody tr').length === 1 && $('#bootstrapSchedule tbody').text().includes('env-1 · node-a')`);
         await evaluate("$('#bootstrapSchedule [data-search]').val('12345678').trigger('input')");
         await check("commit filter resets pagination", `
             $('#schedule-pager-info').text() === '1–1 / 1' && $('#bootstrapSchedule tbody').text().includes('case rc=7')`);
@@ -2023,17 +2374,65 @@ checks: try {
         await evaluate("$('#bootstrapSchedule [data-search]').val('').trigger('input'); $('#schedule-page-size').val('5').trigger('change')");
         await check("history respects the selected page size", "$('#schedule-pager-info').text() === '1–5 / 11'");
         await send("Emulation.setDeviceMetricsOverride", {width:390, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("Schedule stays beside Renew on mobile", `
+            $('#env-actions [data-action=schedule]')[0].offsetTop === $('#env-actions [data-action=renew]')[0].offsetTop &&
+            $('#env-actions [data-action=schedule]')[0].getBoundingClientRect().right <= innerWidth`);
         await check("small screens keep scrolling inside the history table", `(() => {
             const body = document.querySelector('#bootstrapSchedule .modal-body');
             const table = body.querySelector('.card-body-tbl');
             return body.scrollWidth <= body.clientWidth + 1 && table.scrollWidth > table.clientWidth;
         })()`);
+        for (const [width, height] of [[390, 844], [800, 360], [1440, 900]]) {
+            await send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:1, mobile:false}, sessionId);
+            await check("Schedule footer stays visible while history scrolls at " + width, `(() => {
+                const body = document.querySelector('#bootstrapSchedule [data-schedule-body]');
+                const footer = document.querySelector('#bootstrapSchedule .modal-footer');
+                const before = footer.getBoundingClientRect().top;
+                body.scrollTop = body.scrollHeight;
+                const box = footer.getBoundingClientRect();
+                return before === box.top && box.bottom <= innerHeight && footer.scrollWidth <= footer.clientWidth + 1 &&
+                    $(footer).find('[data-next]:visible').text().includes('Next run') &&
+                    $(footer).find('[data-dismiss=modal]:visible').text() === 'Close';
+            })()`);
+            await evaluate("$('#bootstrapSchedule [data-delete-plan]')[0].scrollIntoView({block:'nearest'})");
+            await click("#bootstrapSchedule [data-delete-plan]");
+            await check("delete warning fits and sits higher on tall screens at " + width, `(() => {
+                const rect = document.querySelector('#scheduleDelete').getBoundingClientRect();
+                const center = (rect.top + rect.bottom) / 2;
+                return Math.abs((rect.left + rect.right) / 2 - innerWidth / 2) < 1 &&
+                    rect.top >= 12 && rect.bottom <= innerHeight - 12 &&
+                    (innerHeight < 500 || (center > innerHeight * .3 && center < innerHeight * .43));
+            })()`);
+            await click("#scheduleDelete [data-cancel-delete]");
+        }
         await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
-        await evaluate("window.confirm = () => true");
+        const deletions = () => requests.filter(r => r.method === "DELETE" &&
+            r.path.endsWith("/run-c/bootstrap/schedule?scope=deployment")).length;
         await click("#bootstrapSchedule [data-delete-plan]");
+        await check("schedule deletion warns about every instance and focuses Cancel", `
+            $('#scheduleDelete[open]').is(':visible') && $('#scheduleDelete [data-cancel-delete]').is(':focus') &&
+            $('#scheduleDeleteScope').text().includes('run-c') && $('#scheduleDeleteScope').text().includes('2 total') &&
+            $('#scheduleDeleteRisk').text().includes('cannot be undone') &&
+            $('#scheduleDeleteHistory').text().includes('existing logs will be retained')`);
+        await click("#scheduleDelete [data-cancel-delete]");
+        await checkDeleteHidden("after Cancel");
+        await check("cancel preserves the schedule and history", `
+            $('#bootstrapSchedule.show [data-delete-plan]').is(':focus') && !$('#scheduleDelete[open]').length &&
+            $('#schedule-pager-info').text() === '1–5 / 11'`);
+        await click("#bootstrapSchedule [data-delete-plan]");
+        for (const type of ["keyDown", "keyUp"]) {
+            await send("Input.dispatchKeyEvent", {type, key:"Escape", code:"Escape", windowsVirtualKeyCode:27}, sessionId);
+        }
+        await waitFor("!$('#scheduleDelete[open]').length && $('#bootstrapSchedule.show').length");
+        await checkDeleteHidden("after Escape");
+        assert.equal(deletions(), 0);
+        await click("#bootstrapSchedule [data-delete-plan]");
+        await click("#scheduleDelete [data-confirm-delete]");
         await waitFor("$('#bootstrapSchedule [data-next]').text().includes('No schedule')");
+        await checkDeleteHidden("after deletion");
+        assert.equal(deletions(), 1);
         await check("deleting a schedule preserves run history", "$('#bootstrapSchedule tbody').text().includes('case rc=7')");
-        await click("#bootstrapSchedule [data-dismiss=modal]");
+        await click("#bootstrapSchedule .modal-footer [data-dismiss=modal]");
         await waitFor("!$('#bootstrapSchedule').length");
         assert.equal(browserErrors,0);
         break checks;
@@ -2228,7 +2627,8 @@ checks: try {
             await contrast("#dashboard-guest-usage a", "#dashboard-guest-usage");
             await contrast("#dashboard-refresh");
         }
-        await click("#polarstar-tabs [data-tab=audit]");
+        await click("#polarstar-user");
+        await click("#polarstar-account-menu [data-account-page=audit]");
         await waitFor("$('#audit-body tr.js-audit-row').length");
         for (const theme of ["dark", "light"]) {
             if (theme === "light") {
@@ -2337,7 +2737,17 @@ checks: try {
         await click("#catalog-tabs [data-tab=auth]");
         await waitFor("$('#catalog-auth-panel').is(':visible') && !$('#catalog-pager:visible').length");
         await waitFor("$('[data-auth-test]:enabled').length === 2 && $('[data-auth-model=codex]').val()");
-        await click("#codex-auth-mode-authjson");
+        await check("Codex starts with API Key checked before status loads", `
+            $('#codex-auth-mode-apikey').prop('defaultChecked') && $('#codex-auth-mode-apikey').is(':checked')`);
+        await waitFor("$('#codex-auth-owner option[value=bob]').length");
+        catalogAuthOwners.bob.codex.authMode = "authjson";
+        await evaluate("$('#codex-auth-owner').val('bob').trigger('change')");
+        await waitFor("$('[data-auth-badge=codex]').text() === 'Not configured'");
+        await check("an unconfigured account defaults to API Key even with stale mode metadata", `
+            $('#codex-auth-mode-apikey:checked').length === 1 && $('[data-auth-key=codex]').is(':visible')`);
+        catalogAuthOwners.admin.codex.authMode = "authjson";
+        await evaluate("$('#codex-auth-owner').val('admin').trigger('change')");
+        await waitFor("$('#codex-auth-mode-authjson:checked').length");
         await check("ChatGPT session copies explain refresh failures", `
             $('#codex-session-note:visible').text().includes('401') &&
             $('#codex-session-note').text().includes('refresh token')`);
@@ -2707,6 +3117,9 @@ checks: try {
         break checks;
     }
     if (process.argv.includes("--env-menu")) {
+        await check("Cluster follows Datastores at the end of the sidebar", `
+            $('#polarstar-tabs [data-tab]').map((_, el) => el.dataset.tab).get().join(',') ===
+                'dashboard,environments,catalog,guests,networks,datastores,cluster'`);
         await check("only the active VM logo is in color on the guests page", `
             $('[data-tab=guests] img').css('filter') === 'none' &&
             $('[data-tab=catalog] img').css('filter').includes('grayscale')`);
@@ -3143,7 +3556,7 @@ checks: try {
         await check("deployment details lead with runtime data and identify the source revision", `
             $('#env-subtitle').text() === 'Deployment · other · v3' &&
             !$('#env-parameters,#env-body [data-deployment]').length &&
-            $('#env-body > section.env-detail-card > h3.card-header').toArray().map(el => el.textContent).join('|') ===
+            $('#env-body > section.env-detail-card > h3.card-header, #env-body > section.env-detail-card > .card-header > h3').toArray().map(el => el.textContent).join('|') ===
                 'Deployment status|Deployed instances|Allocated networks|Deployed project' &&
             ['t-1','2 / 2','node-a, node-b'].every(v => $('#deployment-status').text().includes(v))`);
         await check("deployment rows expose actual placement, IP, state and bootstrap logs", `
@@ -3220,10 +3633,22 @@ checks: try {
         await check("an absent report never shows the other guest's evidence",
             "!$('#envLogModal [data-log-output]').text().includes('AGREE') && $('#envLogModal [data-diag-refresh]').is(':enabled')");
         await click("#envLogModal [data-diag-close]");
-        await click("#deployment-instances tr:last-child [data-member-ssh]");
-        await waitFor("$('#guest-ssh-modal.show #guest-ssh-command').length");
+        await check("SSH access is inside the log detail only", "!$('#deployment-instances [data-member-ssh], #guest-ssh-modal').length");
+        await click("#deployment-instances tr:last-child [data-member-log]");
+        await click("#envLogModal [data-member-view=ssh]");
+        await waitFor("$('#envLogModal.show [data-member-ssh] [data-ssh-command]').is(':visible')");
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await check("SSH actions fit the log detail on mobile", `
+            $('#envLogModal [data-ssh-command]').width() > 100 &&
+            $('#envLogModal [data-member-ssh] button').toArray().every(el => el.getBoundingClientRect().right <= innerWidth)`);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await check("host key repair only removes the old endpoint", `
+            $('#envLogModal [data-ssh-hostkey-fix-command]').text() === "ssh-keygen -R '[10.77.0.3]:2222'"`);
         await check("SSH access uses the selected instance and its node", `
-            $('#guest-ssh-command').val() === 'ssh -p 2222 ubuntu@10.77.0.3' &&
+            !$('#envLogModal [data-log-output]').is(':visible') && $('.modal-backdrop').length === 1 &&
+            $('#envLogModal [data-ssh-command]').val() === 'ssh -p 2222 ubuntu@10.77.0.3' &&
             $('[data-ssh-local]').attr('data-ssh-url') === 'ssh://ubuntu@10.77.0.3:2222' &&
             (() => {
                 const saved = window.open;
@@ -3232,14 +3657,16 @@ checks: try {
                 try { $('[data-ssh-web]').click(); } finally { window.open = saved; }
                 return target?.searchParams.get('node') === 'node-b' && target.searchParams.get('target') === '10.77.0.3:2222';
             })()`);
-        await waitFor("!$('#guest-ssh-modal').data('bs.modal')._isTransitioning");
-        await click("#guest-ssh-modal [data-dismiss=modal]");
+        await click("#envLogModal [data-member-view=console]");
+        await waitFor("$('#envLogModal [data-log-output]:visible').text() === 'cloud-init <db-2>'");
+        await check("leaving SSH removes its controls", "!$('#envLogModal [data-ssh-command]').length");
+        await click("#envLogModal [data-diag-close]");
         await waitFor("!$('.modal-backdrop').length");
         await check("deployment actions are separate from configuration actions", `
             $('#env-actions [data-action=renew]').length === 1 &&
             !$('#env-actions [data-action=clone],#env-actions [data-action=deploy]').length`);
         await check("dark deployment actions match Refresh", `
-            ['[data-action=renew]', '[data-member-log]', '[data-member-ssh]'].every(selector =>
+            ['[data-action=renew]', '[data-member-log]'].every(selector =>
                 $(selector).css('background-color') === $('#refresh').css('background-color'))`);
         const checkExpiry = () => check("only the expiry card shows the seven-day warning", `
             !$('#env-body .alert-warning').length &&
@@ -3252,7 +3679,7 @@ checks: try {
         await click("#polarstar-theme");
         await settle();
         await checkExpiry();
-        await check("light Bootstrap logs and SSH access use the normal button palette", `
+        await check("light Bootstrap logs use the normal button palette", `
             $('html').attr('data-theme') === 'light' && $('#deployment-instances button').toArray().every(button =>
                 ['color', 'background-color', 'border-color'].every(prop => $(button).css(prop) === $('#refresh').css(prop)))`);
         await click("#polarstar-theme");
@@ -3366,6 +3793,10 @@ checks: try {
             $('#polarstar-tabs [data-tab=environments]').attr('aria-current') === 'page' &&
             $('#env-subtitle').text() === 'Deployment · shared · v1' &&
             !$('#env-actions, [data-deployment-action], [data-member-ssh]').length`);
+        await click("#deployment-instances [data-member-log]");
+        await waitFor("$('#envLogModal.show').length");
+        await check("read-only logs omit SSH access", "!$('#envLogModal [data-member-view=ssh], #envLogModal [data-member-ssh]').length");
+        await click("#envLogModal [data-diag-close]");
         await click("#polarstar-tabs [data-tab=environments]");
         await waitFor("$('#table-body tr[data-environment=shared]').length");
         await check("read-only users cannot add deployments", "!$('#add-deployment').length");
@@ -3380,7 +3811,7 @@ checks: try {
         await send("Page.navigate", {url: new URL("/guest#/deployments/other/run-c", url).href}, sessionId);
         await waitFor("$('#deployment-status .badge').text() === 'Public'");
         await check("a public run grants no guest access or write controls", `
-            !$('#env-actions,[data-member-log],[data-member-ssh],[data-environment-bundles],#deployment-instances a').length`);
+            !$('#env-actions,[data-member-log],[data-member-ssh],[data-environment-bundles],#deployment-instances a,[data-download-logs],[data-log-select],[data-log-all]').length`);
         sharedEnvironments.set("other", "guest");
         await send("Page.navigate", {url: new URL("/guest#/environments/other", url).href}, sessionId);
         await waitFor("$('#env-title').text() === 'other' && $('#env-parameter-instances').length");
@@ -4606,8 +5037,7 @@ checks: try {
         $('#guest-ssh-modal [data-ssh-local]').attr('data-ssh-url') === 'ssh://root@192.168.122.10:22' &&
         $('#guest-ssh-modal [data-ssh-web]').prop('disabled') === false &&
         $('#guest-ssh-known-hosts').val() === '192.168.122.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test' &&
-        $('#guest-ssh-modal [data-ssh-hostkey-fix-command]').text().includes(
-            "ssh-keygen -R '192.168.122.10' && printf '%s\\\\n' '192.168.122.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test'") &&
+        $('#guest-ssh-modal [data-ssh-hostkey-fix-command]').text() === "ssh-keygen -R '192.168.122.10'" &&
         $('#guest-ssh-modal [data-ssh-known-copy]').length === 1 &&
         $('#guest-ssh-modal [data-ssh-hostkey-fix]').length === 1`);
     await click("#guest-ssh-modal [data-ssh-web]");
@@ -5038,13 +5468,14 @@ checks: try {
     for (const width of [1440, 390]) {
         await send("Emulation.setDeviceMetricsOverride",
             {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
-        await check("Capture evidence sits beside Renew at " + width + "px", `(() => {
+        await check("Schedule stays beside Renew and Capture evidence remains accessible at " + width + "px", `(() => {
             const renew = document.querySelector('#env-actions [data-action=renew]');
             const capture = document.querySelector('#env-actions [data-environment-bundles]');
             if (!renew || !capture || document.querySelectorAll('#env-body [data-environment-bundles]').length !== 1) return false;
-            const a = renew.getBoundingClientRect(), b = capture.getBoundingClientRect();
-            return capture.textContent.includes('Capture evidence') && a.width > 0 && b.width > 0 &&
-                Math.abs(a.top - b.top) < 1 && a.right <= b.left && b.right <= window.innerWidth;
+            const schedule = document.querySelector('#env-actions [data-action=schedule]');
+            const a = renew.getBoundingClientRect(), b = schedule.getBoundingClientRect(), c = capture.getBoundingClientRect();
+            return capture.textContent.includes('Capture evidence') && c.width > 0 && c.right <= window.innerWidth &&
+                a.width > 0 && b.width > 0 && Math.abs(a.top - b.top) < 1 && a.right <= b.left && b.right <= window.innerWidth;
         })()`);
     }
     await send("Emulation.setDeviceMetricsOverride",
@@ -7034,8 +7465,8 @@ checks: try {
         $('#display-table tr.js-user-row').filter((i, el) =>
             $(el).find('.cell-user-name').text().trim().startsWith('bob'))
             .find('.user-instance-preview').attr('title') === 'db-1 (g-1)'`);
-    await check("users sidebar counter reflects the manager user count", `
-        $('[data-tab-count=users]').text() === '2'`);
+    await check("user management is in the account menu", `
+        !$('[data-tab-count=users]').length && $('#polarstar-account-menu a[href="#/users"]').length === 1`);
     await evaluate("location.hash = '#/users?tab=tokens'");
     await waitFor("$('#users-content').text().includes('cluster-ci')");
     await check("manager tokens page lists cluster tokens", `
@@ -7172,15 +7603,9 @@ checks: try {
             item.path.includes(fragment)).length;
     await evaluate("location.hash = '#/audit'");
     await waitFor("$('#audit-body tr.js-audit-row').length === 10 && location.hash === '#/audit'");
-    await check("Audit tab sits in the rail after Catalog and before Users", `
-        $('#polarstar-tabs .polarstar-tab[data-tab=audit]').length === 1 &&
-        (() => {
-            const order = $('#polarstar-tabs .polarstar-tab').map((i, el) =>
-                el.getAttribute('data-tab')).get();
-            return order.indexOf('catalog') < order.indexOf('audit') &&
-                order.indexOf('audit') < order.indexOf('users') &&
-                $('#polarstar-tabs .polarstar-tab[data-tab=audit]').hasClass('active');
-        })()`);
+    await check("Audit is active in the account menu", `
+        !$('#polarstar-tabs [data-tab=audit]').length &&
+        $('#polarstar-account-menu [data-account-page=audit]').attr('aria-current') === 'page'`);
     await check("Audit page renders 10 English columns, 10 rows and the Node column", `
         document.title === 'Audit log - PolarStar' &&
         $('#audit-page-card .page-head-title').text() === 'Audit log' &&
@@ -7447,22 +7872,11 @@ checks: try {
     }
     console.log("PASS audit refresh re-requests the current page");
 
-    await waitFor("$('[data-tab-count=audit]').text() === '60'");
-    await check("Audit rail badge counts the trail", `
-        $('[data-tab-count=audit]').text() === '60'`);
-    {
-        const list = await evaluate("fetch('/__requests').then((r) => r.json())");
-        assert.ok(list.some((item) => item.method === "GET" &&
-            item.path.startsWith("/api/audit?") && item.path.includes("limit=1") &&
-            item.path.includes("offset=0")), "the rail badge must probe /api/audit for its count");
-    }
-    console.log("PASS audit rail badge counts the trail and probes the API for its total");
-
     // An admin-owned automation token has no general cluster access.
     await send("Page.navigate", {url: new URL("/runner#/users", url).href}, sessionId);
     await waitFor("location.hash === '#/environments' && $('#table-body').text().includes('env-1')");
     await check("automation login opens Environments and limits navigation to its scopes", `
-        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') === 'dashboard,cluster,guests,datastores,environments,deployments,catalog' &&
+        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') === 'dashboard,environments,catalog,guests,datastores,cluster' &&
         !$('#polarstar-readonly').length && $('#table-body a[href^="#/guests"]').length >= 2 &&
         $('#create').length === 1`);
     await click("#create");
@@ -7693,7 +8107,7 @@ checks: try {
     await click("#polarstar-show-about");
     await check("read-only About shows build details without replacing the Catalog tab", `
         location.hash === '#/catalog?tab=auth' && $('#polarstar-tabs [data-tab=catalog]').hasClass('active') &&
-        $('#polarstar-about.show h2').text() === 'Build Faster. Deliver with Confidence.' &&
+        $('#polarstar-about.show h2').text() === 'Make every test reliable. Make every deployment easy.' &&
         $('#polarstar-about dd').eq(0).text() === 'test' &&
         $('#polarstar-about dd').eq(1).text() === '1234abcd5678'`);
     await click("#polarstar-about .close");
@@ -7718,8 +8132,8 @@ checks: try {
     await waitFor("$('#table-body .js-row').length === 3");
     await check("guest shell hides Users but exposes self-service Access Tokens", `
         $('#polarstar-tabs .polarstar-tab[data-tab=users]').length === 0 &&
-        $('#polarstar-tabs .polarstar-tab[data-tab=tokens]').length === 1 &&
-        $('#polarstar-tabs .polarstar-tab[data-tab=tokens]').text().trim().includes('Access Tokens')`);
+        $('#polarstar-tabs .polarstar-tab[data-tab=tokens]').length === 0 &&
+        $('#polarstar-account-menu [data-account-page=tokens]').text().trim().includes('Access Tokens')`);
     await check("rail shows the signed-in guest", `
         $('#polarstar-user').length === 1 &&
         $('#polarstar-user-name').text() === 'guest' &&
@@ -8177,14 +8591,9 @@ checks: try {
     assert.ok(!requests.some(r => r.role === "guest" && r.path.includes("/cluster/openlan") &&
         r.path !== "/api/v1/cluster/openlan/lease"));
 
-    // A manager guest password session reads only its own audit trail: the
-    // Audit tab appears, the badge counts its 12 records, and the page, meta
-    // facets and export are scoped to the guest user.
-    await check("guest shell shows the Audit tab and badge", `
-        $('#polarstar-tabs .polarstar-tab[data-tab=audit]').length === 1 &&
-        $('#polarstar-tabs .polarstar-tab[data-tab=audit]').text().includes('Audit') &&
-        $('[data-tab-count=audit]').length === 1`);
-    await waitFor("$('[data-tab-count=audit]').text() === '12'");
+    await check("guest shell shows Audit in the account menu", `
+        !$('#polarstar-tabs [data-tab=audit], [data-tab-count=audit]').length &&
+        $('#polarstar-account-menu [data-account-page=audit]').text().includes('Audit')`);
     await evaluate("location.hash = '#/audit'");
     await waitFor("$('#audit-body tr.js-audit-row').length === 10 && location.hash === '#/audit'");
     await waitFor("$('#audit-user option').length === 2 && $('#audit-user option').eq(1).text() === 'guest'");

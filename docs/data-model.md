@@ -383,15 +383,17 @@ sequenceDiagram
 | --- | --- | --- |
 | 单独创建的节点实例 | `InstanceMeta.expiresAt`，省略时无期限，相对 TTL 最长 30 天 | [节点回收器](../pkg/http/api/v1_instance_reclaim.go) |
 | 直连节点创建的环境 | `Environment.expiresAt`，默认及最长 365 天 | 节点回收环境及其客户机 |
-| 管理面项目部署 | `ClusterEnvironmentRecord.expiresAt`，默认及最长 365 天 | [管理面回收器](../pkg/http/api/cluster_environment_janitor.go)按部署回收。下发给节点的成员清空 TTL 和到期时间 |
+| 管理面项目部署 | `ClusterEnvironmentRecord.expiresAt`，默认及最长 365 天 | [管理面到期任务](../pkg/http/api/cluster_environment_janitor.go)逐台关机，保留部署和资源。下发给节点的成员清空 TTL 和到期时间 |
 
 环境续期必须延后当前到期时间。回收前重新检查环境到期时间，避免清理已续期的部署。
-[独立 PolarStar](../cmd/polarstar/main.go)启动集群回收器，
+[独立 PolarStar](../cmd/polarstar/main.go)启动部署到期扫描，
 [LightStar](../cmd/lightstar/main.go)只启动节点回收器。两者的 `-janitor` 默认
-30 秒，设为 0 时关闭。**内嵌管理面当前没有启动集群回收器**，即使部署显示到期时间，
-也不能据此假定已自动回收。
+30 秒，设为 0 时关闭。**内嵌管理面当前没有启动部署到期扫描**，到期后不会自动关机。
 
-手动删除和集群到期回收共用清理逻辑。先核对部署、任务、成员 UUID 和网段分配，
+到期时管理面在部署锁内复核有效期，核对实例归属、UUID、名称和环境标签后发送正常关机请求。
+后续扫描确认关机并写入 `expiryStopped`。续期会清除此标记，虚拟机需要手动开机。
+
+手动删除部署时，先核对部署、任务、成员 UUID 和网段分配，
 再请求删除节点环境和客户机，清理私网或释放共享网络地址，最后移除管理面记录。
 节点不可达或网段清理失败时需保留记录排查。仅删除环境参数不会触发这条路径。
 

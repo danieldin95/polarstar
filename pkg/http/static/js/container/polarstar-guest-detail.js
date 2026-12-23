@@ -1,5 +1,5 @@
 import {visibilityText, sharedReadOnly} from "../widget/common/visibility.js";
-import {copyValue, openSSH, sshWebLink} from "../widget/instance/polarstarssh.js";
+import {copyValue, embeddedSSH, openSSH} from "../widget/instance/polarstarssh.js";
 import {I18N} from "../lib/i18n.js";
 import {Alert} from "../lib/alert.js";
 import {Role} from "../lib/role.js";
@@ -8,7 +8,6 @@ import {DiagnosticsWid} from "../widget/instance/diagnostics.js";
 import {GuestDevices} from "../widget/instance/guestdevices.js";
 import {bindGuestTabs} from "../widget/instance/guesttabs.js";
 import {ImageExportWid} from "../widget/instance/imageexport.js";
-import {SshInfoWid} from "../widget/instance/sshinfo.js";
 import {ClusterGuestFactsApi, ClusterBundleApi} from "../api/clusterapi.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 
@@ -59,21 +58,7 @@ export class GuestDetail extends PolarStarPage {
             name: this.uuid,
             factsFactory: () => new ClusterGuestFactsApi(this.node),
             bundleFactory: () => new ClusterBundleApi(this.node),
-            sshFactory: (selector) => new SshInfoWid({
-                id: selector,
-                uuid: this.uuid,
-                embedded: true,
-                editable: false,
-                api: {
-                    get: (uuid, done, fail) => this.api.instanceSSH(uuid, this.node, (info) => {
-                        const next = Object.assign({}, info || {});
-                        if (next.webssh) {
-                            next.webssh = sshWebLink(next, this.node);
-                        }
-                        done(next);
-                    }, fail),
-                },
-            }),
+            sshFactory: selector => embeddedSSH(selector, this.api, this.uuid, this.node),
         });
         this.refresh();
     }

@@ -146,3 +146,23 @@ func TestSchedulePauseAndDST(t *testing.T) {
 		t.Fatal("replacement inherited schedule or logs")
 	}
 }
+
+func TestManualAllSkipsOnlyBusyInstance(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	targets := []Target{{Member: "db", Node: "a", UUID: "1"}, {Member: "web", Node: "b", UUID: "2"}}
+	if _, err = s.Manual(targets[0], Actor{}, now); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.ManualAll(targets, Actor{}, now.Add(time.Minute))
+	if err != nil || len(runs) != 2 || runs[0].State != "skipped" || runs[1].State != "running" || len(s.Pending()) != 2 {
+		t.Fatal(err, runs)
+	}
+	_, history, _ := s.ViewAll(targets)
+	if len(history) != 3 || history[0].Member != "db" || history[1].Member != "web" || !history[2].Started.Equal(now) {
+		t.Fatal(history)
+	}
+}

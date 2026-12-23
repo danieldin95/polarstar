@@ -822,7 +822,7 @@ var (
 	errEnvironmentNodeMissing = errors.New("instance node is not registered; re-register it or clean the guest manually")
 )
 
-// Manual and TTL deletion share the same guard. A stale retry must never
+// A stale manual delete request must never
 // release the reservation of a newer environment with the same name.
 func deleteClusterEnvironmentRecord(record schema.ClusterEnvironmentRecord) error {
 	if !deploymentOps.try(record.Name) {
@@ -994,7 +994,7 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Share the deletion guard: a retry must not race a delete, another retry
-	// or the janitor reclaiming the failed record.
+	// or the janitor stopping guests.
 	if !deploymentOps.try(record.Name) {
 		ErrorJson(w, http.StatusConflict, "environment_busy", errEnvironmentBusy.Error())
 		return
@@ -1078,6 +1078,7 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	task.Update(created.Id, func(item *task.Task) { item.Target = current.Name })
 	err := clusterEnvironmentStore().Update(current.Name, func(rec *schema.ClusterEnvironmentRecord) {
 		rec.State, rec.Error, rec.TaskID = "creating", "", created.Id
+		rec.ExpiryStopped = false
 		rec.Members = members
 		for i := range rec.Networks {
 			rec.Networks[i].VNI = networks[i].VNI

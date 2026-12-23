@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -15,8 +18,6 @@ import (
 )
 
 // clusterEnvironmentJanitorItems lists the managed environments with a TTL.
-// Only the manager record carries the expiry, so a cluster environment is
-// reclaimed by exactly one janitor.
 func clusterEnvironmentJanitorItems() []janitor.Item {
 	if service.SERVICE.ClusterEnvs == nil {
 		return nil
@@ -24,7 +25,7 @@ func clusterEnvironmentJanitorItems() []janitor.Item {
 	records := service.SERVICE.ClusterEnvs.List("")
 	items := make([]janitor.Item, 0, len(records))
 	for _, record := range records {
-		if strings.TrimSpace(record.ExpiresAt) == "" {
+		if record.ExpiryStopped || strings.TrimSpace(record.ExpiresAt) == "" {
 			continue
 		}
 		expires, err := time.Parse(time.RFC3339, record.ExpiresAt)
@@ -37,18 +38,62 @@ func clusterEnvironmentJanitorItems() []janitor.Item {
 	return items
 }
 
-// removeClusterEnvironmentItem reclaims one expired managed environment: the
-// node-local member and the manager record, through the manual delete path.
-func removeClusterEnvironmentItem(item janitor.Item) error {
-	record, ok := clusterEnvironmentStore().Get(item.Name)
-	if !ok || record.Version != item.Version {
+// stopExpiredMember returns true only when the node confirms the guest is off.
+// ACPI shutdown is asynchronous. A later sweep checks for completion.
+func stopExpiredMember(record schema.ClusterEnvironmentRecord, member schema.ClusterEnvironmentMember) (bool, error) {
+	key := managedResource{clusterResourceInstance, member.Node, member.Instance}
+	if !managerOps.try(key) {
+		return false, errEnvironmentBusy
+	}
+	defer managerOps.release(key)
+	target, err := verifyEnvironmentGuest(context.Background(), record.Owner, record.Name, member, false)
+	if err != nil {
+		return false, err
+	}
+	switch target.guest.State {
+	case "shutoff":
+		return true, nil
+	case "shutdown":
+		return false, nil
+	}
+	return false, target.power("shutdown")
+}
+
+// Serialize the expiry check and power actions with renewal and manual deletion.
+func stopExpiredClusterEnvironment(item janitor.Item) error {
+	if !deploymentOps.try(item.Name) {
 		return janitor.ErrSkipped
 	}
-	// The sweep may have collected this item just before a renewal.
+	defer deploymentOps.release(item.Name)
+	store := clusterEnvironmentStore()
+	record, ok := store.Get(item.Name)
+	if !ok || record.Version != item.Version || record.ExpiryStopped || record.State == "creating" || record.State == "deleting" {
+		return janitor.ErrSkipped
+	}
 	if expires, err := time.Parse(time.RFC3339, record.ExpiresAt); err != nil || !expires.Equal(item.ExpiresAt) {
 		return janitor.ErrSkipped
 	}
-	if err := deleteClusterEnvironmentRecord(record); err != nil {
+	var failures []error
+	pending := false
+	for _, member := range record.Members {
+		if member.Instance == "" || member.State == "deleted" || member.State == "failed" {
+			continue
+		}
+		off, err := stopExpiredMember(record, member)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s/%s: %w", member.Node, member.Instance, err))
+		}
+		pending = pending || !off
+	}
+	if len(failures) > 0 {
+		return errors.Join(failures...)
+	}
+	if pending {
+		return janitor.ErrSkipped
+	}
+	if err := store.Update(item.Name, func(rec *schema.ClusterEnvironmentRecord) {
+		rec.ExpiryStopped = true
+	}); err != nil {
 		return err
 	}
 	event.Publish(event.Event{
@@ -58,13 +103,22 @@ func removeClusterEnvironmentItem(item janitor.Item) error {
 	return nil
 }
 
+func logClusterExpiry(result janitor.Result) {
+	for _, item := range result.Reclaimed {
+		libstar.Info("janitor: expired deployment %s stopped", item.Name)
+	}
+	for _, failure := range result.Failed {
+		libstar.Warn("janitor: retrying deployment %s shutdown on next sweep: %v", failure.Item.Name, failure.Err)
+	}
+}
+
 // sweepExpiredClusterEnvironments is one janitor pass over the manager records.
 func sweepExpiredClusterEnvironments(now time.Time) janitor.Result {
 	return janitor.Reaper{
 		Now:      func() time.Time { return now },
 		Items:    clusterEnvironmentJanitorItems,
-		Remove:   removeClusterEnvironmentItem,
-		OnResult: janitor.Log,
+		Remove:   stopExpiredClusterEnvironment,
+		OnResult: logClusterExpiry,
 	}.Sweep()
 }
 
@@ -77,8 +131,8 @@ func StartClusterJanitor(interval time.Duration) {
 	go janitor.Reaper{
 		Interval: interval,
 		Items:    clusterEnvironmentJanitorItems,
-		Remove:   removeClusterEnvironmentItem,
-		OnResult: janitor.Log,
+		Remove:   stopExpiredClusterEnvironment,
+		OnResult: logClusterExpiry,
 	}.Start(nil)
 }
 
@@ -130,6 +184,7 @@ func (Cluster) RenewClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := clusterEnvironmentStore().Update(name, func(rec *schema.ClusterEnvironmentRecord) {
 		rec.ExpiresAt = expiresAt
+		rec.ExpiryStopped = false
 	}); err != nil {
 		ErrorJson(w, http.StatusInternalServerError, "environment_store", err.Error())
 		return

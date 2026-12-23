@@ -1,6 +1,8 @@
 import {openBootstrapSchedule} from "../widget/automation/bootstrapschedule.js";
+import {managerTaskDialog} from "./polarstar-catalog.js";
+import {DeploymentActions} from "../widget/automation/deploymentlogs.js";
 import {visibilityText as formatVisibility, bindVisibility, readVisibility} from "../widget/common/visibility.js";
-import {openSSH} from "../widget/instance/polarstarssh.js";
+import {embeddedSSH} from "../widget/instance/polarstarssh.js";
 import {DEFAULT_DEPLOYMENT_DAYS, DEFAULT_DEPLOYMENT_TTL, EnvironmentDeployWid} from "../widget/automation/environmentdeploy.js";
 import {bindResourceNodes, environmentSources, isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
     readInstanceLabels, sourceLabel, visibilitySelect} from "../widget/automation/environmentfields.js";
@@ -300,7 +302,10 @@ function normalizeEnvironment(item) {
     const error = item.error ? String(item.error) : (first.error || "");
     return {
         members, bundleMembers, canCapture, canReadBundles,
-        canSchedule: managed && writable && (Permission.has("admin") || owner === $("hyper").attr("user")),
+        canPower: writable && (Permission.has("admin") || owner === $("hyper").attr("user")) &&
+            (Permission.canWriteGuests() || ownerSession) && !["creating", "deleting", "failed", "partial"].includes(state),
+        canSelectMembers: managed && item.deployment && members.some(member => member.instanceHref),
+        canSchedule: managed && bundleMembers.length > 0 && writable && (Permission.has("admin") || owner === $("hyper").attr("user")),
         nodeCount: nodes.length,
         allocatedCount: members.filter(member => member.instance && member.state !== "deleted").length,
         labels: item.labels || {},
@@ -354,6 +359,7 @@ function normalizeEnvironment(item) {
         stateLabel: state ? environmentStateLabel(state) : "—",
         bootstrapText: bootstrapProgress(item.bootstrap),
         taskID,
+        canOpenTask: !!taskID && (Permission.has("admin") || owner === $("hyper").attr("user")),
         error,
         expiresAt: Number.isFinite(expiry) ? formatTime(expiry) : "",
         ...deploymentExpiry(managed ? expiry - Date.now() : NaN),
@@ -397,7 +403,7 @@ function expiryNotice(row) {
 
 const EXPIRY_METRIC_TEMPLATE = `
     <div class="res-metric" data-expiry="{{expiryState}}"
-         {{if expiryState === 'soon' || expiryState === 'critical'}}title="{{'environment ttl hint' | i}}"{{/if}}>
+         {{if expiryState}}title="{{'environment ttl hint' | i}}"{{/if}}>
         <span class="res-metric-label">{{expiryLabel}}</span>
         <span class="res-metric-value">{{expiresAt}}</span>
     </div>`;
@@ -488,11 +494,17 @@ const DEPLOYMENT_STATUS_TEMPLATE = `
         <div class="card-body res-overview">
             <div class="res-metrics">
                 {{if taskID}}
+                {{if canOpenTask}}
+                <button type="button" class="res-metric res-metric-button" data-deployment-task="{{taskID}}" aria-haspopup="dialog">
+                {{else}}
                 <div class="res-metric">
-                    <span class="res-metric-label">{{'task' | i}}</span>
+                {{/if}}
+                    <span class="res-metric-label">{{'task' | i}}
+                        {{if canOpenTask}}<i class="bi bi-info-circle" aria-hidden="true"></i>{{/if}}
+                    </span>
                     <span class="res-metric-value res-code">{{taskID}}</span>
                     <span class="res-metric-sub" id="env-task-state"></span>
-                </div>
+                {{if canOpenTask}}</button>{{else}}</div>{{/if}}
                 {{/if}}
                 <div class="res-metric">
                     <span class="res-metric-label">{{'deployed instances' | i}}</span>
@@ -521,19 +533,57 @@ const DEPLOYMENT_STATUS_TEMPLATE = `
 const DEPLOYMENT_MEMBERS_TEMPLATE = `
     <section class="card env-detail-card">
         <h3 class="card-header"><i class="bi bi-hdd-stack" aria-hidden="true"></i>{{'deployed instances' | i}}</h3>
+        <div class="deployment-toolbar">
+            {{if canSelectMembers}}
+            <div class="polarstar-batch d-none" data-log-batch role="region" aria-label="{{'batch actions' | i}}">
+                <span class="polarstar-batch-count" data-log-count></span>
+                {{if canPower}}
+                <div class="btn-group btn-group-sm" role="group" aria-label="{{'power actions' | i}}">
+                    <button class="btn btn-outline-dark" type="button" data-member-power="start" aria-haspopup="dialog" disabled>
+                        <i class="bi bi-play-fill" aria-hidden="true"></i>{{'start instance' | i}}
+                    </button>
+                    <button class="btn btn-outline-dark" type="button" data-member-power="shutdown" aria-haspopup="dialog" disabled>
+                        <i class="bi bi-stop-fill" aria-hidden="true"></i>{{'shutdown guest' | i}}
+                    </button>
+                    <button class="btn btn-outline-dark" type="button" data-member-power="reboot" aria-haspopup="dialog" disabled>
+                        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'reboot' | i}}
+                    </button>
+                </div>
+                {{/if}}
+                <button class="btn btn-outline-dark btn-sm" type="button" data-download-logs disabled>
+                    <i class="bi bi-download" aria-hidden="true"></i>{{'download logs' | i}}
+                </button>
+                <button class="btn btn-link btn-sm" type="button" data-log-clear>{{'clear selection' | i}}</button>
+                <span class="small text-muted" role="status" data-log-summary></span>
+            </div>
+            {{/if}}
+            <div class="list-filter deployment-filter">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" id="deployment-search" class="form-control form-control-sm"
+                       aria-label="{{'filter instances' | i}}" placeholder="{{'filter instances' | i}}">
+            </div>
+        </div>
         <div class="card-body card-body-tbl" id="deployment-instances">
             <table class="table table-striped">
                 <thead><tr>
+                    {{if canSelectMembers}}
+                    <th class="cell-select"><input type="checkbox" data-log-all aria-label="{{'select all rows' | i}}"></th>
+                    {{/if}}
                     <th>{{'instance' | i}}</th><th>{{'state' | i}}</th><th>{{'node' | i}}</th>
                     <th>{{'ip address' | i}}</th><th>{{'networks' | i}}</th>
                     <th>{{'template or image' | i}}</th><th>{{'actions' | i}}</th>
                 </tr></thead>
                 <tbody>
-                {{if !members.length}}
-                <tr><td colspan="7" class="text-center text-muted">{{'no environment instances' | i}}</td></tr>
-                {{/if}}
                 {{each members member index}}
                 <tr>
+                    {{if canSelectMembers}}
+                    <td class="cell-select">
+                        {{if member.instanceHref}}
+                        <input type="checkbox" data-log-select data="{{member.instanceHref}}"
+                               aria-label="{{'select row' | i}} · {{member.instanceText || member.name}}">
+                        {{/if}}
+                    </td>
+                    {{/if}}
                     <td>
                         {{if member.instanceHref}}
                         <a href="{{member.instanceHref}}" title="{{member.instance}}">{{member.instanceText}}</a>
@@ -545,6 +595,7 @@ const DEPLOYMENT_MEMBERS_TEMPLATE = `
                     </td>
                     <td>
                         {{if member.state}}<span class="res-state {{member.stateClass}}" data-state="{{member.state}}">{{member.stateLabel}}</span>{{/if}}
+                        {{if canPower}}<div class="small text-break" data-power-result></div>{{/if}}
                         {{if member.bootstrapText}}<div class="small text-muted mt-1" data-member-bootstrap>{{member.bootstrapText}}</div>{{/if}}
                         {{if member.error}}<div class="text-danger small text-break mt-1" data-member-error>{{member.error}}</div>{{/if}}
                     </td>
@@ -561,23 +612,17 @@ const DEPLOYMENT_MEMBERS_TEMPLATE = `
                                 data-member-log="{{member.name}}" data-member-index="{{index}}" aria-haspopup="dialog">
                             <i class="bi bi-file-text" aria-hidden="true"></i>{{'bootstrap logs' | i}}
                         </button>
-                        {{if canSchedule}}
-                        <button type="button" class="btn btn-outline-dark btn-sm" data-schedule-member="{{member.name}}" aria-haspopup="dialog">
-                            <i class="bi bi-clock" aria-hidden="true"></i>{{'schedule title' | i}}
-                        </button>
-                        {{/if}}
-                        {{if deployment && member.canSSH}}
-                        <button type="button" class="btn btn-outline-dark btn-sm"
-                                data-member-ssh="{{index}}" aria-haspopup="dialog">
-                            <i class="bi bi-terminal" aria-hidden="true"></i>{{'ssh access' | i}}
-                        </button>
-                        {{/if}}
                         {{/if}}
                     </td>
                 </tr>
                 {{/each}}
                 </tbody>
             </table>
+            <div class="d-none" data-member-empty>
+                <i class="bi {{if members.length}}bi-search{{else}}bi-inbox{{/if}}" aria-hidden="true"></i>
+                <span role="status">{{if members.length}}{{'no instance matches' | i}}{{else}}{{'no environment instances' | i}}{{/if}}</span>
+                <button type="button" class="btn btn-outline-dark btn-sm" data-clear-search>{{'clear instance search' | i}}</button>
+            </div>
         </div>
     </section>
     {{if networks.length}}
@@ -615,9 +660,23 @@ class EnvironmentPage extends PolarStarPage {
         this.canCreate = this.writer;
     }
 
+    bindTaskDialog() {
+        $(this.id()).on("click", "[data-deployment-task]", event => {
+            const trigger = event.currentTarget;
+            if (this.formModal("#catalog-detail-modal").length) return;
+            const modal = managerTaskDialog(this.api, trigger.dataset.deploymentTask).appendTo(this.id());
+            modal.one("hidden.bs.modal", () => {
+                modal.modal("dispose").remove();
+                if (this.alive && trigger.isConnected) trigger.focus({preventScroll: true});
+            });
+            this.openModal(modal);
+        });
+    }
+
     destroy() {
         super.destroy();
         OwnerDialog.close();
+        hideModal(this.formModal("#catalog-detail-modal"));
         hideModal(this.formModal("#env-import-modal"));
         hideModal(this.formModal("#select-parameters-modal"));
         hideModal(this.formModal("#environment-deploy-modal"));
@@ -661,9 +720,6 @@ class EnvironmentPage extends PolarStarPage {
     }
 
     bindMemberLogs(root, name) {
-        root.find("[data-schedule-member]").on("click", e => {
-            openBootstrapSchedule(this, name, e.currentTarget.dataset.scheduleMember, e.currentTarget);
-        });
         root.find("[data-member-log]").on("click", (e) => {
             this.openMemberLog(name, e.currentTarget);
         });
@@ -676,11 +732,13 @@ class EnvironmentPage extends PolarStarPage {
         const member = trigger.dataset.memberLog;
         const guest = this.environment && this.view?.members[trigger.dataset.memberIndex];
         const guestApi = guest?.node && guest.instanceHref ? new ClusterGuestFactsApi(guest.node) : null;
+        const canSSH = guestApi && guest.canSSH;
         const tabs = guestApi ? `
             <div class="diag-tabs" role="group" aria-label="${I18N.i("logs")}">
                 <button type="button" class="diag-tab active" data-member-view="console" aria-pressed="true">${I18N.i("console log")}</button>
                 <button type="button" class="diag-tab" data-member-view="bootstrap" aria-pressed="false">${I18N.i("bootstrap log")}</button>
                 <button type="button" class="diag-tab" data-member-view="ai-report" aria-pressed="false">${I18N.i("ai-report")}</button>
+                ${canSSH ? `<button type="button" class="diag-tab" data-member-view="ssh" aria-pressed="false">${I18N.i("ssh access")}</button>` : ""}
                 <label class="ml-auto mb-0 align-self-center small d-none" data-report-source>
                     <input type="checkbox"> ${I18N.i("markdown source")}
                 </label>
@@ -688,6 +746,7 @@ class EnvironmentPage extends PolarStarPage {
         const modal = $(`<div id="envLogModal" class="modal detail-modal" tabindex="-1" role="dialog"
                             aria-labelledby="envLogTitle" aria-hidden="true"></div>`)
             .html(diagnosticsDialog(`${tabs}
+                ${canSSH ? '<div class="d-none overflow-auto" data-member-ssh></div>' : ""}
                 <div class="bootstrap-log diag-log mb-0" data-diag-log data-log-output tabindex="0" aria-labelledby="envLogTitle"></div>
                 <textarea class="bootstrap-log diag-log mb-0 d-none" data-report-text readonly
                           aria-label="${I18N.i("markdown source")}"></textarea>`))
@@ -720,11 +779,13 @@ class EnvironmentPage extends PolarStarPage {
         const readBootstrap = this.environment
             ? this.api.environmentDeploymentLog.bind(this.api, this.environment)
             : this.api.environmentLog.bind(this.api);
+        const sshPane = modal.find("[data-member-ssh]");
+        let ssh;
         let source = guestApi ? "console" : "bootstrap";
         let previous;
         let sequence = 0;
         const poll = () => {
-            if (!modal[0].isConnected || refresh.prop("disabled")) return;
+            if (source === "ssh" || !modal[0].isConnected || refresh.prop("disabled")) return;
             refresh.prop("disabled", true);
             const request = ++sequence;
             const report = source === "ai-report";
@@ -799,15 +860,28 @@ class EnvironmentPage extends PolarStarPage {
             showSource(false);
             raw.val("");
             output.empty().toggleClass("diag-markdown", source === "ai-report").scrollTop(0);
-            setStatus(I18N.i("loading"));
             refresh.prop("disabled", false);
+            sshPane.toggleClass("d-none", source !== "ssh");
+            if (source === "ssh") {
+                ++sequence;
+                output.addClass("d-none");
+                setStatus("");
+                ssh = embeddedSSH(this.id("#envLogModal [data-member-ssh]"), this.api, guest.instance, guest.node);
+                ssh.refresh();
+                return;
+            }
+            ssh?.destroy();
+            ssh = null;
+            sshPane.empty();
+            setStatus(I18N.i("loading"));
             poll();
         });
-        refresh.on("click", poll);
+        refresh.on("click", () => ssh ? ssh.refresh() : poll());
         modal.find("[data-diag-close]").on("click", () => hideModal(modal));
         const timer = window.setInterval(poll, LOG_REFRESH_MS);
         modal.one("hidden.bs.modal", () => {
             window.clearInterval(timer);
+            ssh?.destroy();
             modal.remove();
             if (this.alive && trigger.isConnected) {
                 trigger.focus({preventScroll: true});
@@ -2771,6 +2845,7 @@ export class Deployments extends EnvironmentPage {
 
     loading() {
         super.loading();
+        this.bindTaskDialog();
         $(this.id("#add-deployment")).on("click", () => this.selectParameters());
     }
 
@@ -2862,7 +2937,9 @@ export class Deployments extends EnvironmentPage {
                 <td>{{each v.instances inst idx}}{{if idx}}, {{/if}}
                     {{if inst.href}}<a href="{{inst.href}}">{{inst.text}}</a>{{else}}{{inst.text}}{{/if}}
                 {{/each}}</td>
-                <td><code>{{v.taskID || '—'}}</code></td>
+                <td>{{if v.canOpenTask}}<button type="button" class="btn btn-link btn-sm p-0 res-code"
+                        data-deployment-task="{{v.taskID}}" aria-haspopup="dialog">{{v.taskID}}</button>
+                    {{else}}<code>{{v.taskID || '—'}}</code>{{/if}}</td>
                 <td class="text-nowrap" title="{{v.updatedAt}}">{{v.updatedText}}</td>
             </tr>
             {{/each}}`, {items}));
@@ -2890,12 +2967,14 @@ export class EnvironmentDetail extends EnvironmentPage {
         this.name = String(props.name || "");
         this.environment = props.environment || "";
         this.api = new ClusterApi({silent: true});
+        this.deploymentActions = new DeploymentActions(this);
         this.view = null;
         this.render();
         this.loading();
     }
 
     loading() {
+        this.bindTaskDialog();
         this.title(I18N.i(this.environment ? "deployment" : "env configuration"));
         $(this.id("#refresh")).off("click").on("click", () => this.refresh());
         this.bindCloneModal();
@@ -2953,7 +3032,6 @@ export class EnvironmentDetail extends EnvironmentPage {
             <div id="env-body" class="card-body"></div>
         </div>
         ${BUNDLES_MODAL}
-        <div id="guest-ssh-modal" class="modal fade detail-modal" tabindex="-1" role="dialog" aria-hidden="true"></div>
         <div id="confirm-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true"></div>
         ${this.writer ? this.cloneModalHTML() : ""}
         </div>`, {name: this.name, isDeployment: Boolean(this.environment), backHref: this.environment ? "#/deployments" : "#/environments",
@@ -2964,7 +3042,6 @@ export class EnvironmentDetail extends EnvironmentPage {
         window.clearTimeout(this.bootstrapTimer);
         super.destroy();
         hideModal(this.formModal("#env-renew-modal"));
-        hideModal(this.formModal("#guest-ssh-modal"));
     }
 
     // Follow provisioning and guest initialization without replacing an open
@@ -2973,7 +3050,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         if (!this.alive || seq !== this.seq || !this.view?.managed) return;
         if (!["creating", "bootstrapping", "bootstrap_unknown"].includes(this.view.state) &&
             !this.view.members.some((m) => m.state === "bootstrapping")) return;
-        const busy = () => document.hidden || $(".modal.show").length;
+        const busy = () => document.hidden || $(".modal.show").length || $(this.id("#deployment-search")).is(":focus");
         this.bootstrapTimer = window.setTimeout(() => {
             if (busy()) return this.trackBootstrap(seq);
             this.readDeployment((view) => {
@@ -3062,13 +3139,10 @@ export class EnvironmentDetail extends EnvironmentPage {
         $(this.id("[data-environment-bundles]")).on("click", (event) =>
             this.openBundles(view, event.currentTarget));
         this.bindMemberLogs($(this.id("#env-body")), name);
-        $(this.id("[data-member-ssh]")).on("click", (event) => {
-            const member = view.members[event.currentTarget.dataset.memberSsh];
-            if (member?.canSSH && member.instanceHref) openSSH(this, member.instance, member.node);
-        });
+        this.deploymentActions.bind(view);
         this.bindActions();
         if (view.definition) this.loadInstanceSizes(view);
-        else if (view.owner === $("hyper").attr("user") || Permission.has("admin")) {
+        else if (view.canOpenTask) {
             this.loadTask(view.taskID, $(this.id("#env-task-state")));
         }
     }
@@ -3104,18 +3178,23 @@ export class EnvironmentDetail extends EnvironmentPage {
         return `
         {{if writable || canDeploy || canReadBundles}}
         <div class="card-body-hdl" {{if writable || canDeploy}}id="env-actions"{{/if}}>
+            {{if deployment && writable}}
             <span class="text-nowrap">
-                {{if deployment && writable}}
                 <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
                     <i class="bi bi-calendar-plus" aria-hidden="true"></i>{{'renew environment' | i}}
                 </button>
-                {{/if}}
-                {{if canReadBundles}}
-                <button type="button" class="btn btn-outline-info btn-sm" data-environment-bundles aria-haspopup="dialog">
-                    ${BUNDLES_LABEL}
+                {{if canSchedule}}
+                <button data-action="schedule" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
+                    <i class="bi bi-clock" aria-hidden="true"></i>{{'schedule title' | i}}
                 </button>
                 {{/if}}
             </span>
+            {{/if}}
+            {{if canReadBundles}}
+            <button type="button" class="btn btn-outline-info btn-sm" data-environment-bundles aria-haspopup="dialog">
+                ${BUNDLES_LABEL}
+            </button>
+            {{/if}}
             {{if writable}}
                 <button data-action="visibility" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
                     <i class="bi bi-eye" aria-hidden="true"></i>{{'set visibility' | i}}
@@ -3149,10 +3228,11 @@ export class EnvironmentDetail extends EnvironmentPage {
         ${DEPLOYMENT_STATUS_TEMPLATE}
         ${DEPLOYMENT_MEMBERS_TEMPLATE}
         {{/if}}
-        {{if projectURL || postCreate}}
-        <section class="card env-detail-card">
+        {{if projectURL || postCreate || autoURL}}
+        <section class="card env-detail-card" id="env-project">
             <h3 class="card-header"><i class="bi bi-code-slash" aria-hidden="true"></i>{{if deployment}}{{'deployed project' | i}}{{else}}{{'project' | i}}{{/if}}</h3>
             <div class="card-body res-overview">
+                {{if projectURL || postCreate}}
                 <dl class="res-facts">
                     <div class="res-fact">
                         <dt>{{'project url' | i}}</dt>
@@ -3172,13 +3252,9 @@ export class EnvironmentDetail extends EnvironmentPage {
                     </div>
                     {{/if}}
                 </dl>
-            </div>
-        </section>
-        {{/if}}
-        {{if autoURL}}
-        <section class="card env-detail-card">
-            <h3 class="card-header"><i class="bi bi-terminal" aria-hidden="true"></i>{{'automation repository' | i}}</h3>
-            <div class="card-body res-overview">
+                {{/if}}
+                {{if autoURL}}
+                <h4 class="h6 mb-0"><i class="bi bi-terminal mr-2" aria-hidden="true"></i>{{'automation repository' | i}}</h4>
                 <dl class="res-facts">
                     <div class="res-fact"><dt>{{'automation repo url' | i}}</dt><dd>{{autoURL}}</dd></div>
                     <div class="res-fact"><dt>{{'automation git ref' | i}}</dt><dd>{{if autoRef}}{{autoRef}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
@@ -3186,6 +3262,7 @@ export class EnvironmentDetail extends EnvironmentPage {
                     <div class="res-fact"><dt>{{'automation scripts dir' | i}}</dt><dd>{{autoDir || '.star/auto'}}</dd></div>
                     <div class="res-fact"><dt>{{'automation deploy key' | i}}</dt><dd>{{if autoSecretRef || secretRef}}{{autoSecretRef || secretRef}}{{else}}{{'none' | i}}{{/if}}</dd></div>
                 </dl>
+                {{/if}}
             </div>
         </section>
         {{/if}}
@@ -3206,7 +3283,9 @@ export class EnvironmentDetail extends EnvironmentPage {
                         ${expiryNotice("deployment")}
                         {{if deployment.error}}<div class="small text-danger">{{deployment.error}}</div>{{/if}}</td>
                     <td><span class="{{deployment.visibilityClass}}">{{deployment.visibilityText}}</span></td>
-                    <td><code>{{deployment.taskID || '—'}}</code></td><td>{{deployment.node}}</td>
+                    <td>{{if deployment.canOpenTask}}<button type="button" class="btn btn-link btn-sm p-0 res-code"
+                        data-deployment-task="{{deployment.taskID}}" aria-haspopup="dialog">{{deployment.taskID}}</button>
+                    {{else}}<code>{{deployment.taskID || '—'}}</code>{{/if}}</td><td>{{deployment.node}}</td>
                     <td>{{each deployment.instances inst idx}}{{if idx}}, {{/if}}{{inst.text}}{{/each}}</td>
                     <td class="text-nowrap">
                         {{if deployment.writable}}
@@ -3314,6 +3393,10 @@ export class EnvironmentDetail extends EnvironmentPage {
         const action = String(button.attr("data-action") || "");
         if (action === "visibility") {
             this.openVisibility(this.view);
+            return;
+        }
+        if (action === "schedule" && this.view?.deployment && this.view.canSchedule) {
+            openBootstrapSchedule(this, this.view.name, button[0]);
             return;
         }
         if (action === "renew") {

@@ -484,6 +484,11 @@ export class ClusterApi extends V1Api {
         this.getJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}`, done, fail);
     }
 
+    deploymentPower(name, deployment, action, targets, done, fail, version) {
+        this.postJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/power`,
+            {action, targets}, done, fail, version);
+    }
+
     environmentDeploymentLog(name, deployment, member, done, fail) {
         const query = member ? `?member=${segment(member)}` : "";
         this.getJSON(`/cluster/envs/${segment(name)}/deployments/${segment(deployment)}/log${query}`, done, fail);

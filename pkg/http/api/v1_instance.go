@@ -830,6 +830,7 @@ func validSSHPublicKey(key string) bool {
 // PolarStar can request bootstrap progress along with the identity it verifies.
 // Keep the transcript on the node unless the caller explicitly requests logs.
 type instanceBootstrapView struct {
+	State     string                  `json:"state,omitempty"` // Present on full instance reads.
 	UUID      string                  `json:"uuid"`
 	Name      string                  `json:"name"`
 	Owner     string                  `json:"owner"`

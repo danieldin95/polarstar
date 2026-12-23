@@ -1,12 +1,14 @@
 package api
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,10 +57,14 @@ func StartBootstrapSchedules(conf string) error {
 	return nil
 }
 
+func scheduleTarget(rec schema.ClusterEnvironmentRecord, m schema.ClusterEnvironmentMember) testrun.Target {
+	return testrun.Target{Environment: rec.Name, Owner: normalizeResourceOwner(rec.Owner), Member: m.Name, Node: m.Node, UUID: m.Instance, Created: rec.CreatedAt}
+}
+
 func scheduleMember(rec schema.ClusterEnvironmentRecord, name string) (testrun.Target, schema.ClusterEnvironmentMember, bool) {
 	for _, m := range rec.Members {
 		if (m.Name == name || name == "" && len(rec.Members) == 1) && m.Instance != "" && m.Node != "" {
-			return testrun.Target{Environment: rec.Name, Owner: normalizeResourceOwner(rec.Owner), Member: m.Name, Node: m.Node, UUID: m.Instance, Created: rec.CreatedAt}, m, true
+			return scheduleTarget(rec, m), m, true
 		}
 	}
 	return testrun.Target{}, schema.ClusterEnvironmentMember{}, false
@@ -73,10 +79,35 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	target, member, ok := scheduleMember(rec, r.URL.Query().Get("member"))
-	if !ok || !scheduleAllowed(user, target.Owner) {
+	owner := normalizeResourceOwner(rec.Owner)
+	if !scheduleAllowed(user, owner) {
 		guestNotFound(w)
 		return
+	}
+	query := r.URL.Query()
+	all := query.Get("scope") == "deployment"
+	if query.Has("scope") && (!all || query.Has("member") || len(query["scope"]) != 1) {
+		ErrorJson(w, 400, "invalid_schedule", "choose deployment scope or a single member")
+		return
+	}
+	members := rec.Members
+	if !all {
+		_, m, found := scheduleMember(rec, query.Get("member"))
+		if !found {
+			guestNotFound(w)
+			return
+		}
+		members = []schema.ClusterEnvironmentMember{m}
+	}
+	targets := make([]testrun.Target, 0, len(members))
+	ready := len(members) > 0
+	for _, m := range members {
+		if m.State != "ready" || m.Node == "" || m.Instance == "" || normalizeResourceOwner(m.Owner) != owner {
+			ready = false
+		}
+		if m.Node != "" && m.Instance != "" {
+			targets = append(targets, scheduleTarget(rec, m))
+		}
 	}
 	s := bootstrapStore
 	if s == nil {
@@ -85,7 +116,7 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := testrun.Actor{Name: user.Name, TokenID: user.TokenId}
 	now := time.Now()
-	if raw := r.URL.Query().Get("preview"); r.Method == http.MethodGet && raw != "" {
+	if raw := query.Get("preview"); r.Method == http.MethodGet && raw != "" {
 		var c testrun.Calendar
 		if len(raw) > 1024 || json.Unmarshal([]byte(raw), &c) != nil {
 			ErrorJson(w, 400, "invalid_schedule", "invalid calendar")
@@ -104,24 +135,35 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 		ResponseJson(w, map[string]any{"dates": dates})
 		return
 	}
+	validProject := strings.TrimSpace(rec.Spec.Project.Url) != "" && strings.TrimSpace(rec.Spec.Project.PostCreate) == ""
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
-		if member.State != "ready" || strings.TrimSpace(rec.Spec.Project.Url) == "" || strings.TrimSpace(rec.Spec.Project.PostCreate) != "" {
-			ErrorJson(w, 422, "invalid_project", "select a ready member with the default automation runner")
+		if !validProject {
+			ErrorJson(w, 422, "invalid_project", "a project with the default automation runner is required")
+			return
+		}
+		if !ready {
+			ErrorJson(w, 422, "invalid_schedule_target", "all selected instances must be ready and owned by the deployment owner")
 			return
 		}
 	}
 	switch r.Method {
 	case http.MethodPost:
-		run, err := s.Manual(target, actor, now)
+		runs, err := s.ManualAll(targets, actor, now)
 		if err != nil {
 			ErrorJson(w, 500, "schedule_store", "cannot persist run")
 			return
 		}
-		if run.State == "running" {
-			go executeTest(s, run, true)
+		for i, run := range runs {
+			if run.State == "running" {
+				go executeTest(s, run, true)
+			}
+			runs[i].TokenID = ""
 		}
-		run.TokenID = ""
-		ResponseJson(w, run)
+		if all {
+			ResponseJson(w, map[string]any{"runs": runs})
+		} else {
+			ResponseJson(w, runs[0])
+		}
 		return
 	case http.MethodPut, http.MethodDelete:
 		var plan *testrun.Plan
@@ -142,12 +184,15 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 			}
 			plan = &testrun.Plan{Actor: actor, Calendar: input.Calendar, Enabled: input.Enabled}
 		}
-		if err := s.Set(target, plan, now); err != nil {
+		if err := s.SetAll(targets, plan, now); err != nil {
 			ErrorJson(w, 500, "schedule_store", "cannot persist plan")
 			return
 		}
 	}
-	plan, runs := s.View(target)
+	plan, runs, mixed := s.ViewAll(targets)
+	if plan != nil && len(targets) != len(members) {
+		plan, mixed = nil, true
+	}
 	if plan != nil {
 		plan.TokenID = ""
 	}
@@ -158,8 +203,22 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 	if rec.Spec.Project.Auto != nil {
 		autoRef = rec.Spec.Project.Auto.Ref
 	}
-	ResponseJson(w, map[string]any{"plan": plan, "runs": runs, "expiresAt": rec.ExpiresAt,
-		"projectRef": rec.Spec.Project.Ref, "autoRef": autoRef, "separateAuto": rec.Spec.Project.Auto != nil})
+	resp := map[string]any{"plan": plan, "runs": runs, "expiresAt": rec.ExpiresAt,
+		"projectRef": rec.Spec.Project.Ref, "autoRef": autoRef, "separateAuto": rec.Spec.Project.Auto != nil}
+	if all {
+		resp["mixed"] = mixed
+		resp["memberCount"] = len(members)
+		if plan != nil {
+			// A shared plan has no single member identity or actor.
+			resp["plan"] = struct {
+				testrun.Calendar
+				Enabled bool      `json:"enabled"`
+				NextAt  time.Time `json:"nextAt"`
+				Reason  string    `json:"reason,omitempty"`
+			}{plan.Calendar, plan.Enabled, plan.NextAt, plan.Reason}
+		}
+	}
+	ResponseJson(w, resp)
 }
 
 // Historical logs are authorized by the original owner, independently of a
@@ -180,6 +239,12 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 		guestNotFound(w)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if name == "archive.zip" {
+		downloadBootstrapArchive(w, run)
+		return
+	}
 	f, err := bootstrapStore.Log(run, name)
 	if err != nil {
 		ErrorJson(w, 404, "log_not_found", "run log unavailable")
@@ -187,7 +252,6 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	if r.URL.Query().Get("download") == "1" {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+id+"-"+name+`"`)
@@ -195,16 +259,49 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, run.Ended, f)
 }
 
+// Open the sealed files before sending any bytes. Pruning may race with
+// the download, but an open file remains readable after it is unlinked.
+func downloadBootstrapArchive(w http.ResponseWriter, run testrun.Run) {
+	if len(run.Files) == 0 {
+		ErrorJson(w, 404, "log_not_found", "run archive unavailable")
+		return
+	}
+	files := make([]*os.File, 0, len(run.Files))
+	for _, meta := range run.Files {
+		f, err := bootstrapStore.Log(run, meta.Name)
+		if err != nil {
+			ErrorJson(w, 404, "log_not_found", "run archive unavailable")
+			return
+		}
+		defer f.Close()
+		files = append(files, f)
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="bootstrap-`+run.ID+`.zip"`)
+	zw := zip.NewWriter(w)
+	for i, f := range files {
+		meta := run.Files[i]
+		entry, err := zw.CreateHeader(&zip.FileHeader{Name: meta.Name, Method: zip.Deflate, Modified: run.Ended})
+		if err == nil {
+			_, err = io.CopyN(entry, f, meta.Size)
+		}
+		if err != nil {
+			// Never finalize a truncated archive as a successful download.
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
 func currentTarget(r testrun.Run) (schema.ClusterEnvironmentMember, bool) {
 	rec, ok := clusterEnvironmentStore().Get(r.Environment)
 	if !ok || rec.State != "ready" && rec.State != "degraded" {
 		return schema.ClusterEnvironmentMember{}, false
 	}
-	if rec.ExpiresAt != "" {
-		expires, err := time.Parse(time.RFC3339, rec.ExpiresAt)
-		if err != nil || !time.Now().Before(expires) {
-			return schema.ClusterEnvironmentMember{}, false
-		}
+	if deploymentExpired(rec) {
+		return schema.ClusterEnvironmentMember{}, false
 	}
 	t, m, ok := scheduleMember(rec, r.Member)
 	return m, ok && t == r.Target && m.State == "ready" && normalizeResourceOwner(m.Owner) == t.Owner

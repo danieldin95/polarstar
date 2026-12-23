@@ -24,13 +24,13 @@ html:root body {
     --panel-inset: clamp(16px, 1.8vw, 24px);
     --focus: #486782;
     --ring: #48678218;
-    --submit-bg: #e5e9ec;
-    --submit-hover: #dbe1e5;
-    --submit-pressed: #cfd7dd;
+    --submit-bg: #304a61;
+    --submit-hover: #3b5973;
+    --submit-pressed: #243c50;
     /* Preserve the illustration's scale while narrowing the form in place. */
     --form-slot: clamp(244px, 38vw, clamp(300px, 26vw, 370px));
     --form-width: min(var(--form-slot), clamp(268px, 21vw, 300px));
-    --field-height: 38px;
+    --field-height: 40px;
     --form-inset: 13vw;
     position: relative;
     display: grid;
@@ -43,7 +43,8 @@ html:root body {
     background: var(--paper);
     color: var(--ink);
     color-scheme: light;
-    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
 }
 
 html[data-theme="dark"] body {
@@ -60,9 +61,9 @@ html[data-theme="dark"] body {
     --panel-shadow: #0005;
     --focus: #7494b0;
     --ring: #7494b01a;
-    --submit-bg: #22262a;
-    --submit-hover: #30363b;
-    --submit-pressed: #1b1f23;
+    --submit-bg: #395874;
+    --submit-hover: #436683;
+    --submit-pressed: #304962;
 }
 
 /* A separate SVG document restarts its animation on every page load. */
@@ -114,11 +115,6 @@ body .container {
     box-shadow: 0 14px 38px -10px var(--panel-shadow);
 }
 
-.login {
-    font-family: var(--serif);
-    letter-spacing: .025em;
-}
-
 .login button { letter-spacing: inherit; }
 
 .login header {
@@ -126,14 +122,15 @@ body .container {
     grid-template-columns: 1fr auto auto;
     align-items: center;
 }
-.login header p { grid-column: 1 / -1; }
 #login #polarstar-language, #login #polarstar-theme {
     height: 40px;
     color: var(--muted);
 }
 #login #polarstar-language {
     padding: 0 5px;
-    font: 500 13px/1.2 var(--font-family-sans-serif);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.2;
     border-radius: 6px;
     white-space: nowrap;
 }
@@ -148,8 +145,10 @@ body .container {
 [data-theme="dark"] #polarstar-theme .bi-moon { display: none; }
 
 .login h1 {
-    font: 500 31px/1.16 var(--serif);
-    letter-spacing: .025em;
+    font-size: 27px;
+    font-weight: 700;
+    line-height: 1.16;
+    letter-spacing: .3px;
     margin: 0;
 }
 
@@ -174,16 +173,16 @@ body .container {
 
 .login-modes {
     display: flex;
-    gap: 24px;
-    margin: 18px 0;
+    margin: 12px 0 18px;
     border-bottom: 1px solid var(--line);
 }
 
 #login [data-login-mode] {
-    font-size: 15px;
-    padding: 7px 2px;
+    flex: 1;
+    font-size: 14px;
+    padding: 9px 2px;
     margin-bottom: -1px;
-    border-bottom: 1px solid transparent;
+    border-bottom: 2px solid transparent;
     color: var(--muted);
 }
 
@@ -201,7 +200,7 @@ body .container {
     padding-left: 12px;
     color: var(--muted);
     font-size: 16px;
-    border-radius: 3px;
+    border-radius: 6px;
     border: 1px solid var(--line);
     background: var(--field);
 }
@@ -215,7 +214,7 @@ body .container {
     width: 100%;
     min-width: 0;
     height: var(--field-height);
-    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    line-height: 1.4;
     color-scheme: inherit;
     background: none;
     color: var(--ink);
@@ -232,20 +231,24 @@ body .container {
 
 #login #submit {
     width: 100%;
-    min-height: 40px;
-    margin-top: 20px;
-    border: 1px solid var(--line);
-    border-radius: 3px;
+    min-height: 44px;
+    margin-top: 22px;
+    border-radius: 6px;
     background: var(--submit-bg) url("../images/login-ridge.svg") center / 100% 100% no-repeat;
-    color: var(--ink);
+    color: #fff;
     font-size: 16px;
-    letter-spacing: .1em;
+    letter-spacing: .06em;
     font-weight: 500;
 }
 
-[data-theme="dark"] #login #submit { border-color: #464c51; }
 #login #submit:hover { background-color: var(--submit-hover); }
 #login #submit:active { background-color: var(--submit-pressed); }
+
+.login .login-tagline {
+    margin: 16px 0 0;
+    text-align: center;
+    text-wrap: balance;
+}
 
 /* Keep both columns compact above the peaks on smaller screens. */
 @media (max-width: 539px), (orientation: portrait), (max-height: 620px) {
@@ -277,11 +280,11 @@ body .container {
         margin-top: var(--verse-space);
         position: static;
         width: 100vw;
-        height: clamp(64px, 100svh - 416px - var(--verse-space), min(38svh, 72vw));
+        height: clamp(64px, 100svh - 442px - var(--verse-space), min(38svh, 72vw));
     }
     body .container { width: min(100%, 332px); margin: 0 auto; }
-    .login-modes { margin-block: 14px 18px; }
-    #login #submit { min-height: 44px; margin-top: 18px; }
+    .login .login-tagline { margin-top: 12px; }
+    #login #submit { margin-top: 18px; }
 }
 
 /* Leave space for the inscription while keeping the horizon centred. */
@@ -294,23 +297,24 @@ body .container {
 
 /* Preserve the submit button on short landscape screens. */
 @media (min-width: 540px) and (max-height: 475px) {
-    html:root body { padding-block: 8px 36px; }
+    html:root body { padding-block: 8px; }
     body .container { padding-block: 12px; }
     .login-verse { font-size: 13px; }
-    .login h1 { font-size: 28px; margin-bottom: 4px; }
-    .login-modes { margin-block: 10px 12px; }
+    .login .login-tagline { margin-top: 10px; font-size: 13px; }
+    .login-modes { margin-block: 4px 12px; }
     .login-field + label, #token-hint { margin-top: 10px; }
     .login label { margin-bottom: 4px; }
     [data-login-pane] { min-height: 140px; }
-    #login #submit { margin-top: 12px; min-height: 44px; }
+    #login #submit { margin-top: 12px; }
 }
 
-@media (min-width: 540px) and (max-height: 380px) {
-    html:root body { padding-block: 6px 10px; }
+@media (min-width: 540px) and (max-height: 390px) {
+    html:root body { padding-block: 4px; }
     #login [data-login-mode] { padding-block: 6px; }
 }
 
-@media (min-width: 540px) and (max-height: 365px) {
-    .login header p { display: none; }
+@media (min-width: 540px) and (max-height: 374px) {
+    .login .login-tagline { display: none; }
     .login-modes { margin-block: 4px 8px; }
+    body .container { padding-block: 8px; }
 }

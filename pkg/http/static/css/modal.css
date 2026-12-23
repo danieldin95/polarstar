@@ -724,6 +724,17 @@
     min-height: 0;
 }
 
+@media (max-width: 575px) {
+    #envLogModal [data-member-ssh] [data-ssh-command] {
+        flex-basis: 100%;
+        border-radius: .2rem;
+    }
+    #envLogModal [data-member-ssh] .input-group-append {
+        margin: .5rem 0 0;
+        flex-wrap: wrap;
+    }
+}
+
 #envLogModal .modal-footer { position: relative; }
 #envLogModal [aria-describedby="envReportError"] {
     cursor: help;
@@ -752,15 +763,58 @@
     display: block;
 }
 
+/* Bootstrap 4 sets display: block on every dialog, even when closed. */
+#scheduleDelete:not([open]) {
+    display: none;
+}
+
+#scheduleDelete {
+    /* Shift the warning above center, leaving room on short screens. */
+    --bottom-inset: clamp(0px, 100dvh - 24rem, 24dvh);
+    position: fixed;
+    inset: 0 0 var(--bottom-inset);
+    width: min(28rem, 92vw);
+    max-height: calc(100dvh - var(--bottom-inset) - 2rem);
+    overflow-y: auto;
+    margin: auto;
+    padding: 1.25rem;
+    border: 1px solid var(--ps-panel-border);
+    border-radius: .75rem;
+    background: var(--ps-panel);
+    color: var(--ps-text);
+    box-shadow: 0 1rem 3rem rgba(0, 0, 0, .25);
+}
+#scheduleDelete::backdrop { background: rgba(0, 0, 0, .55); }
+#scheduleDeleteTitle {
+    margin-bottom: 1rem;
+    color: var(--ps-danger);
+    font-size: 1rem;
+    font-weight: 600;
+}
+
 #bootstrapSchedule .modal-dialog {
-    /* The row menu is positioned relative to the viewport. */
-    transform: none;
     width: min(94vw, 980px);
     max-width: 94vw;
     margin: 5vh auto;
+    margin-block: 5dvh;
+}
+#bootstrapSchedule .modal-content {
+    max-height: 90vh;
+    max-height: 90dvh;
+}
+#bootstrapSchedule .modal-header,
+#bootstrapSchedule .modal-footer {
+    flex-shrink: 0;
+}
+#bootstrapSchedule .modal-footer {
+    gap: .75rem;
+    padding-block: .75rem;
+}
+#bootstrapSchedule .modal-footer .btn {
+    flex-shrink: 0;
 }
 #bootstrapSchedule .modal-body {
-    max-height: 78vh;
+    min-height: 0;
     overflow-y: auto;
 }
 #bootstrapSchedule .modal-body > .card {
@@ -813,14 +867,26 @@
 #bootstrapSchedule .table :is(td, th):last-child {
     width: 1%;
 }
-#bootstrapSchedule .table-row-menu .dropdown-item {
-    color: inherit;
-    flex: 1;
+#bootstrapSchedule .modal-header:has([data-log-actions]:not(.d-none)) .modal-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
-#bootstrapSchedule .table-row-menu [data-action="download"] {
+#bootstrapSchedule [data-log-actions] {
+    flex-shrink: 0;
+    max-width: calc(100% - 7rem);
+    margin-left: .5rem;
+}
+#bootstrapSchedule [data-log-file] {
     width: auto;
-    flex: none;
-    color: var(--ps-link);
+    min-width: 0;
+}
+#bootstrapSchedule [data-log-output] {
+    height: min(52vh, 34rem);
+    max-height: none;
+}
+#bootstrapSchedule [data-log-status]:not(:empty) {
+    margin-bottom: .5rem;
 }
 #bootstrapSchedule .modal-title,
 #bootstrapSchedule [data-next] {
@@ -835,9 +901,6 @@
     #bootstrapSchedule .list-filter {
         flex: 1 1 auto;
         min-width: 0;
-    }
-    #bootstrapSchedule [data-next] {
-        width: 100%;
     }
     #bootstrapSchedule .polarstar-pager > div {
         flex-wrap: wrap;

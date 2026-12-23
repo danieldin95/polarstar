@@ -98,9 +98,6 @@ const TAB_LABELS = {
     datastores: "tab datastores",
     environments: "environments",
     catalog: "catalog",
-    audit: "audit",
-    users: "users",
-    tokens: "access tokens",
 };
 
 // #/guests and #/guests?x=1 both name the guests list; #/guests/<node>/<uuid>
@@ -296,6 +293,11 @@ export class PolarStarRouter {
                 tab.removeAttr("aria-current");
             }
         });
+        const accountHref = resolved.page === "users" && this.page.tab === "tokens"
+            ? "#/users?tab=tokens" : `#/${resolved.page}`;
+        $("#polarstar-account-menu [data-account-page]").each(function () {
+            $(this).attr("aria-current", this.hash === accountHref ? "page" : null);
+        });
         window.scrollTo(0, 0);
     }
 
@@ -396,6 +398,12 @@ $(function () {
             }
         });
 
+        $("#polarstar-account-menu [data-account-page]").each(function () {
+            if (!canOpenPage(this.dataset.accountPage)) this.remove();
+        });
+        if (!$("#polarstar-account-menu [data-account-page]").length) {
+            $("#polarstar-account-menu [data-account-divider]").remove();
+        }
         restorePolarStarMenu();
         initPolarStarMenu();
         $("[data-i18n]").i18n();

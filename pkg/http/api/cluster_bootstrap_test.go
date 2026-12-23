@@ -1,8 +1,11 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -101,6 +104,41 @@ func TestScheduledBootstrap(t *testing.T) {
 	if w = request("GET", reportURL+"?download=1", ""); w.Code != 200 || w.Body.String() != report || !strings.Contains(w.Header().Get("Content-Disposition"), "ai-report.md") {
 		t.Fatalf("report download %d %q", w.Code, w.Body.String())
 	}
+	archiveURL := "/api/v1/cluster/bootstrap/runs/" + r.ID + "/logs/archive.zip"
+	if err := service.SERVICE.Users.Add(&schema.User{Name: "alice", Password: "Alice-test-9234"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{archiveURL, logURL} {
+		other := serveAPI(mgr, basicRequest("GET", "http://lightstar"+endpoint, "alice", "Alice-test-9234", ""))
+		if other.Code != 404 {
+			t.Fatal("non-owner log access", other.Code)
+		}
+	}
+	w = request("GET", archiveURL, "")
+	if w.Code != 200 || w.Header().Get("Content-Type") != "application/zip" || !strings.Contains(w.Header().Get("Content-Disposition"), r.ID+".zip") {
+		t.Fatal(w.Code, w.Header())
+	}
+	archive, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil || len(archive.File) != 3 {
+		t.Fatal("run archive", err)
+	}
+	for _, entry := range archive.File {
+		file, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(file)
+		file.Close()
+		single := request("GET", "/api/v1/cluster/bootstrap/runs/"+r.ID+"/logs/"+entry.Name, "")
+		if err != nil || single.Code != 200 || !bytes.Equal(content, single.Body.Bytes()) {
+			t.Fatal(entry.Name, err)
+		}
+	}
+	partial := basicRequest("GET", "http://lightstar"+logURL, "bob", "bob-secret", "")
+	partial.Header.Set("Range", "bytes=-3")
+	if w = serveAPI(mgr, partial); w.Code != 206 || w.Body.String() != "se\n" {
+		t.Fatalf("log preview %d %q", w.Code, w.Body.String())
+	}
 	if w = request("DELETE", path, ""); w.Code != 200 || !strings.Contains(w.Body.String(), r.ID) {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -113,10 +151,111 @@ func TestScheduledBootstrap(t *testing.T) {
 	if w = request("GET", logURL, ""); w.Code != 200 {
 		t.Fatal("lost owner's historical logs", w.Code)
 	}
+	if w = request("GET", archiveURL, ""); w.Code != 200 {
+		t.Fatal("lost archive after ownership change", w.Code)
+	}
+	if w = request("GET", strings.Replace(archiveURL, r.ID, strings.Repeat("0", 32), 1), ""); w.Code != 404 {
+		t.Fatal("missing archive", w.Code)
+	}
 	if scheduleAllowed(schema.User{Type: "guest", Name: "other"}, "bob") {
 		t.Fatal("shared logs")
 	}
 	if _, ok := currentTarget(r); ok {
 		t.Fatal("changed owner should pause plan")
+	}
+}
+
+func TestDeploymentBootstrapSchedule(t *testing.T) {
+	automationFixture(t)
+	clusterApiFixture(t)
+	records, _, _, _ := clusterEnvironmentFixture(t)
+	rec := environmentTestRecord()
+	rec.Spec.Project.Url = "https://example.org/app.git"
+	rec.Members = append(rec.Members, schema.ClusterEnvironmentMember{Name: "web", Owner: "bob", State: "ready", Node: "b", Instance: "uuid-2"})
+	if err := records.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	mgr := tokenRoleRouter(true)
+	Cluster{}.Router(mgr)
+	root := t.TempDir()
+	s, err := testrun.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bootstrapStore
+	bootstrapStore = s
+	t.Cleanup(func() { bootstrapStore = old })
+	const base = "/api/v1/cluster/environments/lab/bootstrap/"
+	const path = "schedule?scope=deployment"
+	const plan = `{"enabled":true,"period":"daily","hour":2,"zone":"Asia/Shanghai"}`
+	type result struct {
+		Plan        *testrun.Plan `json:"plan"`
+		Runs        []testrun.Run `json:"runs"`
+		Mixed       bool          `json:"mixed"`
+		MemberCount int           `json:"memberCount"`
+	}
+	request := func(method, path, body string, code int) result {
+		t.Helper()
+		w := serveAPI(mgr, basicRequest(method, "http://lightstar"+base+path, "bob", "bob-secret", body))
+		if w.Code != code || strings.Contains(w.Body.String(), "tokenId") {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
+		}
+		var data result
+		if code == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return data
+	}
+	request("PUT", path+"&member=web", plan, 400)
+	request("PUT", "schedule?member=worker", plan, 200)
+	if d := request("GET", path, "", 200); !d.Mixed || d.Plan != nil {
+		t.Fatalf("partial schedule: %+v", d)
+	}
+	if err := records.Update("lab", func(r *schema.ClusterEnvironmentRecord) { r.Members[1].State = "bootstrapping" }); err != nil {
+		t.Fatal(err)
+	}
+	request("PUT", path, plan, 422)
+	request("POST", "runs?scope=deployment", "{}", 422)
+	if d := request("GET", path, "", 200); !d.Mixed || len(d.Runs) != 0 {
+		t.Fatalf("partial update: %+v", d)
+	}
+	if err := records.Update("lab", func(r *schema.ClusterEnvironmentRecord) { r.Members[1].State = "ready" }); err != nil {
+		t.Fatal(err)
+	}
+	d := request("PUT", path, plan, 200)
+	if d.Mixed || d.MemberCount != 2 || d.Plan == nil || !d.Plan.Enabled {
+		t.Fatalf("save: %+v", d)
+	}
+	request("PUT", path, strings.Replace(plan, "true", "false", 1), 200)
+	for _, m := range rec.Members {
+		if d := request("GET", "schedule?member="+m.Name, "", 200); d.Plan == nil || d.Plan.Enabled {
+			t.Fatal("not paused", m.Name)
+		}
+	}
+	d = request("PUT", path, plan, 200)
+	s, err = testrun.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapStore = s
+	due, err := s.Due(d.Plan.NextAt)
+	if err != nil || len(due) != 2 || due[0].Member == due[1].Member || due[0].ID == due[1].ID {
+		t.Fatal(err, due)
+	}
+	// Both instances are reserved. No guest RPC is needed to exercise Run now.
+	d = request("POST", "runs?scope=deployment", "{}", 200)
+	if len(d.Runs) != 2 || d.Runs[0].State != "skipped" || d.Runs[1].State != "skipped" || d.Runs[0].Member == d.Runs[1].Member {
+		t.Fatal(d.Runs)
+	}
+	d = request("DELETE", path, "", 200)
+	if d.Plan != nil || d.Mixed || len(d.Runs) != 4 {
+		t.Fatalf("delete: %+v", d)
+	}
+	for _, m := range rec.Members {
+		if d := request("GET", "schedule?member="+m.Name, "", 200); d.Plan != nil || len(d.Runs) != 2 {
+			t.Fatal("unexpected member history", m.Name)
+		}
 	}
 }

@@ -18,6 +18,8 @@ import (
 type NodeAutomation struct{}
 
 func (NodeAutomation) Router(router *mux.Router) {
+	router.HandleFunc(templateTransferPath+"export", NodeAutomation{}.TemplateExport).Methods("POST")
+	router.HandleFunc(templateTransferPath+"import", NodeAutomation{}.TemplateImport).Methods("POST")
 	router.HandleFunc("/api/v1/node/automation/environments", NodeAutomation{}.EnvironmentCreate).Methods("POST")
 	router.HandleFunc("/api/v1/node/automation/environments/{name}", NodeAutomation{}.EnvironmentGet).Methods("GET")
 	router.HandleFunc("/api/v1/node/automation/environments/{name}", NodeAutomation{}.EnvironmentDelete).Methods("DELETE")

@@ -2,7 +2,7 @@
 
 <a href="README.md" title="切换到简体中文"><img align="right" src="misc/images/lang-zh.svg" alt="简体中文"></a>
 
-**Build Faster. Deliver with Confidence.**
+**Make every test reliable. Make every deployment easy.**
 
 PolarStar creates isolated development and test environments on KVM and libvirt hosts. Save a Git repository, VM specifications and private networks as a set of environment parameters. Reuse them to deploy branches side by side, or schedule tests on an existing VM and keep the logs for each run.
 
@@ -69,23 +69,23 @@ In PolarStar, open **Cluster** and add the node. Enter a name such as `node-a`, 
 3. **Deploy the instances.** Open **Project Deployments → Add Deployment**, select the parameters and click **Next**. Enter a deployment name and review the branch and instance settings. Keep automatic placement or choose a node for each VM. Click **Deploy** to create the VMs.
 4. **Check the deployment.** Open the deployment and check the host, IP address and state of each VM under **Deployed instances**. Select **Bootstrap logs** to inspect console output, Git checkout and setup.
 
-![Example deployment with api-test and build-runner on different nodes sharing test-net, with per-instance controls for logs, scheduling and SSH](misc/images/polarstar-deployment.en-US.png)
+![Example deployment with api-test and build-runner on different nodes sharing test-net, with per-instance controls for logs and SSH](misc/images/polarstar-deployment.en-US.png)
 
 **Reuse with a team.** Set environment parameters to **Public** so teammates with deployment permission can create their own private deployments. For read-only access by one account, choose **Private → Shared to**. Parameters and deployments have separate [visibility settings (Chinese)](docs/visibility.md).
 
-**Expiration.** The deployment wizard fills in **3 days** if the parameters omit a lifetime. Check the expiry time in the deployment details. You can renew up to 365 days from the renewal date. **Expired deployments and their VMs are deleted automatically.** Export any data you need to keep.
+**Expiration.** The deployment wizard fills in **3 days** if the parameters omit a lifetime. Check the expiry time in the deployment details. You can renew up to 365 days from the renewal date. **At expiry, PolarStar shuts down the VMs and keeps the deployment, VMs, disks and networks.** Start the VMs manually after renewal.
 
 ## Schedule tests
 
-For example, use the existing `build-runner` VM above to test the `main` branch every day at 02:00.
+For example, use every instance in the deployment to test the `main` branch every day at 02:00.
 
 1. Put your [test scripts](docs/automation/templates/star-auto/README.md) in the project’s `.star/auto/` directory or a separate automation repository. Leave **Post-create commands** empty at deployment time to use the default runner.
-2. Check that the VM is running and that its QEMU Guest Agent supports `guest-exec`. Select **Scheduled** beside the instance. Use **Run now** to try the workflow first.
+2. Check that every VM is ready and running and supports QEMU Guest Agent `guest-exec`. Open the deployment and select **Schedule** next to **Renew**. **Run now** starts a test on every instance.
 3. Choose **Daily**, `02:00` and `Asia/Shanghai`. Review the next three runs and click **Save and enable**.
 
 ![Daily test schedule and three sample runs showing commits, test results, logs and AI review reports](misc/images/polarstar-schedule.en-US.png)
 
-Each run checks out fresh code. Filter **Run history** by commit and open `star-auto.log` for test output or `bootstrap.log` for checkout and setup errors. Download `ai-report.md` if a review was generated. A schedule cannot start a stopped VM or renew a deployment. See [scheduling, retention and API details (Chinese)](docs/bootstrap-schedule.md).
+Each run checks out fresh code. Filter **Run history** by instance or commit. Select **Preview** to read `star-auto.log` for test output or `bootstrap.log` for checkout and setup errors. Select **Download** to get a ZIP of that instance’s logs and any AI report for the run. A schedule cannot start a stopped VM or renew a deployment. See [scheduling, retention and API details (Chinese)](docs/bootstrap-schedule.md).
 
 ## Deploy a cluster
 

@@ -110,10 +110,9 @@ type ClusterEnvironmentRecord struct {
 	SharedNetwork string                       `json:"sharedNetwork,omitempty"`
 	CreatedAt     string                       `json:"createdAt,omitempty"`
 	UpdatedAt     string                       `json:"updatedAt,omitempty"`
-	// ExpiresAt is the manager-owned lifetime of the whole environment. The
-	// node's environment record does not carry it, so only one janitor
-	// reclaims a cluster environment.
-	ExpiresAt string `json:"expiresAt,omitempty"`
+	// Only the manager tracks the lease. Confirmation survives restarts until renewal.
+	ExpiresAt     string `json:"expiresAt,omitempty"`
+	ExpiryStopped bool   `json:"expiryStopped,omitempty"`
 }
 
 // ClusterEnvironmentCreate is the environment create request. Flat fields are
@@ -134,7 +133,7 @@ type ClusterEnvironmentCreate struct {
 	Members   []ClusterEnvironmentMember `json:"members,omitempty"`
 	Networks  []EnvironmentNetwork       `json:"networks,omitempty"`
 	// TTL ("2h") or an absolute ExpiresAt bounds the environment; setting both
-	// is rejected. The janitor reclaims the whole environment when it passes.
+	// is rejected. Expiry stops the guests and retains the deployment.
 	TTL       string `json:"ttl,omitempty"`
 	ExpiresAt string `json:"expiresAt,omitempty"`
 }

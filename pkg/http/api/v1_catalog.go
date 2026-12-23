@@ -347,6 +347,11 @@ func (Catalog) TemplateCreate(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
+	createTemplate(w, user, req, nil)
+}
+
+// Only the node transfer endpoint can supply a precomputed password hash.
+func createTemplate(w http.ResponseWriter, user schema.User, req templateRequest, hash []byte) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Image = strings.TrimSpace(req.Image)
 	req.MinDisk = strings.TrimSpace(req.MinDisk)
@@ -388,7 +393,6 @@ func (Catalog) TemplateCreate(w http.ResponseWriter, r *http.Request) {
 		// Templates created by older clients still get a usable NIC.
 		req.Interfaces = []schema.Interface{{Source: "virbr0", Model: "virtio"}}
 	}
-	var hash []byte
 	if req.ConsolePassword != "" {
 		if strings.TrimSpace(req.ConsolePassword) == "" || strings.ContainsAny(req.ConsolePassword, "\x00\r\n") || len(req.ConsolePassword) > 72 {
 			ErrorJson(w, http.StatusUnprocessableEntity, "invalid_console_password", "use a nonblank console password of at most 72 bytes without NUL or line breaks")

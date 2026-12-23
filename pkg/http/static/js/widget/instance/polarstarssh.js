@@ -1,3 +1,5 @@
+import {hostKeyFixCommand, sshTarget} from "../../lib/ssh.js";
+import {SshInfoWid} from "./sshinfo.js";
 import {Toast} from "../../lib/toast.js";
 import {Utils} from "../../lib/utils.js";
 import {Alert} from "../../lib/alert.js";
@@ -34,17 +36,6 @@ export function openSSH(page, uuid, node) {
     });
 }
 
-// sshTarget normalizes the SSH bundle coordinates so both the direct
-// launcher and the command fallback agree on host/port/user.
-function sshTarget(info) {
-    info = info || {};
-    return {
-        host: String(info.host || info.ip || "").trim(),
-        port: Number(info.port) > 0 ? Number(info.port) : 22,
-        user: String(info.user || "").trim(),
-    };
-}
-
 // sshCommand builds the shell command shown in the SSH dialog. The node
 // bundle already carries command/directCommand; the fallback covers
 // manager endpoints that only return the target coordinates.
@@ -57,28 +48,6 @@ function sshCommand(info) {
     const user = target.user ? `${target.user}@` : "";
     const port = target.port === 22 ? "" : `-p ${target.port} `;
     return `ssh ${port}${user}${host}`;
-}
-
-// knownHostsHost is the known_hosts host field for the endpoint a client
-// dials. OpenSSH brackets the host only when the port is not 22.
-function knownHostsHost(target) {
-    if (!target || !target.host) {
-        return "";
-    }
-    return target.port === 22 ? target.host : `[${target.host}]:${target.port}`;
-}
-
-// hostKeyFixCommand repairs a stale known_hosts entry: ssh-keygen -R drops
-// the old keys for the endpoint and the keys the guest currently offers are
-// appended, so a rebuilt guest at a reused address reconnects cleanly.
-function hostKeyFixCommand(target, knownHosts) {
-    const host = knownHostsHost(target);
-    const lines = String(knownHosts || "").trim().split("\n").filter(Boolean);
-    if (!host || lines.length === 0) {
-        return "";
-    }
-    const quote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
-    return `ssh-keygen -R ${quote(host)} && printf '%s\\n' ${lines.map(quote).join(" ")} >> ~/.ssh/known_hosts`;
 }
 
 // localSSHURL builds the standard ssh:// URL the browser hands to the local SSH
@@ -112,6 +81,18 @@ export function sshWebLink(info, node) {
     }
 }
 
+// Deployment logs and guest diagnostics share the same read-only SSH controls.
+export function embeddedSSH(id, api, uuid, node) {
+    return new SshInfoWid({
+        id, uuid, embedded: true, editable: false,
+        api: {
+            get: (id, done, fail) => api.instanceSSH(id, node, info => {
+                done({...info, webssh: sshWebLink(info, node)});
+            }, fail),
+        },
+    });
+}
+
 // showSSH renders the PolarStar SSH dialog with both access modes.
 function showSSH(page, info, node) {
     const target = sshTarget(info);
@@ -123,7 +104,7 @@ function showSSH(page, info, node) {
         return;
     }
     const knownHosts = String(info.knownHosts || "").trim();
-    const fixCommand = hostKeyFixCommand(target, knownHosts);
+    const fixCommand = hostKeyFixCommand(target);
     const knownHostsBlock = knownHosts === "" ? "" : `
                 <div class="form-group mb-2">
                     <label class="col-form-label-sm">known_hosts</label>

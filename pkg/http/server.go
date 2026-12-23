@@ -351,7 +351,7 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 	case newEnvPath && r.Method == http.MethodPost &&
 		((len(envParts) == 6 && (envParts[5] == "clone" || envParts[5] == "placement" || envParts[5] == "deployments")) ||
 			(len(envParts) == 8 && envParts[5] == "deployments" &&
-				(envParts[7] == "retry" || envParts[7] == "renew"))):
+				(envParts[7] == "retry" || envParts[7] == "renew" || envParts[7] == "power"))):
 		return true
 	case newEnvPath && r.Method == http.MethodDelete && len(envParts) == 7 && envParts[5] == "deployments":
 		return true

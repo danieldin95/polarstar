@@ -46,6 +46,8 @@ func TestManagerGuestOwnerSelfServiceAllowList(t *testing.T) {
 		{http.MethodPost, "/api/v1/cluster/envs/lab/deployments", true},
 		{http.MethodDelete, "/api/v1/cluster/envs/lab/deployments/run-1", true},
 		{http.MethodPost, "/api/v1/cluster/envs/lab/deployments/run-1/retry", true},
+		{http.MethodPost, "/api/v1/cluster/envs/lab/deployments/run-1/power", true},
+		{http.MethodPost, "/api/v1/cluster/envs/lab/other/run-1/power", false},
 		{http.MethodPost, "/api/v1/cluster/envs/lab/unknown", false},
 		{http.MethodPost, "/api/v1/cluster/catalog/copy", true},
 		{http.MethodPut, "/api/v1/cluster/templates/tpl/owner", true},

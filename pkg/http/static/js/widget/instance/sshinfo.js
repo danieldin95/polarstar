@@ -1,3 +1,4 @@
+import {hostKeyFixCommand, sshTarget} from "../../lib/ssh.js";
 import {Widget} from "../widget.js";
 import {I18N} from "../../lib/i18n.js";
 import {hideModal} from "../../lib/modal.js";
@@ -5,7 +6,6 @@ import {Toast} from "../../lib/toast.js";
 import {SshInfoApi, PortMapApi} from "../../api/automationapi.js";
 
 const escapeHtml = (value) => $("<div>").text(value == null ? "" : String(value)).html();
-const shellQuote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
 
 // SSH access widget for one guest: readiness, ssh command, WebSSH terminal,
 // local ssh launcher and (on a node) userspace port mappings. It can run as a
@@ -102,7 +102,7 @@ export class SshInfoWid extends Widget {
             mappingRows = `<tr><td colspan="4" class="text-center text-muted">${I18N.i("no port mappings")}</td></tr>`;
         }
         const knownHosts = String(info.knownHosts || "").trim();
-        const fixCommand = this.hostKeyFixCommand(info);
+        const fixCommand = hostKeyFixCommand(sshTarget(info));
         const knownHostsBlock = knownHosts === "" ? "" : `
             <div class="form-group mb-2">
                 <label class="col-form-label-sm">known_hosts</label>
@@ -214,18 +214,8 @@ export class SshInfoWid extends Widget {
         });
     }
 
-    sshTarget(info) {
-        info = info || {};
-        return {
-            host: String(info.host || info.ip || "").trim(),
-            port: Number(info.port) > 0 ? Number(info.port) : 22,
-            user: String(info.user || "").trim(),
-        };
-    }
-
-    // sshCommand is the fallback for a bundle that carries only coordinates.
     sshCommand(info) {
-        const target = this.sshTarget(info);
+        const target = sshTarget(info);
         if (!target.host) {
             return "";
         }
@@ -237,7 +227,7 @@ export class SshInfoWid extends Widget {
 
     // sshURL builds the ssh:// URL handed to the local ssh client.
     sshURL(info) {
-        const target = this.sshTarget(info);
+        const target = sshTarget(info);
         if (!target.host) {
             return "";
         }
@@ -309,31 +299,6 @@ export class SshInfoWid extends Widget {
         } catch (e) {
             Toast.show("warning", I18N.i("copy failed"));
         }
-    }
-
-    // knownHostsHost is the known_hosts host field for the endpoint a client
-    // dials. OpenSSH brackets the host only when the port is not 22.
-    knownHostsHost(info) {
-        const host = String((info.host || info.ip) || "").trim();
-        if (!host) {
-            return "";
-        }
-        const port = parseInt(info.port, 10) || 22;
-        return port === 22 ? host : `[${host}]:${port}`;
-    }
-
-    // hostKeyFixCommand repairs a stale known_hosts entry: ssh-keygen -R drops
-    // the old keys for the endpoint and the current keys the guest offers are
-    // appended, so a rebuilt guest at a reused address reconnects without the
-    // host-key-changed warning.
-    hostKeyFixCommand(info) {
-        const target = this.knownHostsHost(info);
-        const lines = String((info && info.knownHosts) || "").trim().split("\n").filter(Boolean);
-        if (!target || lines.length === 0) {
-            return "";
-        }
-        const keys = lines.map((line) => shellQuote(line)).join(" ");
-        return `ssh-keygen -R ${shellQuote(target)} && printf '%s\\n' ${keys} >> ~/.ssh/known_hosts`;
     }
 
     openTerminal() {

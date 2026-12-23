@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	_ "time/tzdata"
@@ -160,43 +161,83 @@ func (s *Store) save(next index) error {
 func (t Target) key() string { return t.Node + "\x00" + t.UUID }
 
 func (s *Store) Set(t Target, p *Plan, now time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := index{maps.Clone(s.data.Plans), s.data.Runs}
-	if p == nil {
-		delete(next.Plans, t.key())
-	} else {
-		item := *p
-		item.Target = t
+	return s.SetAll([]Target{t}, p, now)
+}
+
+// SetAll commits a deployment's plans in one index update. Each instance
+// retains its own identity and overlap protection when the timer fires.
+func (s *Store) SetAll(targets []Target, p *Plan, now time.Time) error {
+	var item Plan
+	if p != nil {
+		item = *p
 		at, err := item.Calendar.Next(now)
 		if err != nil {
 			return err
 		}
+		item.NextAt = time.Time{}
 		if item.Enabled {
 			item.NextAt = at
-		} else {
-			item.NextAt = time.Time{}
 		}
-		next.Plans[t.key()] = item
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := index{maps.Clone(s.data.Plans), s.data.Runs}
+	for _, t := range targets {
+		if p == nil {
+			if old, ok := next.Plans[t.key()]; ok && old.Target == t {
+				delete(next.Plans, t.key())
+			}
+		} else {
+			item.Target = t
+			next.Plans[t.key()] = item
+		}
 	}
 	return s.save(next)
 }
 
 func (s *Store) View(t Target) (*Plan, []Run) {
+	plan, runs, _ := s.ViewAll([]Target{t})
+	return plan, runs
+}
+
+// ViewAll returns a common schedule only when every target agrees. Legacy
+// per-member plans and independently paused targets can differ.
+func (s *Store) ViewAll(targets []Target) (*Plan, []Run, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	selected := make(map[Target]bool, len(targets))
 	var plan *Plan
-	if p, ok := s.data.Plans[t.key()]; ok && p.Target == t {
-		plan = &p
+	mixed := false
+	for i, t := range targets {
+		selected[t] = true
+		p, ok := s.data.Plans[t.key()]
+		if !ok || p.Target != t {
+			mixed = mixed || plan != nil
+			continue
+		}
+		if plan == nil {
+			mixed = mixed || i != 0
+			plan = &p
+		} else if p.Calendar != plan.Calendar || p.Enabled != plan.Enabled || !p.NextAt.Equal(plan.NextAt) || p.Reason != plan.Reason {
+			mixed = true
+		}
+	}
+	if mixed {
+		plan = nil
 	}
 	runs := []Run{}
 	for _, r := range s.data.Runs {
-		if r.Target == t {
+		if selected[r.Target] {
 			runs = append(runs, r)
 		}
 	}
-	slices.SortFunc(runs, func(a, b Run) int { return b.Started.Compare(a.Started) })
-	return plan, runs
+	slices.SortFunc(runs, func(a, b Run) int {
+		if order := b.Started.Compare(a.Started); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Member, b.Member)
+	})
+	return plan, runs, mixed
 }
 
 func (s *Store) Get(id string) (Run, bool) {
@@ -236,11 +277,26 @@ func create(i *index, t Target, a Actor, trigger string, at, now time.Time) Run 
 }
 
 func (s *Store) Manual(t Target, a Actor, now time.Time) (Run, error) {
+	runs, err := s.ManualAll([]Target{t}, a, now)
+	if err != nil {
+		return Run{}, err
+	}
+	return runs[0], nil
+}
+
+// ManualAll reserves every run before the caller dispatches any of them.
+func (s *Store) ManualAll(targets []Target, a Actor, now time.Time) ([]Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := index{s.data.Plans, maps.Clone(s.data.Runs)}
-	r := create(&next, t, a, "manual", now, now)
-	return r, s.save(next)
+	runs := make([]Run, 0, len(targets))
+	for _, t := range targets {
+		runs = append(runs, create(&next, t, a, "manual", now, now))
+	}
+	if err := s.save(next); err != nil {
+		return nil, err
+	}
+	return runs, nil
 }
 
 // Due commits each run ID and the next firing together before dispatch.

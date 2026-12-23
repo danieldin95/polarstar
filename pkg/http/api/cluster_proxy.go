@@ -467,6 +467,10 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 			"proxy path must start with /api/ or /ext/")
 		return
 	}
+	if strings.HasPrefix(target, templateTransferPath) {
+		ErrorJson(w, http.StatusForbidden, "forbidden", "template transfers require a direct node connection")
+		return
+	}
 	ref, user, ok := proxyOwnerGuard(w, r, name, target)
 	if !ok {
 		return

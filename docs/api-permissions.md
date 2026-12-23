@@ -324,9 +324,16 @@ TTL 与回收（LS-1a/1b）：创建/批量/集群创建接受 `ttl`（如 `30m`
 `expiresAt`，两者互斥，均不得超过从现在起 365 天。非法请求返回 422 `invalid_ttl`。
 使用 `POST /api/v1/environment/{name}/renew` 或
 `POST /api/v1/cluster/environments/{name}/renew` 续约，新到期时间必须晚于原到期时间。
-管理面按环境归属校验写权限，托管环境仅由管理面保存并回收，到期后删除成员和私有网络。
+管理面按环境归属校验写权限，托管部署到期后逐台请求正常关机，保留部署、虚拟机、磁盘和网络。
 节点本地环境由节点回收，可用 `POST /api/v1/environment/gc` 预览，`confirm=true` 执行。
-管理面默认每 30 秒扫描一次，`-janitor 0` 可关闭扫描。环境到期回收后发出 `environment.expired` 事件。
+管理面默认每 30 秒扫描一次，`-janitor 0` 可关闭扫描。确认到期部署的虚拟机已关机后发出 `environment.expired` 事件。
+
+托管部署支持 `POST /api/v1/cluster/envs/{name}/deployments/{deployment}/power`。
+请求体示例为 `{"action":"reboot","targets":[{"node":"node-a","instance":"uuid-1"}]}`。
+支持 `start`、`shutdown` 和 `reboot`。权限沿用部署写入权限，并检查实例归属。可通过
+`If-Match` 校验部署版本。管理端拒绝重复目标和非本部署成员，按节点、UUID 和环境标签核验虚拟机。
+响应中的 `items` 按请求顺序返回每台实例的处理结果。`submitted` 表示节点已接收操作请求。
+重启时会等待正常关机，超时、部署到期或身份校验失败时不会继续开机。
 
 ### 4.4 Federation v1
 
@@ -548,6 +555,7 @@ Guest 无法查看控制台、连接设置和发布路由，资源范围的 Toke
 - **整批只创建一个 `ct-` 任务**：接口先校验目标节点、每个源节点的门禁和目标 datastore，然后立即返回 `202`；复制在 manager 后台按 `groups` 顺序执行，请求结束不影响任务，客户端可关闭对话框、断开连接，再用 `GET /api/v1/cluster/tasks/{id}` 跟踪；PolarStar 任务中心同时聚合节点任务与 manager 的 `ct-` 任务（`node` 显示为 `PolarStar`），已完成/失败的 `ct-` 任务可通过 `DELETE /api/v1/cluster/tasks/{id}` 清理记录；
 - 单源调用方仍可发 `{"source","resources","names"}`（等价于一个 group）；同一源节点在 `groups` 里出现多次会合并（资源取并集、`names` 取并集，先出现的顺序优先）；
 - 只复制目标节点不存在的同名资源，重复执行幂等（已有项记为 skipped，不覆盖、不删除）；
+- 带控制台密码的模板在分发时保留原密码。PolarStar 使用两端节点的 admin Bearer token 通过 HTTPS 直连 `POST /api/v1/node/automation/template-transfer/export` 和 `.../import` 转交 bcrypt 哈希。节点代理、交互会话及普通模板 API 均不提供哈希。任一节点不支持时，该模板分发失败。
 - 每个 group 内固定依赖顺序 `secrets → images → templates`（模板引用镜像）；`names` 为空表示全量；
 - PolarStar Catalog 的每个分发入口都只提交所选条目：行 Actions 的 Distribute、详情弹窗的 Distribute 或批量栏的 Distribute 都按源节点分组后一次提交，模板会一并提交它引用的镜像（`resources:["images","templates"]`）；
 - `datastore` 仅用于 image：为空时优先目标节点同名 datastore，否则第一个可用 datastore；

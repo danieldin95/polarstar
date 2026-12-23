@@ -1,17 +1,19 @@
 # 定时重跑 Bootstrap 与测试日志归档
 
-PolarStar 可以在已部署的测试虚机上反复执行默认自动化流程。每个部署成员有一份
-独立计划。计划触发和计划窗口的「立即运行」都会检出新代码，记录提交号、测试
+PolarStar 可以在已部署的测试虚机上反复执行默认自动化流程。部署详情中的一份计划
+适用于该部署的所有实例。计划触发和计划窗口的「立即运行」都会检出新代码，记录提交号、测试
 结论、本轮日志和 AI 复核报告。**自动归档不创建快照，也不采集截图和虚机配置。**
 
 ## 配置计划
 
-1. 打开部署详情，在「已部署实例」中找到负责运行测试的成员，点击「定时重跑」。
+1. 打开部署详情，点击「续期」旁的「定时重跑」。核对部署名称和实例数量。
 2. 选择周期、时间和时区。核对页面预览的三次运行时间、项目分支、自动化分支和
    环境到期时间。默认时区为 `Asia/Shanghai`。
-3. 点击「保存并启用」。也可以先点「立即运行」试跑一次，无须先建计划。
-4. 在「运行历史」中按日期、提交号或结果筛选。打开每行「操作」列的三点菜单，
-   点击文件名在线查看，或点击旁边的下载图标保存文件。删除或暂停计划不会终止正在执行的测试，也不会删除历史。
+3. 点击「保存并启用」。保存、暂停、恢复和删除均针对整个部署。也可以先点「立即运行」在所有实例上试跑一次。
+4. 在「运行历史」中按实例、节点、日期、提交号或结果筛选。点「预览」切换日志和 AI 报告，可下载当前文件。大日志预览最后 256 KiB，报告预览前 256 KiB。
+5. 点运行记录旁的「下载」，一次获取该实例本轮已归档文件的 ZIP 包。删除前，确认框会列出部署名称、实例数量和删除风险。删除后需重新配置才能恢复定时运行。删除或暂停计划不会终止正在执行的测试，也不会删除历史。
+
+保存或立即运行时会先检查全部成员是否就绪。计划一次写入，触发后每台实例独立执行、判断重叠和归档。既有单实例计划不会自动扩大范围。若原有计划不一致，页面会提示，保存后才会统一替换。
 
 | 周期 | 示例 | 实际执行 |
 | --- | --- | --- |
@@ -85,26 +87,29 @@ PolarStar 可以在已部署的测试虚机上反复执行默认自动化流程�
 ## 管理面 API
 
 所有接口要求登录。允许管理员及有权限的部署所有者操作。普通所有者使用令牌时
-需有 `env:rw`。以下示例以部署 `lab`、成员 `worker` 为例。
+需有 `env:rw`。以下示例对部署 `lab` 的全部实例生效。
 
 ```bash
 base="$POLARSTAR_URL/api/v1/cluster/environments/lab/bootstrap"
 auth="Authorization: Bearer $TOKEN"
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -X PUT \
-  "$base/schedule?member=worker" \
+  "$base/schedule?scope=deployment" \
   -d '{"period":"weekly","weekday":1,"hour":2,"minute":0,"zone":"Asia/Shanghai","enabled":true}'
-curl -fsS -H "$auth" -X POST "$base/runs?member=worker"
-curl -fsS -H "$auth" "$base/schedule?member=worker"
+curl -fsS -H "$auth" -X POST "$base/runs?scope=deployment"
+curl -fsS -H "$auth" "$base/schedule?scope=deployment"
 curl -fsS -H "$auth" "$POLARSTAR_URL/api/v1/cluster/bootstrap/runs/$RUN_ID/logs/bootstrap.log"
 ```
 
 | 请求 | 用途 |
 | --- | --- |
-| `GET schedule` | 返回计划、成员运行历史和到期时间。传入 URL 编码的 `preview` 日历 JSON 可预览三次时间 |
+| `GET schedule` | 返回计划、按时间倒序合并的成员运行历史和到期时间。传入 URL 编码的 `preview` 日历 JSON 可预览三次时间 |
 | `PUT schedule` | 覆盖计划，`enabled=false` 暂停，恢复时重新计算下次时间 |
 | `DELETE schedule` | 删除计划，保留历史 |
-| `POST runs` | 立即运行，返回本轮 ID 和初始状态 |
+| `POST runs` | 立即运行，部署范围返回 `runs` 列表，每个实例有独立 ID 和状态 |
 | `GET /api/v1/cluster/bootstrap/runs/{id}/logs/{file}` | 返回日志或 Markdown 报告原文，传 `download=1` 下载 |
+| `GET /api/v1/cluster/bootstrap/runs/{id}/logs/archive.zip` | 下载该次运行的所有已归档文件 |
+
+`scope=deployment` 与 `member` 互斥。保留 `?member=worker` 单实例接口。部署查询返回 `memberCount`，计划不一致时返回 `mixed=true` 和 `plan=null`。
 
 周期字段 `period` 可选 `hourly`、`daily`、`weekly`、`monthly`。
 `minute` 范围 0–59，`hour` 为 0–23，`weekday` 为 0–6（周日为 0），

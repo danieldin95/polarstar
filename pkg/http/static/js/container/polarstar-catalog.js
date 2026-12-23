@@ -110,6 +110,78 @@ function detailCard(icon, title, fields, extra = "", count = null) {
     </section>`;
 }
 
+function timestamp(value) {
+    return value ? formatTime(value) : "—";
+}
+
+function detailModalHTML(title, body, actions = "") {
+    return `
+    <div id="catalog-detail-modal" class="modal fade" tabindex="-1" role="dialog"
+         aria-hidden="true" aria-labelledby="catalog-detail-title">
+        <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="catalog-detail-title">${escapeHtml(title)}</h5>
+                    <button type="button" class="close" data-dismiss="modal"
+                            aria-label="${escapeAttr(I18N.i("close"))}"><span aria-hidden="true">&times;</span></button>
+                </div>
+                <div class="modal-body" id="catalog-detail-body">${body}</div>
+                <div class="modal-footer">
+                    <div id="catalog-detail-actions" class="mr-auto">${actions}</div>
+                    <button id="catalog-detail-close" type="button"
+                            class="btn btn-outline-dark btn-sm">${escapeHtml(I18N.i("close"))}</button>
+                </div>
+            </div>
+        </div>
+    </div>`;
+}
+
+function taskDetailHTML(item) {
+    const state = String(item.state || "").toLowerCase();
+    const stateKey = `task state ${state}`;
+    const stateLabel = state ? (I18N.i(stateKey) === stateKey ? String(item.state) : I18N.i(stateKey)) : "—";
+    const progress = Math.max(0, Math.min(100, Number(item.progress) || 0));
+    const tone = state === "failed" ? "bg-danger" : state === "done" ? "bg-success" : "bg-info";
+    const overview = detailCard("bi-info-circle", "overview", [
+        ["task id", item.id], ["node", item.node], ["user", item.user],
+        ["operation", item.op], ["state", stateLabel], ["task stage", item.stage],
+        ["task target", item.target],
+    ]);
+    const items = Array.isArray(item.items) ? item.items : [];
+    const list = items.length
+        ? `<ul class="pl-3 mb-0">${items.map((value) => `<li style="word-break:break-all">${escapeHtml(String(value))}</li>`).join("")}</ul>`
+        : `<p class="text-muted mb-0">${escapeHtml(I18N.i("task no items"))}</p>`;
+    const failure = item.error || item.errorCode
+        ? `<div class="alert alert-danger mt-2 mb-0" role="alert">
+                <strong>${escapeHtml(I18N.i("task failure reason"))}</strong>
+                ${item.error ? `<div style="white-space:pre-wrap">${escapeHtml(String(item.error))}</div>` : ""}
+                ${item.errorCode ? `<div>${escapeHtml(I18N.i("error code"))} · <code>${escapeHtml(item.errorCode)}</code></div>` : ""}
+           </div>`
+        : "";
+    const meter = `<div class="progress mt-3" style="height:8px" role="progressbar" aria-valuenow="${progress}"
+            aria-valuemin="0" aria-valuemax="100" aria-label="${escapeAttr(I18N.i("progress"))}">
+            <div class="progress-bar ${tone}" style="width:${progress}%"></div>
+        </div>
+        <small class="text-muted">${progress}%</small>`;
+    return overview + detailCard("bi-graph-up", "progress", [
+        ["created at", timestamp(item.createdAt)], ["task started", timestamp(item.startedAt)],
+        ["finished", timestamp(item.finishedAt)],
+    ], meter + failure) + detailCard("bi-list-check", "task items", [], list, items.length);
+}
+
+// Deployments fetch one manager task without opening or filtering the catalog.
+export function managerTaskDialog(api, id) {
+    const modal = $(detailModalHTML(I18N.i("task details"), escapeHtml(I18N.i("loading"))));
+    const body = modal.find("#catalog-detail-body");
+    modal.find("#catalog-detail-close").on("click", () => hideModal(modal));
+    const unavailable = () => body.attr("role", "alert").text(I18N.i("linked task unavailable"));
+    api.task(id, task => {
+        if (task?.id !== id) return unavailable();
+        body.html(taskDetailHTML({...task, node: TASK_MANAGER_NODE}));
+    }, unavailable);
+    return modal;
+}
+
 // Task stages are the manager's resource pass names plus "done"; unknown
 // stages stay readable instead of showing the i18n key.
 function distributeStageLabel(stage, state) {
@@ -174,11 +246,12 @@ export class Catalog extends Container {
             (tab.id !== "tasks" || Permission.canReadEnvironments() || Permission.canReadResources()) &&
             (tab.id !== "auth" || Permission.canReadCodexAuth()));
         this.tab = this.queryTab();
+        this.linkedTask = this.queryTask(this.tab);
         this.authPanel = null;
         this.items = [];
         this.errors = [];
         this.partial = false;
-        this.needle = "";
+        this.needle = this.linkedTask.toLowerCase();
         this.page = 1;
         this.pageSize = 10;
         this.seq = 0;
@@ -229,6 +302,11 @@ export class Catalog extends Container {
     queryTab() {
         const value = String(new URLSearchParams((window.location.hash.split("?")[1] || "")).get("tab") || "").toLowerCase();
         return this.tabs.some((tab) => tab.id === value) ? value : this.tabs[0].id;
+    }
+
+    queryTask(tab) {
+        if (tab !== "tasks") return "";
+        return new URLSearchParams(window.location.hash.split("?")[1]).get("task") || "";
     }
 
     hashFor(tab) {
@@ -402,17 +480,15 @@ export class Catalog extends Container {
             return;
         }
         const tab = this.queryTab();
-        if (tab === this.tab) {
-            return;
-        }
+        const linkedTask = this.queryTask(tab);
+        if (tab === this.tab && linkedTask === this.linkedTask) return;
+        if (this.linkedTask) this.closeDetail();
         this.tab = tab;
+        this.linkedTask = linkedTask;
         this.page = 1;
-        this.needle = "";
+        this.needle = linkedTask.toLowerCase();
         this.selection.clear();
-        const filter = $(this.id("#catalog-filter"));
-        if (filter.length) {
-            filter.val("");
-        }
+        $(this.id("#catalog-filter")).val(linkedTask);
         this.load();
     }
 
@@ -431,6 +507,7 @@ export class Catalog extends Container {
             return;
         }
         this.hideAuth();
+        if (this.linkedTask) $(this.id("#catalog-filter")).val(this.linkedTask);
         this.renderTable(I18N.i("loading"));
         const done = (resp) => {
             if (!this.alive || seq !== this.seq) {
@@ -445,6 +522,7 @@ export class Catalog extends Container {
             }
             this.renderBanner();
             this.renderTable();
+            if (this.linkedTask) this.openLinkedTask();
         };
         const fail = (err) => {
             if (!this.alive || seq !== this.seq) {
@@ -1615,6 +1693,23 @@ export class Catalog extends Container {
         });
     }
 
+    openLinkedTask() {
+        const id = this.linkedTask;
+        const clearLink = () => {
+            if (!this.alive || this.linkedTask !== id || this.queryTask(this.tab) !== id) return;
+            this.linkedTask = "";
+            window.history.replaceState(null, "", this.hashFor("tasks"));
+        };
+        // Never open an unrelated node task with the same ID.
+        if (!this.detailItemFor(TASK_MANAGER_NODE, id)) {
+            clearLink();
+            Alert.warn(this.api.tasks, I18N.i("linked task unavailable"));
+            return;
+        }
+        this.openDetail(TASK_MANAGER_NODE, id);
+        $(this.id("#catalog-detail-modal")).one("hidden.bs.modal", clearLink);
+    }
+
     // ---- catalog detail (read-only) --------------------------------------
     // The aggregated list item already carries every field the dialog shows
     // (image sha256/osFamily, template interfaces, deploy key public key), so
@@ -1644,37 +1739,14 @@ export class Catalog extends Container {
         if (host.length === 0) {
             return;
         }
-        host.html(this.detailModalHTML(item));
+        const actions = this.manage ? this.detailActionsHTML(item) : "";
+        host.html(detailModalHTML(I18N.i(CATALOG_DETAIL[this.tab]), this.detailHTML(item), actions));
         host.find("#catalog-detail-modal").modal("show");
     }
 
     closeDetail() {
         this.detailItem = null;
         hideModal($(this.id("#catalog-detail-modal")));
-    }
-
-    detailModalHTML(item) {
-        const title = I18N.i(CATALOG_DETAIL[this.tab]);
-        const actions = this.manage ? this.detailActionsHTML(item) : "";
-        return `
-        <div id="catalog-detail-modal" class="modal fade" tabindex="-1" role="dialog"
-             aria-hidden="true" aria-labelledby="catalog-detail-title">
-            <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
-                <div class="modal-content">
-                    <div class="modal-header">
-                        <h5 class="modal-title" id="catalog-detail-title">${escapeHtml(title)}</h5>
-                        <button type="button" class="close" data-dismiss="modal"
-                                aria-label="${escapeAttr(I18N.i("close"))}"><span aria-hidden="true">&times;</span></button>
-                    </div>
-                    <div class="modal-body" id="catalog-detail-body">${this.detailHTML(item)}</div>
-                    <div class="modal-footer">
-                        <div id="catalog-detail-actions" class="mr-auto">${actions}</div>
-                        <button id="catalog-detail-close" type="button"
-                                class="btn btn-outline-dark btn-sm">${escapeHtml(I18N.i("close"))}</button>
-                    </div>
-                </div>
-            </div>
-        </div>`;
     }
 
     interfacesText(interfaces) {
@@ -1690,12 +1762,12 @@ export class Catalog extends Container {
     }
 
     detailHTML(item) {
-        if (this.tab === "tasks") return this.taskDetailHTML(item);
+        if (this.tab === "tasks") return taskDetailHTML(item);
         const overview = detailCard("bi-info-circle", "overview", [
             ["name", item.name], ["node", item.node], ["owner", item.owner],
             ["visibility", visibilityText(item)],
             this.tab === "secrets" ? ["type", item.type] : ["protected", I18N.i(item.protected ? "yes" : "no")],
-            ["created at", this.timestamp(item.createdAt)],
+            ["created at", timestamp(item.createdAt)],
         ]);
         if (this.tab === "secrets") {
             return overview + detailCard("bi-key", "public key", [
@@ -1717,39 +1789,6 @@ export class Catalog extends Container {
             ["min disk", item.minDisk], ["image", item.image], ["version", item.version],
             ["interfaces", this.interfacesText(item.interfaces)],
         ]) + os;
-    }
-
-    taskDetailHTML(item) {
-        const state = String(item.state || "").toLowerCase();
-        const stateKey = `task state ${state}`;
-        const stateLabel = state ? (I18N.i(stateKey) === stateKey ? String(item.state) : I18N.i(stateKey)) : "—";
-        const progress = Math.max(0, Math.min(100, Number(item.progress) || 0));
-        const tone = state === "failed" ? "bg-danger" : state === "done" ? "bg-success" : "bg-info";
-        const overview = detailCard("bi-info-circle", "overview", [
-            ["task id", item.id], ["node", item.node], ["user", item.user],
-            ["operation", item.op], ["state", stateLabel], ["task stage", item.stage],
-            ["task target", item.target],
-        ]);
-        const items = Array.isArray(item.items) ? item.items : [];
-        const list = items.length
-            ? `<ul class="pl-3 mb-0">${items.map((value) => `<li style="word-break:break-all">${escapeHtml(String(value))}</li>`).join("")}</ul>`
-            : `<p class="text-muted mb-0">${escapeHtml(I18N.i("task no items"))}</p>`;
-        const failure = item.error || item.errorCode
-            ? `<div class="alert alert-danger mt-2 mb-0" role="alert">
-                    <strong>${escapeHtml(I18N.i("task failure reason"))}</strong>
-                    ${item.error ? `<div style="white-space:pre-wrap">${escapeHtml(String(item.error))}</div>` : ""}
-                    ${item.errorCode ? `<div>${escapeHtml(I18N.i("error code"))} · <code>${escapeHtml(item.errorCode)}</code></div>` : ""}
-               </div>`
-            : "";
-        const meter = `<div class="progress mt-3" style="height:8px" role="progressbar" aria-valuenow="${progress}"
-                aria-valuemin="0" aria-valuemax="100" aria-label="${escapeAttr(I18N.i("progress"))}">
-                <div class="progress-bar ${tone}" style="width:${progress}%"></div>
-            </div>
-            <small class="text-muted">${progress}%</small>`;
-        return overview + detailCard("bi-graph-up", "progress", [
-            ["created at", this.timestamp(item.createdAt)], ["task started", this.timestamp(item.startedAt)],
-            ["finished", this.timestamp(item.finishedAt)],
-        ], meter + failure) + detailCard("bi-list-check", "task items", [], list, items.length);
     }
 
     detailActionsHTML(item) {
@@ -2781,20 +2820,16 @@ export class Catalog extends Container {
             return [item.node, item.name, item.owner || "—", visibility, item.arch || "—", item.datastore, item.file, item.format, this.bytes(item.size),
                 item.protected ? I18N.i("yes") : I18N.i("no")];
         case "secrets":
-            return [item.node, item.name, item.owner || "—", visibility, item.type, item.fingerprint, this.timestamp(item.createdAt)];
+            return [item.node, item.name, item.owner || "—", visibility, item.type, item.fingerprint, timestamp(item.createdAt)];
         case "tasks":
             return [item.node, item.id, item.op, item.target, item.state,
-                `${Number(item.progress) || 0}%`, this.timestamp(item.createdAt)];
+                `${Number(item.progress) || 0}%`, timestamp(item.createdAt)];
         default:
             return [item.node, item.name, item.owner || "—", visibility, item.image, item.arch || "—", item.version,
                 item.defaultCpu == null ? "—" : item.defaultCpu,
                 memoryLabel(item.defaultMem),
                 item.protected ? I18N.i("yes") : I18N.i("no")];
         }
-    }
-
-    timestamp(value) {
-        return value ? formatTime(value) : "—";
     }
 
     bytes(value) {

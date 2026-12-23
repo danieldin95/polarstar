@@ -1673,16 +1673,17 @@ select {
     max-height: none;
 }
 
-#guest-detail-content .cell-select {
+:is(#guest-detail-content, #deployment-instances) .cell-select {
     width: 2rem;
     text-align: center;
 }
 
-#guest-detail-content .cell-select input:enabled {
+:is(#guest-detail-content, #deployment-instances) .cell-select input:enabled {
     cursor: pointer;
 }
 
-#guest-detail-content .js-select-all:indeterminate {
+#guest-detail-content .js-select-all:indeterminate,
+#deployment-instances [data-log-all]:indeterminate {
     background: linear-gradient(currentColor, currentColor) center / 65% 2px no-repeat var(--selected-bg);
     border-color: var(--selected-border);
     color: white;
@@ -2061,8 +2062,89 @@ select {
     color: #9acfe9;
 }
 
+#deployment-status [data-deployment-task] {
+    cursor: pointer;
+}
+
+#deployment-status [data-deployment-task] .res-metric-value {
+    color: var(--ps-link, #80ccff);
+    overflow-wrap: anywhere;
+}
+
+#deployment-status [data-deployment-task]:is(:hover, :focus-visible) {
+    background: rgba(127, 127, 127, .14);
+    text-decoration: none;
+}
+
+#deployment-status [data-deployment-task]:is(:hover, :focus-visible) .res-metric-value {
+    text-decoration: underline;
+}
+
+#environment-detail .deployment-toolbar {
+    container-type: inline-size;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .75rem;
+    margin: clamp(.625rem, 1.25vw, 1rem);
+    margin-bottom: 0;
+}
+
+#environment-detail [data-log-batch] {
+    flex: 1 1 30rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
+#environment-detail .deployment-filter {
+    width: clamp(11rem, 24cqi, 15rem);
+    max-width: 100%;
+    margin-left: auto;
+}
+
+/* Keep the empty state readable when the table is scrolled horizontally. */
+#deployment-instances [data-member-empty] {
+    position: sticky;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding: 1.25rem .75rem;
+    color: var(--ps-heading);
+    background: var(--ps-row);
+    border-bottom: 1px solid var(--border-dark);
+}
+
+#deployment-instances [data-member-empty] .bi {
+    color: var(--ps-info);
+}
+
+#environment-detail [data-log-summary]:empty {
+    display: none;
+}
+
+@container (max-width: 47rem) {
+    #environment-detail [data-log-batch] {
+        gap: .3rem;
+    }
+    #environment-detail [data-log-batch] .btn {
+        padding-inline: .3rem;
+        font-size: .8rem;
+    }
+}
+
 #environment-detail[data-detail-kind="deployment"] .env-detail-card > .card-header .bi {
     color: #86dfbd;
+}
+
+#env-project dl + h4 {
+    border-top: 1px solid var(--border-dark);
+    padding-top: .8rem;
 }
 
 #deployment-status .res-metrics,
@@ -2144,8 +2226,9 @@ select {
     margin-bottom: 1rem;
 }
 
-#environment-detail #env-actions > span:not(:has(button)) {
-    display: none;
+#environment-detail #env-actions > span {
+    display: inline-flex;
+    gap: inherit;
 }
 
 #env-parameter-instances td {

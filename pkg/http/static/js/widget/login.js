@@ -39,7 +39,7 @@ export class LoginWid extends Widget {
         this.title(I18N.i("login"));
         const parent = $(this.parent);
         parent.find("[data-i18n]").i18n();
-        if (!this.brandDesc) parent.find("header p").text(I18N.i("brand tagline"));
+        if (!this.brandDesc) parent.find(".login-tagline").text(I18N.i("brand tagline"));
         if (this.errorKey) parent.find("#login-error").text(I18N.i(this.errorKey));
     }
 
@@ -142,7 +142,6 @@ export class LoginWid extends Widget {
                     <i class="bi bi-sun" aria-hidden="true"></i>
                     <i class="bi bi-moon" aria-hidden="true"></i>
                 </button>
-                <p>{{description}}</p>
             </header>
             <div class="login-modes" role="group" data-i18n="[aria-label]login">
                 <button type="button" data-login-mode="password" data-i18n="[aria-label]login with password">
@@ -178,6 +177,7 @@ export class LoginWid extends Widget {
                 <p id="token-hint" data-i18n="token login hint"></p>
             </div>
             <button id="submit" type="submit" data-i18n="login"></button>
+            <p class="login-tagline">{{description}}</p>
         </form>`, {
             next: this.next(), user: this.user, brand: this.brand,
             brandURL: this.brandURL, description: this.brandDesc,

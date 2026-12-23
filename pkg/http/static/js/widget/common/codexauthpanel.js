@@ -261,7 +261,7 @@ export class CodexAuthPanel {
                 <div>
                     <div class="form-check form-check-inline">
                         <input class="form-check-input" type="radio" name="codex-auth-mode"
-                               id="codex-auth-mode-apikey" value="apikey" data-auth-codex-mode="apikey">
+                               id="codex-auth-mode-apikey" value="apikey" data-auth-codex-mode="apikey" checked>
                         <label class="form-check-label" for="codex-auth-mode-apikey">
                             ${I18N.i("codex auth api key")}
                         </label>
@@ -511,6 +511,7 @@ codex login &amp;&amp; codex login status</code></pre>
             const entry = this.status[item.statusKey] || {};
             const old = previous[item.statusKey] || {};
             const configured = !!entry.configured;
+            const useAuthJSON = configured && entry.authMode === "authjson";
             const text = I18N.i(configured ? "configured" : "not configured");
             this.q(`[data-auth-badge="${item.statusKey}"]`).text(text);
             this.q(`[data-auth-updated="${item.statusKey}"]`)
@@ -526,7 +527,7 @@ codex login &amp;&amp; codex login status</code></pre>
                     `${I18N.i("codex auth think mode")}: ${entry.reasoningEffort || "—"} · ` +
                     `${I18N.i("codex base url")}: ${entry.baseUrl || "—"}`;
                 if (item.kind === "codex") {
-                    const mode = entry.authMode === "authjson" ? "codex auth authjson" : "codex auth api key";
+                    const mode = useAuthJSON ? "codex auth authjson" : "codex auth api key";
                     summary = `${I18N.i("codex auth auth mode")}: ${I18N.i(mode)} · ${summary}`;
                 }
                 this.q(`[data-auth-summary="${item.id}"]`).text(summary);
@@ -539,7 +540,7 @@ codex login &amp;&amp; codex login status</code></pre>
             this.setInput(`[data-auth-model="${item.id}"]`, entry.model || "");
             this.setSelect(`[data-auth-reasoning="${item.id}"]`, entry.reasoningEffort || "high");
             if (item.kind === "codex") {
-                const mode = entry.authMode === "authjson" ? "authjson" : "apikey";
+                const mode = useAuthJSON ? "authjson" : "apikey";
                 this.q(`[data-auth-codex-mode="${mode}"]`).prop("checked", true);
             }
         }

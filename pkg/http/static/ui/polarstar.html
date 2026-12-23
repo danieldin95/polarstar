@@ -192,6 +192,8 @@
             outline: none;
         }
         .polarstar-account .dropdown-menu {
+            max-height: calc(100vh - 76px);
+            overflow-y: auto;
             min-width: 190px;
             padding: 5px;
             border-radius: 10px;
@@ -755,10 +757,15 @@
                 <i class="bi bi-speedometer2" aria-hidden="true"></i>
                 <span class="polarstar-tab-label">Dashboard</span>
             </a>
-            <a class="polarstar-tab" href="#/cluster" data-tab="cluster">
-                <i class="bi bi-hdd-rack" aria-hidden="true"></i>
-                <span class="polarstar-tab-label">Cluster</span>
-                <span class="polarstar-tab-count" data-tab-count="cluster" aria-label="">—</span>
+            <a class="polarstar-tab" href="#/deployments" data-tab="environments">
+                <i class="bi bi-box-seam" aria-hidden="true"></i>
+                <span class="polarstar-tab-label">Environments</span>
+                <span class="polarstar-tab-count" data-tab-count="environments" aria-label="">—</span>
+            </a>
+            <a class="polarstar-tab" href="#/catalog" data-tab="catalog">
+                <img class="polarstar-tab-logo" src="/static/images/catalog.svg" alt="" aria-hidden="true">
+                <span class="polarstar-tab-label">Catalog</span>
+                <span class="polarstar-tab-count" data-tab-count="catalog" aria-label="">—</span>
             </a>
             <a class="polarstar-tab" href="#/guests" data-tab="guests">
                 <img class="polarstar-tab-logo" src="/static/images/guest-vm.svg" alt="" aria-hidden="true">
@@ -775,40 +782,11 @@
                 <span class="polarstar-tab-label">Datastores</span>
                 <span class="polarstar-tab-count" data-tab-count="datastores" aria-label="">—</span>
             </a>
-            <a class="polarstar-tab" href="#/deployments" data-tab="environments">
-                <i class="bi bi-box-seam" aria-hidden="true"></i>
-                <span class="polarstar-tab-label">Environments</span>
-                <span class="polarstar-tab-count" data-tab-count="environments" aria-label="">—</span>
+            <a class="polarstar-tab" href="#/cluster" data-tab="cluster">
+                <i class="bi bi-hdd-rack" aria-hidden="true"></i>
+                <span class="polarstar-tab-label">Cluster</span>
+                <span class="polarstar-tab-count" data-tab-count="cluster" aria-label="">—</span>
             </a>
-            <a class="polarstar-tab" href="#/catalog" data-tab="catalog">
-                <img class="polarstar-tab-logo" src="/static/images/catalog.svg" alt="" aria-hidden="true">
-                <span class="polarstar-tab-label">Catalog</span>
-                <span class="polarstar-tab-count" data-tab-count="catalog" aria-label="">—</span>
-            </a>
-            <!-- The audit trail is manager-local: administrators and manager
-                 guest password sessions may open it (guests see only their own
-                 records). Other tokens are removed at boot by canOpenPage. -->
-            <a class="polarstar-tab" href="#/audit" data-tab="audit">
-                <i class="bi bi-shield-check" aria-hidden="true"></i>
-                <span class="polarstar-tab-label">Audit</span>
-                <span class="polarstar-tab-count" data-tab-count="audit" aria-label="">—</span>
-            </a>
-            <!-- Users and every account's access tokens are manager-local and
-                 administrator-only: a guest never sees the Users entry. Guests
-                 get their own self-service Access Tokens page instead. -->
-            {{ if eq .User.Type "admin" }}
-            <a class="polarstar-tab" href="#/users" data-tab="users">
-                <i class="bi bi-people" aria-hidden="true"></i>
-                <span class="polarstar-tab-label">Users</span>
-                <span class="polarstar-tab-count" data-tab-count="users" aria-label="">—</span>
-            </a>
-            {{ end }}
-            {{ if ne .User.Type "admin" }}
-            <a class="polarstar-tab" href="#/tokens" data-tab="tokens">
-                <i class="bi bi-key" aria-hidden="true"></i>
-                <span class="polarstar-tab-label">Access Tokens</span>
-            </a>
-            {{ end }}
         </nav>
         <button type="button" id="polarstar-theme" class="polarstar-tab"
                 data-i18n="[aria-label]toggle theme" aria-label="Toggle theme">
@@ -828,6 +806,27 @@
                 <i class="bi bi-chevron-expand polarstar-user-more" aria-hidden="true"></i>
             </button>
             <div class="dropdown-menu" id="polarstar-account-menu" aria-labelledby="polarstar-user">
+                {{ if eq .User.Type "admin" }}
+                <a class="dropdown-item" href="#/users" data-account-page="users">
+                    <i class="bi bi-people" aria-hidden="true"></i>
+                    <span data-i18n="users">Users</span>
+                </a>
+                <a class="dropdown-item" href="#/users?tab=tokens" data-account-page="users">
+                    <i class="bi bi-key" aria-hidden="true"></i>
+                    <span data-i18n="access tokens">Access Tokens</span>
+                </a>
+                {{ end }}
+                {{ if ne .User.Type "admin" }}
+                <a class="dropdown-item" href="#/tokens" data-account-page="tokens">
+                    <i class="bi bi-key" aria-hidden="true"></i>
+                    <span data-i18n="access tokens">Access Tokens</span>
+                </a>
+                {{ end }}
+                <a class="dropdown-item" href="#/audit" data-account-page="audit">
+                    <i class="bi bi-shield-check" aria-hidden="true"></i>
+                    <span data-i18n="audit">Audit</span>
+                </a>
+                <div class="dropdown-divider" data-account-divider></div>
                 <button id="polarstar-language" class="dropdown-item" type="button">
                     <i class="bi bi-translate" aria-hidden="true"></i>
                     <span data-language-name></span>

@@ -321,7 +321,7 @@ starctl --url https://polarstar.example.com:10011 token create env-ci --group en
 ```
 
 未声明私有网络时，可通过 Catalog 模板选择预先创建的共享 VXLAN 网络。
-新环境默认 365 天后到期。管理面在到期前 7 天提示续约，过期后回收实例和私有网络。
+新环境默认 365 天后到期。管理面在到期前 7 天提示续约，到期后关闭虚拟机，保留部署、虚拟机、磁盘和网络。
 
 单实例请求可省略 `members`：
 
