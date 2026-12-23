@@ -1,0 +1,63 @@
+name: Publish PolarStar and LightStar 2.1.1-rc
+
+on:
+  push:
+    tags: ['v2.1.1-rc']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'danieldin95/polarstar' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and verify the Linux amd64 image
+        shell: bash
+        run: |
+          version=$(cat VERSION)
+          test "$GITHUB_REF_NAME" = "v$version"
+          image="lightstar:$version"
+          docker build --platform linux/amd64 -f docker/Dockerfile -t "$image" \
+            --build-arg COMMIT="$(git rev-parse HEAD)" \
+            --build-arg DATE="$(git log -1 --format=%cI)" .
+          docker run --rm --network none --entrypoint sh "$image" -ec '
+            for app in polarstar lightstar starctl; do test -x "/usr/bin/$app"; done
+            test -s /var/lightstar/static/ui/polarstar.html
+          '
+          archive="lightstar-$version-linux-amd64.tar.gz"
+          docker save "$image" | gzip -1 > "$archive"
+          gzip -t "$archive"
+          sha256sum "$archive" > SHA256SUMS
+      - name: Publish the release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" lightstar-2.1.1-rc-linux-amd64.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "PolarStar & LightStar 2.1.1-rc" --notes-file - <<'NOTES'
+          ## 主要变化
+
+          - 环境参数和项目部署分开管理。可从 Git 导入参数，复制自己或公开的参数，副本默认私有。
+          - 部署列表和详情跟踪虚拟机状态，支持批量电源操作、续期和定时重跑。引导日志与执行报告可单独查看。
+          - 支持账号配额、节点容量预留、资源定向共享和中英文界面。
+
+          ## 升级提示
+
+          部署接口的 `state` 在创建完成后反映虚拟机状态。多台虚拟机状态不一致时返回 `mixed`，无法核实时返回 `unknown`。自动化程序可用部署详情的 `bootstrap.state` 判断引导进度。旧版 `/cluster/environments` 保留原有就绪语义。
+
+          ## Linux amd64
+
+          下载镜像和校验文件，在同一目录执行以下命令。PolarStar 管理面和 LightStar 节点共用镜像 `lightstar:2.1.1-rc`，内含 `starctl`。
+
+          ```sh
+          sha256sum -c SHA256SUMS
+          docker load -i lightstar-2.1.1-rc-linux-amd64.tar.gz
+          ```
+
+          升级前请备份配置，保留旧镜像。详见[容器部署指南](https://github.com/danieldin95/polarstar/blob/v2.1.1-rc/docker/README.zh-CN.md)。
+          NOTES
