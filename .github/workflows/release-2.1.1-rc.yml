@@ -7,9 +7,11 @@ on:
 permissions:
   contents: write
 
+concurrency: release-2.1.1-rc
+
 jobs:
   release:
-    if: github.repository == 'danieldin95/polarstar' && github.event.created
+    if: github.repository == 'danieldin95/polarstar' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -37,18 +39,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" lightstar-2.1.1-rc-linux-amd64.tar.gz SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
-            --title "PolarStar & LightStar 2.1.1-rc" --notes-file - <<'NOTES'
+          # A newer push may have moved the RC tag during the image build.
+          tag="$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$(git rev-parse HEAD)"
+          archive="lightstar-$(cat VERSION)-linux-amd64.tar.gz"
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
           ## 主要变化
 
           - 环境参数和项目部署分开管理。可从 Git 导入参数，复制自己或公开的参数，副本默认私有。
           - 部署列表和详情跟踪虚拟机状态，支持批量电源操作、续期和定时重跑。引导日志与执行报告可单独查看。
           - 支持账号配额、节点容量预留、资源定向共享和中英文界面。
+          - 在运行历史中预览执行中的日志，查看本轮独立工作目录，复制本地 SSH 命令直接进入该目录。
+          - 审计记录显示 Token 所属账号和 ID，支持按 ID 搜索。独立版 PolarStar 定期保存审计记录。
 
           ## 升级提示
 
           部署接口的 `state` 在创建完成后反映虚拟机状态。多台虚拟机状态不一致时返回 `mixed`，无法核实时返回 `unknown`。自动化程序可用部署详情的 `bootstrap.state` 判断引导进度。旧版 `/cluster/environments` 保留原有就绪语义。
+
+          审计 CSV 末尾新增 `TokenOwner` 和 `TokenId` 两列。旧记录没有这两项信息。
 
           ## Linux amd64
 
@@ -61,3 +69,11 @@ jobs:
 
           升级前请备份配置，保留旧镜像。详见[容器部署指南](https://github.com/danieldin95/polarstar/blob/v2.1.1-rc/docker/README.zh-CN.md)。
           NOTES
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release upload "$tag" "$archive" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$tag" "$archive" SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+              --title "PolarStar & LightStar 2.1.1-rc" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
