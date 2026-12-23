@@ -1377,13 +1377,14 @@ export class Environments extends EnvironmentPage {
 
     rightToolbar() {
         if (!this.canCreate) return "";
-        return `
-        <button id="env-import" type="button" class="btn btn-outline-dark btn-sm">
-            <i class="bi bi-cloud-download" aria-hidden="true"></i>{{'import from git' | i}}
-        </button>
-        <button id="create" type="button" class="btn btn-outline-info btn-sm ml-auto">
-            <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'create environment' | i}}
-        </button>`;
+        return `<div class="env-toolbar-actions">
+            <button id="env-import" type="button" class="btn btn-outline-dark btn-sm">
+                <i class="bi bi-cloud-download" aria-hidden="true"></i>{{'import from git' | i}}
+            </button>
+            <button id="create" type="button" class="btn btn-outline-info btn-sm">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'create environment' | i}}
+            </button>
+        </div>`;
     }
 
     modals() {
@@ -2985,9 +2986,11 @@ export class Deployments extends EnvironmentPage {
 
     rightToolbar() {
         if (!this.canCreate) return "";
-        return `<button type="button" id="add-deployment" class="btn btn-outline-info btn-sm ml-auto" aria-haspopup="dialog">
-            <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add deployment' | i}}
-        </button>`;
+        return `<div class="env-toolbar-actions">
+            <button type="button" id="add-deployment" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add deployment' | i}}
+            </button>
+        </div>`;
     }
 
     loading() {

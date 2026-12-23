@@ -2795,7 +2795,7 @@ export class Catalog extends Container {
             return;
         }
         box.html(`<button id="catalog-add-button" type="button"
-                class="btn btn-outline-info btn-sm flex-shrink-0 mr-2">
+                class="btn btn-outline-info btn-sm flex-shrink-0">
             <i class="bi ${spec.icon}" aria-hidden="true"></i>${escapeHtml(I18N.i(spec.label))}
         </button>`);
     }
@@ -3045,8 +3045,8 @@ export class Catalog extends Container {
                     <div class="col-auto mr-auto">
                         <div class="devices-subnav" role="tablist" id="catalog-tabs"></div>
                     </div>
-                    <div class="col-auto d-flex align-items-center">
-                        <div id="catalog-filter-wrap" class="list-filter mr-2">
+                    <div class="col-auto list-toolbar-right">
+                        <div id="catalog-filter-wrap" class="list-filter">
                             <i class="bi bi-search" aria-hidden="true"></i>
                             <input id="catalog-filter" type="search" class="form-control form-control-sm"
                                    autocomplete="off" placeholder="{{'filter files' | i}}">
@@ -3054,7 +3054,7 @@ export class Catalog extends Container {
                         <button id="catalog-refresh" type="button" class="btn btn-outline-dark btn-sm">
                             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'refresh' | i}}
                         </button>
-                        <span id="catalog-add" class="d-flex align-items-center flex-shrink-0 ml-2"></span>
+                        <span id="catalog-add" class="flex-shrink-0"></span>
                     </div>
                 </div>
                 <div id="catalog-banner" class="d-none"></div>

@@ -2353,19 +2353,44 @@ checks: try {
         console.log("PASS clone submits edited defaults as an independent template");
     }
 
-    async function checkGuestTemplateImages() {
-        for (const width of [375, 760, 1440]) {
+    async function checkTabbedToolbar(tabs, controls) {
+        const positions = [];
+        for (const width of [320, 375, 640, 760, 1200, 1280, 1440]) {
             await send("Emulation.setDeviceMetricsOverride",
                 {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
-            await check("guest template toolbar spacing at " + width + "px", `(() => {
-                const tabs = document.querySelector('#catalog-tabs').getBoundingClientRect();
-                return ['#catalog-filter', '#catalog-refresh', '#catalog-add-button'].every(selector => {
-                    const box = document.querySelector(selector).getBoundingClientRect();
-                    return ${width} < 1440 ? box.top >= tabs.bottom + 10 :
-                        box.left >= tabs.right && box.top < tabs.bottom && box.bottom > tabs.top;
+            await check(controls + " align right at " + width + "px", `(() => {
+                const nav = document.querySelector('${tabs}');
+                const tabs = nav.getBoundingClientRect();
+                const edge = nav.closest('.card-body').querySelector('.card-body-tbl').getBoundingClientRect().right;
+                const toolbar = nav.closest('.card-body-hdl').querySelector('.list-toolbar-right');
+                const gap = parseFloat(getComputedStyle(toolbar).columnGap);
+                const boxes = Array.from(document.querySelectorAll('${controls}'), el => el.getBoundingClientRect());
+                // The Git action precedes search on a single line and joins Create on mobile.
+                boxes.sort((a, b) => Math.abs(a.top - b.top) < 2 ? a.left - b.left : a.top - b.top);
+                return boxes.length === ${controls.split(",").length} && boxes.every((box, i) => {
+                    const next = boxes[i + 1];
+                    const lastOnLine = !next || next.top >= box.bottom;
+                    return box.width > 0 && box.left >= tabs.left - 1 && box.right <= innerWidth &&
+                        (lastOnLine ? Math.abs(box.right - edge) < 3 : Math.abs(next.left - box.right - gap) < 1) &&
+                        (box.top >= tabs.bottom + 10 ||
+                            (box.left >= tabs.right && box.top < tabs.bottom && box.bottom > tabs.top));
                 });
             })()`);
+            if (tabs === "#environment-tabs") {
+                positions.push(await evaluate(`(() => {
+                    const nav = document.querySelector('#environment-tabs').getBoundingClientRect();
+                    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+                    return [innerWidth, rect('#filter').left, rect('#filter').top - nav.top,
+                        rect('#refresh').left, rect('#refresh').top - nav.top,
+                        rect('#page-card .card-body-tbl').top - nav.top].map(Math.round);
+                })()`));
+            }
         }
+        return positions;
+    }
+
+    async function checkGuestTemplateImages() {
+        await checkTabbedToolbar("#catalog-tabs", "#catalog-filter, #catalog-refresh, #catalog-add-button");
         const start = requests.length;
         for (const image of ["rocky", "ubuntu"]) {
             await click("#catalog-add-button");
@@ -3431,6 +3456,7 @@ checks: try {
             await evaluate(`location.hash = '#/catalog?tab=${tab}'`);
             await waitFor(`$('#catalog-tabs [data-tab=${tab}]').hasClass('is-active') &&
                 $('#catalog-pager-info').text() === '1–10 / ${total}' && $('#catalog-body tr').length === 10`);
+            if (tab === "tasks") await checkTabbedToolbar("#catalog-tabs", "#catalog-filter, #catalog-refresh");
             await click("#catalog-body tr:first-child .js-catalog-detail");
             await waitFor("$('#catalog-detail-modal.show').length && !$('#catalog-detail-modal').data('bs.modal')._isTransitioning");
             await check(tab + " detail groups the record into cards", `
@@ -3906,6 +3932,7 @@ checks: try {
             $('#environment-tabs .is-active').css('border-bottom-color') === $('#refresh').css('border-bottom-color') &&
             $('#environment-tabs .is-active .bi').css('color') === $('#refresh').css('color')`);
         await checkEnvironmentTab();
+        const deploymentsLayout = await checkTabbedToolbar("#environment-tabs", "#filter, #refresh, #add-deployment");
         const publish = async (trigger, name, path) => {
             await click(trigger);
             await waitFor("$('#owner-modal.show').length && !$('#owner-modal').data('bs.modal')._isTransitioning");
@@ -3975,16 +4002,15 @@ checks: try {
             $('#table-body tr[data-name=shared]').text().includes('ubuntu')`);
         await check("the list includes instance names and counts",
             "$('#table-body tr[data-name=shared] [data-env-instances]').text().trim().replace(/\\s+/g,' ') === '2 db, web'");
-        const checkCreatePosition = () => check("Create Environment sits on the right after Refresh", `(() => {
-            const create = document.querySelector('.list-toolbar-right #env-import + #create');
-            if (!create) return false;
-            const rect = create.getBoundingClientRect();
-            const refresh = document.querySelector('#refresh').getBoundingClientRect();
-            const edge = document.querySelector('#page-card .card-body-tbl').getBoundingClientRect().right;
-            const git = document.querySelector('#env-import').getBoundingClientRect();
-            return (git.top >= refresh.bottom || git.left >= refresh.right) &&
-                (rect.top >= git.bottom || rect.left >= git.right) && Math.abs(rect.right - edge) < 3;
+        const checkCreatePosition = () => check("Git import precedes search or shares a row with Create", `(() => {
+            const rect = id => document.getElementById(id).getBoundingClientRect();
+            const git = rect('env-import');
+            const create = rect('create');
+            return git.right <= rect('filter').left ||
+                (git.top >= rect('refresh').bottom && git.right <= create.left && git.top === create.top);
         })()`);
+        const parametersLayout = await checkTabbedToolbar("#environment-tabs", "#filter, #refresh, #env-import, #create");
+        assert.deepEqual(parametersLayout, deploymentsLayout, "Environment tabs keep search, refresh and table aligned");
         await checkCreatePosition();
         await click("#env-import");
         await check("Git import starts with a root scan on the default branch", `

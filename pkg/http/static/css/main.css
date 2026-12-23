@@ -5723,18 +5723,83 @@ select {
     max-width: 100%;
 }
 
-.card-body-hdl:has(#environment-tabs) > .list-toolbar-right {
+/* Keep each line of actions flush with the table when the tabs wrap. */
+.card-body-hdl:has(#catalog-tabs, #environment-tabs) {
+    row-gap: 10px;
+}
+
+.card-body-hdl:has(#catalog-tabs, #environment-tabs) > .list-toolbar-right {
     margin-left: auto;
     max-width: 100%;
     flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
-@media (max-width: 480px) {
-    .list-toolbar-right:has(#env-import) .list-filter {
-        flex: 1 1 50%;
-        min-width: 0;
+#catalog-add:empty {
+    display: none;
+}
+
+/* Both Environment tabs use the same wrap point and right-aligned controls. */
+.card-body-hdl:has(#environment-tabs) {
+    container: env-toolbar / inline-size;
+}
+
+.card-body-hdl:has(#environment-tabs) #summary {
+    min-width: 7rem;
+}
+
+.card-body-hdl:has(#environment-tabs) #updated:empty {
+    display: none;
+}
+
+.list-toolbar-right:has(.env-toolbar-actions) {
+    flex: 0 1 38rem;
+}
+
+.list-toolbar-right:has(.env-toolbar-actions) .list-filter {
+    flex: 1 1 8rem;
+    min-width: 0;
+}
+
+.env-toolbar-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: .5rem;
+    width: 100%;
+}
+
+.env-toolbar-actions > :last-child {
+    min-width: 9.5rem;
+}
+
+.env-toolbar-actions:lang(zh) > :last-child {
+    min-width: 5.75rem;
+}
+
+/* On one line, put the optional Git action before the shared controls. */
+@container env-toolbar (min-width: 38rem) {
+    .list-toolbar-right:has(.env-toolbar-actions) .list-filter {
+        flex: 0 0 12rem;
     }
 
+    .env-toolbar-actions {
+        display: contents;
+    }
+
+    #env-import {
+        order: -1;
+    }
+}
+
+@media (max-width: 370px) {
+    .env-toolbar-actions .bi {
+        display: none;
+    }
+
+    .env-toolbar-actions .btn {
+        min-width: 0;
+        padding-inline: .25rem;
+    }
 }
 
 #dashboard-deployments [data-deployment-state] {
@@ -5748,11 +5813,6 @@ select {
     gap: .2rem;
     padding: 0 1rem;
     border-bottom: 1px solid #232323;
-}
-
-/* Separate the actions from the catalog tabs only when they wrap. */
-#catalog-page-card .card-body-hdl {
-    row-gap: 10px;
 }
 
 /* Catalog nests its subnav inside the card body, which already provides the
