@@ -73,6 +73,33 @@ func withSession(router http.Handler, method, target string, cookie *http.Cookie
 	return w
 }
 
+func TestClusterGuestGitImport(t *testing.T) {
+	router, cookie := clusterGuestFixture(t)
+	_, token, err := service.Manager.Tokens.Create("reader", "bob", []string{service.ScopeClusterR}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An invalid path exercises the real route without contacting a Git server.
+	for _, tc := range []struct {
+		bearer string
+		want   int
+	}{{"", http.StatusUnprocessableEntity}, {token, http.StatusForbidden}} {
+		body := `{"url":"https://example.org/config.git","path":"nested/env.json"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/cluster/envs/import", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.bearer == "" {
+			req.AddCookie(cookie)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("import returned %d, want %d: %s", w.Code, tc.want, w.Body.String())
+		}
+	}
+}
+
 func TestClusterGuestChangesOwnPassword(t *testing.T) {
 	router, cookie := clusterGuestFixture(t)
 	_, token, err := service.Manager.Tokens.Create("automation", "bob", []string{service.ScopeClusterR}, time.Time{})

@@ -1130,12 +1130,15 @@ nodes do not restrict placement.
 
 In **Environment Parameters**, choose **Import from Git**. Enter an HTTPS
 repository URL and an optional branch or tag, then select **Scan Repository**.
-PolarStar lists regular files named `env.<project>.json` in the repository root,
-such as `env.ceph.json`. It skips subdirectories and symbolic links. Check one or more
-files or use the header checkbox to select all valid files. Review the names
-and JSON parameters, then choose **Import Selected**. You can correct and retry
+PolarStar lists `env.json` and `env.<project>.json` in the repository root.
+It skips subdirectories and symbolic links. Check one or more
+files or use the header checkbox to select all valid files. Rename individual
+entries or set a **Name prefix** for all selected files. For example, renaming
+an entry to `web` with the prefix `team-` imports it as `team-web`. The combined
+name can contain up to 64 characters. Review the name previews and JSON
+parameters, then choose **Import Selected**. You can correct and retry
 failed rows without importing successful rows again. If the manifest omits
-`name`, the project part of the filename supplies the default. Saving creates a
+`name`, `env.json` defaults to `env` and `env.ceph.json` to `ceph`. Saving creates a
 copy without starting a deployment or tracking future repository changes.
 HTTPS imports default to an HTTPS project URL. If you use an SSH Git URL, select
 a deploy key. An SSH automation repository may reuse the project key. Add SSH

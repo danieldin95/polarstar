@@ -915,10 +915,11 @@ const server = createServer(async (req, res) => {
         if (pathname.endsWith("/import")) {
             const {ref, path} = JSON.parse(body);
             if (!ref) return reply(res, {files:[]});
+            if (path === "env.json") return reply(res, {files:[{path,draft:{name:"env",parameters:{template:"ubuntu"}}}]});
             if (path === "env.web.json") return reply(res, {files:[{path,draft:{name:"web",parameters:{template:"web"}}}]});
             return reply(res, {files:[
                 {path:"env.bad.json",error:"Invalid manifest"},
-                {path:"env.ceph.json",draft:{name:"ceph",parameters:{template:"ubuntu"}}},
+                {path:"env.json"},
                 {path:"env.project.json",draft:{name:"repo-env",parameters:{template:"ubuntu", ttl:"3h",
                     project:{url:"https://example.org/demo.git"},
                     members:[{name:"db", labels:{role:"db"}}, {name:"web", dataDisks:[]}]}}},
@@ -3988,7 +3989,8 @@ checks: try {
         await click("#env-import");
         await check("Git import starts with a root scan on the default branch", `
             !$('#env-import-all').is(':visible') && !$('#env-import-ref').val() &&
-            !$('[data-import-json]').is(':visible') && $('#env-import-modal').text().includes('env.<project>.json')`);
+            !$('[data-import-json]').is(':visible') && $('#env-import-modal').text().includes('env.json') &&
+            $('#env-import-modal').text().includes('env.<project>.json')`);
         await evaluate("$('#env-import-url').val('https://example.org/repo.git')");
         await click("#env-import-modal [type=submit]");
         await waitFor("$('[data-import-error]:visible').length && $('#env-import-ref:enabled').length");
@@ -3999,6 +4001,9 @@ checks: try {
         assert.deepEqual(JSON.parse(requests.findLast(r => r.path.endsWith('/envs/import')).body),
             {url:"https://example.org/repo.git",ref:"lab"});
         assert.equal(count(requests, "POST", "/cluster/envs/import"), 2);
+        await check("env.json has a default name before its draft loads", `
+            $('label[for=env-import-check-1]').text() === 'env.json' &&
+            $('#env-import-check-1 ~ [data-import-name]').attr('placeholder') === 'env'`);
         await check("every file has a checkbox and invalid manifests are disabled", `
             $('[data-import-check]').length === 4 && !$('[data-import-check]:checked').length &&
             $('[data-import-row]').first().text().includes('Invalid manifest') &&
@@ -4039,10 +4044,28 @@ checks: try {
             $('#env-import-check-2 ~ [data-import-status]').text() === 'environment already exists' &&
             $('#env-import-check-3 ~ [data-import-status]').text() === 'Imported'`);
         assert.deepEqual(imported(), [{name:"taken",parameters:draft},{name:"web",parameters:{template:"web"}}]);
-        await evaluate("$('#env-import-check-2 ~ [data-import-name]').val('custom-lab')");
+        await evaluate(`$('#env-import-prefix').val('team-').trigger('input');
+            $('#env-import-check-2 ~ [data-import-name]').val('custom-lab').trigger('input')`);
+        await check("prefix previews a rename without changing an already imported row", `
+            $('#env-import-check-2 ~ [data-import-preview]:visible').text() === 'Import as team-custom-lab' &&
+            $('#env-import-check-3 ~ [data-import-name]').val() === 'web' &&
+            !$('#env-import-check-3 ~ [data-import-preview]').is(':visible')`);
+        await evaluate("$('#env-import-prefix').val('x'.repeat(60)).trigger('input')");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("$('#env-import-check-2 ~ [data-import-status]').text().includes('64')");
+        assert.equal(imported().length, 2, "overlong combined name is rejected before saving");
+        await evaluate("$('#env-import-prefix').val('lab-').trigger('input')");
+        await click("#env-import-check-1");
+        await click("#env-import-check-1 ~ [data-import-edit]");
+        await waitFor("$('#env-import-json-1:visible').length");
+        await check("changing the prefix updates both lazy and edited names exactly once", `
+            $('#env-import-check-1 ~ [data-import-preview]').text() === 'Import as lab-env' &&
+            $('#env-import-check-2 ~ [data-import-preview]').text() === 'Import as lab-custom-lab'`);
         await click("#env-import-modal [type=submit]");
         await waitFor("!$('#env-import-modal').length && $('#table-body tr[data-name=shared]').length");
-        assert.deepEqual(imported().slice(2), [{name:"custom-lab",parameters:draft}]);
+        assert.deepEqual(imported().slice(2), [
+            {name:"lab-env",parameters:{template:"ubuntu"}}, {name:"lab-custom-lab",parameters:draft},
+        ]);
         assert.equal(count(requests,"POST","/deployments"),0);
         console.log("PASS retry preserves edits and excludes successful and unselected files");
         await click("#create");

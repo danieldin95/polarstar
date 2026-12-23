@@ -335,7 +335,7 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 	switch {
 	case r.Method == http.MethodPost && (path == "/api/v1/cluster/openlan/profile" || path == "/api/v1/cluster/openlan/lease/renew"):
 		return true
-	case r.Method == http.MethodPost && path == "/api/v1/cluster/envs":
+	case r.Method == http.MethodPost && (path == "/api/v1/cluster/envs" || path == "/api/v1/cluster/envs/import"):
 		return true
 	case newEnvPath && len(envParts) == 5 && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
 		return true

@@ -571,7 +571,8 @@ func TestEnvironmentImportSnapshot(t *testing.T) {
 		"env.bad.json":           "invalid",
 		"env.large.json":         strings.Repeat(" ", maxEnvironmentManifestSize+1),
 		"nested/env.hidden.json": "{}",
-		"env.json":               "{}",
+		"nested/env.json":        "{}",
+		"env.json":               `{"template":"alpine"}`,
 		"env..json":              "{}",
 		"other.json":             "{}",
 		"env.db.json.bak":        "{}",
@@ -605,14 +606,15 @@ func TestEnvironmentImportSnapshot(t *testing.T) {
 	var result struct {
 		Files []environmentImportFile `json:"files"`
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Files) != 4 {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Files) != 5 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	files := result.Files
 	if files[0].Path != "env.bad.json" || files[0].Error == "" || files[0].Draft != nil ||
 		files[1].Path != "env.ceph.json" || files[1].Draft == nil || files[1].Draft.Name != "lab" ||
-		files[2].Path != "env.large.json" || files[2].Error == "" ||
-		files[3].Path != "env.project.json" || files[3].Draft == nil || files[3].Draft.Name != "project" {
+		files[2].Path != "env.json" || files[2].Draft == nil || files[2].Draft.Name != "env" ||
+		files[3].Path != "env.large.json" || files[3].Error == "" ||
+		files[4].Path != "env.project.json" || files[4].Draft == nil || files[4].Draft.Name != "project" {
 		t.Fatal(w.Body.String())
 	}
 	if len(defs.List("")) != 0 || len(runs.List("")) != 0 || atomic.LoadInt32(created) != 0 {
@@ -637,9 +639,13 @@ func TestEnvironmentImportSnapshot(t *testing.T) {
 	if w = post(`{"url":"https://example.invalid/config.git"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"files":[]`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	w = post(`{"url":"https://example.invalid/config.git","ref":"test","path":"env.project.json"}`)
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Files) != 1 || result.Files[0].Path != "env.project.json" {
-		t.Fatal(w.Code, w.Body.String())
+	for _, path := range []string{"env.json", "env.project.json"} {
+		w = post(`{"url":"https://example.invalid/config.git","ref":"test","path":"` + path + `"}`)
+		result.Files = nil
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Files) != 1 ||
+			result.Files[0].Path != path || result.Files[0].Draft == nil {
+			t.Fatal(w.Code, w.Body.String())
+		}
 	}
 }
 

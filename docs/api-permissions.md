@@ -220,8 +220,9 @@ secret:r/rw
 ### 3.3.3 Guest 管理自己的环境、catalog 资源与客户机（manager，2026-12-19）
 
 `GET /api/v1/cluster/envs` 和 `GET /api/v1/cluster/deployments` 分别列出环境参数和项目部署。
-`POST /api/v1/cluster/envs/import` 需要环境写权限。提交 `url`（HTTPS 仓库地址）及可选的 `ref`（分支或标签），
-返回根目录下所有 `env.<项目名>.json` 普通文件，按文件名排序。每个 `files[]` 条目包含 `path`，
+管理面的 Guest 密码会话可以调用 `POST /api/v1/cluster/envs/import`。使用令牌时需要环境写权限。
+提交 `url`（HTTPS 仓库地址）及可选的 `ref`（分支或标签），
+返回根目录下的 `env.json` 和 `env.<项目名>.json` 普通文件，按文件名排序。每个 `files[]` 条目包含 `path`，
 有效清单提供 `draft`，无效清单提供 `error`。单文件上限为 1 MiB，单次预读上限为 16 MiB。
 仅返回路径时可携带同一仓库和 `path` 再次请求。扫描不会保存参数，确认后逐项将选中的 `draft` 提交至 `POST /api/v1/cluster/envs`。
 保存或复制环境参数时会移除 `node` 和 `members[].node`。历史参数或仓库清单中的节点也不会用于新部署。

@@ -65,7 +65,7 @@ In PolarStar, open **Cluster** and add the node. Enter a name such as `node-a`, 
 **Environment Parameters** store reusable settings. Each **Project Deployment** creates VMs from a copy of those settings. For example, deploy your main branch and a pull request side by side using the same VM specifications.
 
 1. **Prepare an image.** In **Catalog**, register a cloud-init image or use an existing template. Check that each target node has the required images, templates and keys.
-2. **Save the parameters.** Open **Environments → Environment Parameters → Create Environment**. Enter a name and Git URL. For Git over SSH, select a deploy key. Add your VM login public key separately in the guest settings. Add instances and up to three private VXLAN networks as needed. You can also use **Import from Git** to load an `env.<project>.json` file from the repository root.
+2. **Save the parameters.** Open **Environments → Environment Parameters → Create Environment**. Enter a name and Git URL. For Git over SSH, select a deploy key. Add your VM login public key separately in the guest settings. Add instances and up to three private VXLAN networks as needed. You can also use **Import from Git** to load `env.json` or `env.<project>.json` from the repository root.
 3. **Deploy the instances.** Open **Project Deployments → Add Deployment**, select the parameters and click **Next**. Enter a deployment name and review the branch and instance settings. Keep automatic placement or choose a node for each VM. Click **Deploy** to create the VMs.
 4. **Check the deployment.** Open the deployment and check the host, IP address and state of each VM under **Deployed instances**. Select **Bootstrap logs** to inspect console output, Git checkout and setup.
 

@@ -313,7 +313,7 @@ func (Cluster) ImportEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if source.Path != "" && !isEnvironmentManifest(source.Path) {
-		ErrorJson(w, 422, "invalid_source", "expected env.<project>.json in the repository root")
+		ErrorJson(w, 422, "invalid_source", "expected env.json or env.<project>.json in the repository root")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
@@ -364,7 +364,7 @@ func (Cluster) ImportEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 				break
 			}
 			if draft.Name == "" {
-				draft.Name = strings.TrimSuffix(strings.TrimPrefix(name, "env."), ".json")
+				draft.Name = strings.TrimPrefix(strings.TrimSuffix(name, ".json"), "env.")
 			}
 			file.Draft = &draft
 		}
@@ -374,6 +374,9 @@ func (Cluster) ImportEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 }
 
 func isEnvironmentManifest(name string) bool {
+	if name == "env.json" {
+		return true
+	}
 	return filepath.Base(name) == name && strings.HasPrefix(name, "env.") &&
 		strings.HasSuffix(name, ".json") && len(name) > len("env..json")
 }

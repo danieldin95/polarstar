@@ -155,6 +155,7 @@
     background: rgba(23, 162, 184, .08);
 }
 
+.env-import-grid [data-import-preview],
 .env-import-grid [data-import-credentials],
 .env-import-grid [data-import-json],
 .env-import-grid [data-import-status] {
