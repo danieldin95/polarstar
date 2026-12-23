@@ -1750,6 +1750,44 @@ func TestCodexDeepSeekConfig(t *testing.T) {
 	}
 }
 
+func TestCodexGuestFullAccess(t *testing.T) {
+	for name, cfg := range map[string]Config{
+		"api key":   {CodexAPIKey: "test-key"},
+		"auth json": {CodexAuth: `{"auth_mode":"chatgpt","tokens":{}}`},
+		"deepseek":  {DeepSeekKey: "test-key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg.User, cfg.RepoURL, cfg.RepoPath = "dev", "https://example.com/repo.git", "/home/dev/repo"
+			data, err := UserData(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Files []struct{ Path, Content string } `yaml:"write_files"`
+			}
+			if err := yaml.Unmarshal([]byte(data), &doc); err != nil {
+				t.Fatal(err)
+			}
+			var config string
+			for _, f := range doc.Files {
+				if f.Path == StagingDir+"/codex_config.toml" {
+					config = f.Content
+				}
+			}
+			root, _, _ := strings.Cut(config, "\n[")
+			for _, setting := range []string{`sandbox_mode = "danger-full-access"`, `approval_policy = "never"`} {
+				if !strings.Contains(root, setting) {
+					t.Fatalf("missing top-level %s in %q", setting, config)
+				}
+			}
+			command, err := RerunCommand(cfg)
+			if err != nil || !strings.Contains(command, config) {
+				t.Fatalf("rerun did not stage the same Codex config: %v", err)
+			}
+		})
+	}
+}
+
 func TestCodexAuthFiles(t *testing.T) {
 	repoPath := "/home/dev/repo"
 	codexAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"sk-codex-test"}}`
@@ -1839,9 +1877,9 @@ func TestCodexAuthFiles(t *testing.T) {
 				if !strings.Contains(config, codexConfigMarker) {
 					t.Fatalf("config.toml missing the managed marker:\n%s", config)
 				}
-				for _, unwanted := range []string{"[projects.", "trust_level", repoPath} {
+				for _, unwanted := range []string{"[projects.", "trust_level", repoPath, "sandbox_mode", "approval_policy"} {
 					if strings.Contains(config, unwanted) {
-						t.Fatalf("config.toml carries the project trust entry %q:\n%s", unwanted, config)
+						t.Fatalf("downloaded config.toml carries guest setting %q:\n%s", unwanted, config)
 					}
 				}
 			}

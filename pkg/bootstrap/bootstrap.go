@@ -334,14 +334,12 @@ func RerunCommand(cfg Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if plan.config != "" {
-		plan.config += codexTrustConfig(cfg.RepoPath)
-	}
 	if plan.auth != "" {
 		out.WriteString(stageFile(path.Join(staging, "codex_auth.json"), "LIGHTSTAR_CODEX_AUTH", plan.auth))
 	}
 	if plan.config != "" {
-		out.WriteString(stageFile(path.Join(staging, "codex_config.toml"), "LIGHTSTAR_CODEX_CONFIG", plan.config))
+		config := codexGuestConfig(plan.config, cfg.RepoPath)
+		out.WriteString(stageFile(path.Join(staging, "codex_config.toml"), "LIGHTSTAR_CODEX_CONFIG", config))
 	}
 	if plan.models != "" {
 		out.WriteString(stageFile(path.Join(staging, "codex_models.json"), "LIGHTSTAR_CODEX_MODELS", plan.models))
@@ -438,9 +436,8 @@ func planCodexAuth(cfg Config) (codexAuthPlan, error) {
 
 // CodexAuthFiles renders the ~/.codex files bootstrap installs for the active
 // provider, keyed by the file name in the guest's Codex home. It is the single
-// content source for the downloadable auth bundle: the project trust entry is
-// appended only by UserData/RerunCommand, so a download carries the catalog
-// settings without trusting a checkout on the user's machine.
+// content source for the downloadable auth bundle. Guest permissions and
+// project trust are applied only by UserData and RerunCommand.
 func CodexAuthFiles(cfg Config) (map[string]string, error) {
 	plan, err := planCodexAuth(cfg)
 	if err != nil {
@@ -459,14 +456,18 @@ func CodexAuthFiles(cfg Config) (map[string]string, error) {
 	return files, nil
 }
 
-// codexTrustConfig appends the project trust entry for one checkout path. The
-// section is kept with the managed config so a rerun does not drop it.
-func codexTrustConfig(repoPath string) string {
+// The VM provides isolation for guest Codex sessions. Keep these top-level
+// TOML settings ahead of any provider or project tables.
+func codexGuestConfig(config, repoPath string) string {
+	const fullAccess = `sandbox_mode = "danger-full-access"
+approval_policy = "never"
+`
+	config = fullAccess + config
 	repoPath = strings.TrimSpace(repoPath)
 	if repoPath == "" {
-		return ""
+		return config
 	}
-	return fmt.Sprintf("\n[projects.%s]\ntrust_level = \"trusted\"\n", strconv.Quote(repoPath))
+	return config + fmt.Sprintf("\n[projects.%s]\ntrust_level = \"trusted\"\n", strconv.Quote(repoPath))
 }
 
 // codexAPIKeyAuthJSON renders ~/.codex/auth.json for the API-key mode.
@@ -695,12 +696,6 @@ func renderScript(cfg Config) (string, []interface{}, error) {
 	if planErr != nil {
 		return "", nil, planErr
 	}
-	// Mark the project checkout as trusted in the user-level Codex config so
-	// the post-create AI review (and later interactive Codex sessions) do not
-	// ask to trust the repository and may load its project-local config.
-	if authPlan.config != "" {
-		authPlan.config += codexTrustConfig(repoPath)
-	}
 
 	script := []string{
 		"set -eu",
@@ -866,7 +861,7 @@ else console=; fi`,
 		writeFiles = append(writeFiles, map[string]interface{}{
 			"path":        codexConfigStage,
 			"permissions": "0600",
-			"content":     authPlan.config,
+			"content":     codexGuestConfig(authPlan.config, repoPath),
 		})
 		script = append(script,
 			fmt.Sprintf("install -m 0600 -o %s -g %s %s %s", user, user,

@@ -1075,8 +1075,9 @@ owner、成员、放置、网络分配和项目定义，创建新的 `ct-` 任�
 **下载配置** 按钮。**下载配置** 只在提供方已配置时可用，下载所选账号该提供方当前已保存
 设置的 `~/.codex` 文件包 `lightstar-codex-auth-<provider>.zip`：根目录包含 bootstrap 会
 写入的 `auth.json`、`config.toml`、`models.json` 中该提供方生效的文件（Codex 为
-`auth.json` + `config.toml`，DeepSeek 为 `config.toml` + `models.json`），内容取自 bootstrap 对同一已保存设置的渲染结果，config.toml 不含项目
-信任项、auth.json 为保存的原文；解压到本机 `~/.codex` 即可使用。
+`auth.json` + `config.toml`，DeepSeek 为 `config.toml` + `models.json`），内容取自 bootstrap 对同一已保存设置的渲染结果。
+虚机上的 Codex 默认启用 Full Access。下载的 `config.toml` 不含虚机的 Full Access 设置和项目信任项，
+`auth.json` 为保存的原文。解压到本机 `~/.codex` 即可使用。
 下载的是已保存配置，不使用表单中尚未保存的修改，也不受默认认证方式影响。由于下载包含
 凭据明文，保存/清除/测试/下载对管理员会话、带 `admin` scope 的 admin 角色 token，以及
 (针对自己的记录) 管理面的 guest 密码会话或持有 `env:rw`（环境自动化）/`catalog:rw`

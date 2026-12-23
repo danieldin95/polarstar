@@ -216,9 +216,15 @@ API Key/服务器地址/模型/思考模式留空时使用后端的默认值；�
 写入的旧 `auth.json`（`.lightstar-auth.managed` 标记）、`config.toml` 和 `models.json`，
 用户自行创建且无标记的文件不受影响。生成的 `config.toml` 同时写入
 `[projects."<项目检出路径>"]` 与 `trust_level = "trusted"`，使 Codex 信任项目仓库目录。
+
+首启、普通重跑和定时重跑时，虚机中的托管 `~/.codex/config.toml` 默认启用
+Full Access（`sandbox_mode = "danger-full-access"`、`approval_policy = "never"`）。
+这也适用于登录虚机后手动启动的 Codex。它可以在登录用户权限范围内读写文件、
+执行命令和访问网络，无需逐次确认。请只在隔离的虚机中运行可信项目。
+
 Dashboard 的 **Codex 认证** 卡片可按提供方 **下载配置**：把该提供方当前已保存设置对应的
 `~/.codex` 文件打成 `lightstar-codex-auth-<provider>.zip`（内容取自 bootstrap 对已保存设置
-的渲染结果；config.toml 不含随项目路径生成的 `[projects...]` 信任项，auth.json 为保存的
+的渲染结果；config.toml 不含虚机的 Full Access 设置和 `[projects...]` 信任项，auth.json 为保存的
 原文），解压到本机 `~/.codex` 即可直接使用；
 下载的是所选账号当前已保存的配置，需要该账号的写权限（自己的记录：`env:rw` 或
 `catalog:rw`，节点为 `secret:rw`，或 admin scope/管理员会话；其他账号：管理员身份），

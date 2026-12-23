@@ -1402,8 +1402,10 @@ enabled only when the provider is configured and downloads the selected
 account's currently saved `~/.codex` bundle as `lightstar-codex-auth-<provider>.zip`. The
 zip holds the files bootstrap would write for that provider at the archive root
 (Codex: `auth.json` + `config.toml`; DeepSeek: `config.toml` + `models.json`), rendered from the same bootstrap settings as the
-guest install (without project trust entries; `auth.json` is the stored
-document); extract it into `~/.codex` on the local machine.
+guest install. Codex runs with Full Access by default on the VM. The downloaded
+`config.toml` omits the VM's Full Access settings and project trust entries.
+The archive includes the stored `auth.json` document for that authentication mode.
+Extract it into `~/.codex` on the local machine.
 The download uses the saved configuration, not unsaved form edits, and does not
 depend on which provider is the default. Because it contains plaintext
 credentials, Save/Clear/Test/Download are shown to an administrator session, an
