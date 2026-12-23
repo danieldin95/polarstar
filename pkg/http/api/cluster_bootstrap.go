@@ -264,7 +264,7 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 		if run.State != "running" {
 			text = ""
 		}
-		ResponseJson(w, map[string]any{"state": run.State, "files": run.Files, "text": text})
+		ResponseJson(w, map[string]any{"state": run.State, "exit": run.Exit, "files": run.Files, "text": text})
 		return
 	}
 	if name == "archive.zip" {

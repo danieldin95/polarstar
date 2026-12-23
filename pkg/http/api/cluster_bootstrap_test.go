@@ -290,12 +290,16 @@ func TestBootstrapLivePreview(t *testing.T) {
 		w := get(path)
 		var p struct {
 			State string
+			Exit  *int
 			Text  string
 			Files []testrun.File
 		}
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
 			json.Unmarshal(w.Body.Bytes(), &p) != nil || p.State != state || p.Text != text || len(p.Files) != files || strings.Contains(w.Body.String(), "hidden") {
 			t.Fatalf("preview %d %s", w.Code, w.Body.String())
+		}
+		if (p.Exit == nil) != (run.Exit == nil) || p.Exit != nil && *p.Exit != *run.Exit {
+			t.Fatalf("unexpected preview exit code: %s", w.Body.String())
 		}
 	}
 	check("running", "", 0)
@@ -311,7 +315,7 @@ func TestBootstrapLivePreview(t *testing.T) {
 	if w := serveAPI(mgr, basicRequest("GET", base+path, "alice", "Alice-test-9234", "")); w.Code != 404 {
 		t.Fatal("non-owner live preview", w.Code)
 	}
-	run.State, run.Ended = "passed", time.Now()
+	run.State, run.Ended, run.Exit = "passed", time.Now(), new(int)
 	if err := s.Finish(run, false); err != nil {
 		t.Fatal(err)
 	}

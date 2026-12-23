@@ -833,9 +833,9 @@ const server = createServer(async (req, res) => {
     if (["sample", scheduleRunId].some(id => pathname.startsWith(`/api/v1/cluster/bootstrap/runs/${id}/logs/`))) {
         const file = pathname.split("/").pop();
         if (url.searchParams.get("preview") === "1") {
-            const {state, files} = bootstrapRuns[1];
+            const {state, exit, files} = bootstrapRuns[1];
             assert.ok(pathname.includes("/" + scheduleRunId + "/") && ["bootstrap.log", "star-auto.log"].includes(file));
-            return reply(res, {state, files, text:file === "star-auto.log" ? liveLog : ""});
+            return reply(res, {state, exit, files, text:file === "star-auto.log" ? liveLog : ""});
         }
         assert.equal(req.headers.range, file === "ai-report.md" ? "bytes=0-262143" : "bytes=-262144");
         const text = {"bootstrap.log":"boot <b>literal</b>", "star-auto.log":"case rc=7", "ai-report.md":"# Review"}[file];
@@ -2869,14 +2869,22 @@ checks: try {
         await waitFor("$('#bootstrapSchedule [data-log-status]').text().includes('Waiting for log output')");
         await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
         await evaluate(`Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
-            writeText: async text => { window.copiedRunSSH = text; }
+            writeText: async text => { window.copiedRunText = text; }
         }})`);
         await click("#bootstrapSchedule [data-log-ssh]");
         const workDir = "/var/lib/lightstar-runs/" + scheduleRunId + "/work/";
-        assert.equal(await evaluate("$('#bootstrapSchedule [data-log-path]').text()"), workDir);
-        assert.equal(await evaluate("window.copiedRunSSH"),
-            `ssh -t -p 2222 ubuntu@192.168.236.141 'cd ${workDir} && exec "$SHELL" -i'`);
+        const workCommand = `ssh -t -p 2222 ubuntu@192.168.236.141 'cd ${workDir} && exec "$SHELL" -i'`;
+        const workspaceVisible = `
+            $('#bootstrapSchedule [data-log-path]:visible').text() === '${workDir}' &&
+            $('#bootstrapSchedule [data-log-path] + [data-log-path-copy]:visible .bi-clipboard').length === 1 &&
+            $('#bootstrapSchedule [data-ssh-local]:visible').attr('href') === 'ssh://ubuntu@192.168.236.141:2222' &&
+            $('#bootstrapSchedule [data-log-ssh]:visible').attr('title') === ${JSON.stringify(workCommand)}`;
+        await check("running preview offers local SSH and the workspace command", workspaceVisible);
+        assert.equal(await evaluate("window.copiedRunText"), workCommand);
         console.log("PASS live preview copies the local SSH command for this VM and run directory");
+        await click("#bootstrapSchedule [data-log-path-copy]");
+        assert.equal(await evaluate("window.copiedRunText"), workDir);
+        console.log("PASS the copy icon beside the workspace copies only the directory path");
         await check("live logs start with two choices and no downloads", `
             $('#bootstrapSchedule [data-log-file] option').length === 2 &&
             $('#bootstrapSchedule [data-log-file]').outerWidth() >= 180 &&
@@ -2891,14 +2899,57 @@ checks: try {
         await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('next step')");
         await check("refresh preserves scroll position when reading earlier output", `
             $('#bootstrapSchedule [data-log-output]').scrollTop() === 30`);
-        second.state = "passed";
+        second.state = "failed";
+        second.exit = 0;
         second.files = bootstrapRuns[0].files;
         await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('case rc=7')");
+        await check("case failure keeps both SSH actions in the live preview", workspaceVisible);
         await check("completion keeps the selected log and unlocks the archived files", `
-            !$('#bootstrapSchedule [data-log-work]:visible, #bootstrapSchedule [data-log-ssh][title]').length &&
             $('#bootstrapSchedule [data-log-file]').val() === 'star-auto.log' &&
             $('#bootstrapSchedule [data-log-file] option').length === 3 &&
             $('#bootstrapSchedule [data-log-download]:visible').attr('href').endsWith('/${scheduleRunId}/logs/star-auto.log?download=1')`);
+        await click("#bootstrapSchedule [data-log-back]");
+        await waitFor(`$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
+        const previewRun = `#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-preview]`;
+        await click(previewRun);
+        await waitFor(workspaceVisible);
+        await evaluate("window.copiedRunText = null");
+        await click("#bootstrapSchedule [data-log-path-copy]");
+        assert.equal(await evaluate("window.copiedRunText"), workDir);
+        await click("#bootstrapSchedule [data-log-ssh]");
+        assert.equal(await evaluate("window.copiedRunText"), workCommand);
+        await click("#bootstrapSchedule [data-log-back]");
+        second.state = "error";
+        delete second.exit;
+        await click("#bootstrapSchedule [data-refresh]");
+        await waitFor("$('#bootstrapSchedule tbody').text().includes('Execution error')");
+        await click(previewRun);
+        await check("dispatch errors with only an archive have no guest workspace", `
+            !$('#bootstrapSchedule [data-log-work]:visible, #bootstrapSchedule [data-ssh-local][href]').length`);
+        await click("#bootstrapSchedule [data-log-back]");
+        second.exit = 9;
+        delete second.files;
+        await click("#bootstrapSchedule [data-refresh]");
+        await waitFor(`!$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
+        await click(previewRun);
+        await waitFor(workspaceVisible);
+        await check("failed bootstrap without logs still offers SSH without a download", `
+            $('#bootstrapSchedule [data-log-file]').is(':disabled') &&
+            !$('#bootstrapSchedule [data-log-download]:visible').length`);
+        await click("#bootstrapSchedule [data-log-back]");
+        second.state = "running";
+        delete second.exit;
+        await click("#bootstrapSchedule [data-refresh]");
+        await waitFor("$('#bootstrapSchedule tbody').text().includes('Running')");
+        await click(previewRun);
+        await waitFor(workspaceVisible);
+        second.state = "passed";
+        second.exit = 0;
+        second.files = bootstrapRuns[0].files;
+        await evaluate("$('#bootstrapSchedule [data-log-file]').val('star-auto.log').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-log-download]:visible').length");
+        await check("success removes the workspace and both SSH actions", `
+            !$('#bootstrapSchedule [data-log-work]:visible, #bootstrapSchedule [data-log-ssh][title], #bootstrapSchedule [data-ssh-local][href]').length`);
         await click("#bootstrapSchedule [data-log-back]");
         await waitFor(`$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
         bootstrapRuns.push(...Array.from({length:9}, (_, i) => ({

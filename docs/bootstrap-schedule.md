@@ -39,12 +39,14 @@ PolarStar 可以在已部署的测试虚机上反复执行默认自动化流程�
   参见[脚本模板](automation/templates/star-auto/README.md)。
 - 每轮在客户机的 `/var/lib/lightstar-runs/<runId>/work/` 重新检出项目和
   独立脚本仓库，分别放在 `project/` 和 `automation/` 中。脚本在本轮项目目录中
-  执行，应使用相对路径，并能在同一虚机
-  上重复执行。收尾后清理临时检出，不清理原工作目录或用户数据。原诊断页面
-  的普通重试仍可以复用已有检出，适合修复后重试。
-- 运行中打开「运行历史 → 预览」可查看本轮的虚拟机工作目录。具备实例 SSH
-  权限且能获取连接地址时，点击「复制 SSH 命令」，在本地终端执行即可登录并进入
-  本轮的 `work/` 目录。任务结束后临时目录会被清理，已复制的命令也将无法进入该目录。
+  执行，应使用相对路径，并能在同一虚机上重复执行。只有用例通过且 bootstrap
+  收尾成功才会立即删除本轮的 `work/`。测试失败、执行失败或执行超时时，已创建的
+  工作目录保留供排查，满三天后由下一轮运行清理。原工作目录和用户数据不受影响。
+  原诊断页面的普通重试仍可以复用已有检出，适合修复后重试。
+- 运行中或失败后，打开「运行历史 → 预览」可查看本轮的虚拟机工作目录。
+  具备实例 SSH 权限且能获取连接地址时，点击「打开本地 SSH」可调用本机客户端
+  登录虚拟机。要直接进入本轮的 `work/` 目录，请点击「复制 SSH 命令」并在本地
+  终端执行。历史日志的保留期更长，工作目录清理后，命令将无法进入该目录。
 - 默认跟随远端默认分支。配置了分支则每轮拉取该分支，固定 tag 或 Gerrit patch
   set 仍按指定版本执行。即使提交没有变化也会测试。任一仓库更新失败则终止本轮，
   不会使用旧代码。默认 runner 的 post 收尾和 AI 分析仍按原项目流程执行。
@@ -111,7 +113,7 @@ curl -fsS -H "$auth" "$POLARSTAR_URL/api/v1/cluster/bootstrap/runs/$RUN_ID/logs/
 | `DELETE schedule` | 删除计划，保留历史 |
 | `POST runs` | 立即运行，部署范围返回 `runs` 列表，每个实例有独立 ID 和状态 |
 | `GET /api/v1/cluster/bootstrap/runs/{id}/logs/{file}` | 返回已归档的日志或 Markdown 报告，传 `download=1` 下载 |
-| `GET /api/v1/cluster/bootstrap/runs/{id}/logs/{file}?preview=1` | 仅适用于 `bootstrap.log` 和 `star-auto.log`。返回 JSON，`state` 为运行状态，运行时 `text` 为脱敏后的日志尾部，结束后 `files` 列出可用归档 |
+| `GET /api/v1/cluster/bootstrap/runs/{id}/logs/{file}?preview=1` | 仅适用于 `bootstrap.log` 和 `star-auto.log`。返回 JSON，`state` 为运行状态，`exit` 为客户机返回的外层退出码（未收到时为 `null`），运行时 `text` 为脱敏后的日志尾部，结束后 `files` 列出可用归档 |
 | `GET /api/v1/cluster/bootstrap/runs/{id}/logs/archive.zip` | 下载该次运行的所有已归档文件 |
 
 `scope=deployment` 与 `member` 互斥。保留 `?member=worker` 单实例接口。部署查询返回 `memberCount`，计划不一致时返回 `mixed=true` 和 `plan=null`。

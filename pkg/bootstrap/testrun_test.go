@@ -58,7 +58,7 @@ shift; exec "$@"`,
 		t.Fatal(err)
 	}
 	write(project+"/.star/ai-report.md", "stale checkout report")
-	for n := 1; n <= 3; n++ {
+	for n := 1; n <= 4; n++ {
 		t.Setenv("LIGHTSTAR_ANALYZE", "1")
 		switch n {
 		case 1:
@@ -67,6 +67,8 @@ shift; exec "$@"`,
 			write(bin+"/codex", "#!/bin/sh\ncat >/dev/null\necho '401 Unauthorized' >&2\nexit 1\n")
 		case 3:
 			t.Setenv("LIGHTSTAR_ANALYZE", "0")
+		case 4:
+			write(auto+"/10-prepare.sh", "exit 9\n")
 		}
 		write(project+"/version", fmt.Sprintf("project-%d\n", n))
 		write(auto+"/30-case.sh", fmt.Sprintf("cat version; echo script-%d; exit %d\n", n, 7*(n-1)))
@@ -97,6 +99,20 @@ shift; exec "$@"`,
 		for read("exit.rc") == "" && time.Now().Before(until) {
 			time.Sleep(20 * time.Millisecond)
 		}
+		if n == 1 {
+			if _, err := os.Stat(work + "/work"); !os.IsNotExist(err) {
+				t.Fatal("successful run retained its temporary checkout")
+			}
+		} else if read("work/project/version") != fmt.Sprintf("project-%d", n) ||
+			!strings.Contains(read("work/automation/30-case.sh"), fmt.Sprintf("script-%d", n)) {
+			t.Fatalf("run %d lost its failed checkout: %s", n, read("bootstrap.log"))
+		}
+		if n == 4 {
+			if read("exit.rc") != "9" || read("case.rc") != "" {
+				t.Fatalf("unexpected prepare failure result: %s", read("bootstrap.log"))
+			}
+			continue
+		}
 		if read("exit.rc") != "0" || read("case.rc") != fmt.Sprint(7*(n-1)) || read("clone.sha") != git(project, "rev-parse", "HEAD") ||
 			read("clone-auto.sha") != git(auto, "rev-parse", "HEAD") || !strings.Contains(read("star-auto.log"), fmt.Sprintf("project-%d\nscript-%d", n, n)) {
 			t.Fatalf("run %d failed: %s\n%s", n, read("bootstrap.log"), read("star-auto.log"))
@@ -117,9 +133,6 @@ shift; exec "$@"`,
 		if strings.Contains(report, "stale checkout") || n == 1 && report != "# AGREE\n" ||
 			n == 2 && !strings.Contains(report, "UNCONFIRMED") || n == 3 && report != "" {
 			t.Fatalf("run %d report = %q, bootstrap log = %s", n, report, read("bootstrap.log"))
-		}
-		if _, err := os.Stat(work + "/work"); !os.IsNotExist(err) {
-			t.Fatal("temporary checkout retained")
 		}
 	}
 }

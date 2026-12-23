@@ -64,8 +64,11 @@ chmod 0640 bootstrap.log
   timeout -k 30s 12h /bin/bash -e 9>&- <<'LIGHTSTAR_RUN_BODY' || rc=$?
 %s
 LIGHTSTAR_RUN_BODY
-  rm -rf -- work
   rm -f -- deploy_key auto_deploy_key codex_auth.json codex_config.toml codex_models.json
+  # The runner can exit successfully even when a case failed.
+  if [ "$rc" -eq 0 ] && [ -s clone.sha ] && [ "$(head -c 80 case.rc)" = 0 ]; then
+    rm -rf -- work
+  fi
   printf '%%s\n' "$rc" > exit.tmp
   mv exit.tmp exit.rc
 ) </dev/null >>bootstrap.log 2>&1 &

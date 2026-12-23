@@ -1,6 +1,6 @@
 import {listPager, updateListPager} from "../../container/polarstar-guests.js";
 import {sshTarget} from "../../lib/ssh.js";
-import {copyValue} from "../instance/polarstarssh.js";
+import {copyValue, localSSHURL} from "../instance/polarstarssh.js";
 import {ansiToHtml} from "../../lib/ansilog.js";
 import {markdownToHtml} from "../../lib/markdown.js";
 import {I18N} from "../../lib/i18n.js";
@@ -119,8 +119,17 @@ export function openBootstrapSchedule(page, name, trigger) {
                 </div>
                 <div class="schedule-controls small text-muted mb-2 d-none" data-log-work>
                     <span><i class="bi bi-folder2-open mr-1" aria-hidden="true"></i>${tr("workspace")}</span>
-                    <code class="text-break" data-log-path></code>
-                    <button type="button" class="btn btn-outline-dark btn-sm text-nowrap ml-auto d-none" data-log-ssh>
+                    <span class="d-inline-flex align-items-center mw-100">
+                        <code class="text-break" data-log-path></code>
+                        <button type="button" class="btn btn-link btn-sm flex-shrink-0 p-0 ml-1" data-log-path-copy
+                                title="${tr("copy path")}" aria-label="${tr("copy path")}">
+                            <i class="bi bi-clipboard" aria-hidden="true"></i>
+                        </button>
+                    </span>
+                    <a class="btn btn-outline-dark btn-sm text-nowrap ml-auto d-none" data-ssh-local rel="noopener">
+                        <i class="bi bi-terminal" aria-hidden="true"></i>${I18N.i("open local ssh")}
+                    </a>
+                    <button type="button" class="btn btn-outline-dark btn-sm text-nowrap d-none" data-log-ssh>
                         <i class="bi bi-clipboard" aria-hidden="true"></i>${tr("workspace ssh")}
                     </button>
                 </div>
@@ -219,8 +228,16 @@ export function openBootstrapSchedule(page, name, trigger) {
         if (names.includes(selected)) logFile.val(selected);
         logFile.prop("disabled", !names.length);
     }
+    function hasWorkspace(run) {
+        // A dispatch error can have an archived log but no guest exit code.
+        return run.state === "running" || run.state === "failed" ||
+            (run.exit != null && ["error", "timeout", "unknown"].includes(run.state));
+    }
+    let workspaceSeq = 0;
     function showWorkspace(run) {
+        const seq = ++workspaceSeq;
         const work = find("[data-log-work]").addClass("d-none");
+        const local = find("[data-ssh-local]").addClass("d-none").removeAttr("href");
         const ssh = find("[data-log-ssh]").addClass("d-none").off("click").removeAttr("title");
         if (!run || !/^[a-f0-9]{32}$/.test(run.id)) return;
         const dir = "/var/lib/lightstar-runs/" + run.id + "/work/";
@@ -228,13 +245,14 @@ export function openBootstrapSchedule(page, name, trigger) {
         const member = page.view?.bundleMembers?.find(m => m.instance === run.uuid && m.node === run.node);
         if (!member?.canSSH) return;
         page.api.instanceSSH(run.uuid, run.node, info => {
-            if (closed || !live || activeRun !== run || (info?.uuid && info.uuid !== run.uuid)) return;
+            if (closed || seq !== workspaceSeq || activeRun !== run || (info?.uuid && info.uuid !== run.uuid)) return;
             const {host, user, port} = sshTarget(info);
             // Build the local command only from validated endpoint fields.
             if (!/^[a-z0-9:][a-z0-9.:-]*$/i.test(host) || (user && !/^[a-z_][a-z0-9_.-]*$/i.test(user)) ||
                 !Number.isInteger(port) || port > 65535) return;
             const dest = user ? user + "@" + host : host;
             const command = `ssh -t ${port === 22 ? "" : "-p " + port + " "}${dest} 'cd ${dir} && exec "$SHELL" -i'`;
+            local.attr("href", localSSHURL(info)).removeClass("d-none");
             ssh.attr("title", command).removeClass("d-none").on("click", () => copyValue(command));
         }, () => {
             // The directory remains visible even if SSH information is unavailable.
@@ -246,7 +264,7 @@ export function openBootstrapSchedule(page, name, trigger) {
         logRequest = $.ajax({url, dataType:"json", timeout:15000}).done(data => {
             if (data.state !== "running") {
                 live = false;
-                showWorkspace(null);
+                if (!hasWorkspace(data)) showWorkspace(null);
                 const names = (data.files || []).map(f => f.name);
                 setFiles(names, file);
                 if (names.length) loadLog(logFile.val() === file);
@@ -300,13 +318,15 @@ export function openBootstrapSchedule(page, name, trigger) {
         returnTo = button;
         find("#scheduleLogTitle").text([run.member, run.node, new Date(run.started).toLocaleString()].filter(Boolean).join(" · "));
         live = run.state === "running";
-        showWorkspace(live ? run : null);
-        logDownload.toggleClass("d-none", live).removeAttr("href");
-        setFiles(live ? ["bootstrap.log", "star-auto.log"] : run.files.map(f => f.name));
+        showWorkspace(hasWorkspace(run) ? run : null);
+        logDownload.addClass("d-none").removeAttr("href");
+        const names = live ? ["bootstrap.log", "star-auto.log"] : (run.files || []).map(f => f.name);
+        setFiles(names);
         scheduleView.addClass("d-none");
         logView.removeClass("d-none").scrollTop(0);
         logFile.trigger("focus");
-        loadLog();
+        if (names.length) loadLog();
+        else logStatus.text(tr("log unavailable"));
     }
     function backToHistory() {
         stopLog();
@@ -321,6 +341,7 @@ export function openBootstrapSchedule(page, name, trigger) {
         if (refresh) request("GET", undefined, false);
     }
     logFile.on("change", () => loadLog());
+    find("[data-log-path-copy]").on("click", () => copyValue(find("[data-log-path]").text()));
     find("[data-log-back]").on("click", backToHistory);
     const renderRows = () => {
         const body = find("tbody").empty();
@@ -358,7 +379,7 @@ export function openBootstrapSchedule(page, name, trigger) {
             const actions = cell().addClass("text-nowrap");
             const available = !!run.files?.length;
             $('<button type="button" class="btn btn-outline-dark btn-sm" data-log-preview>')
-                .prop("disabled", !available && run.state !== "running")
+                .prop("disabled", !available && !hasWorkspace(run))
                 .append('<i class="bi bi-eye" aria-hidden="true"></i>', tr("preview logs"))
                 .on("click", e => showLogs(run, e.currentTarget)).appendTo(actions);
             const download = $('<a class="btn btn-outline-dark btn-sm ml-1" data-log-archive download>')

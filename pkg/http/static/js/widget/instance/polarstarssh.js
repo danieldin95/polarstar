@@ -52,7 +52,7 @@ function sshCommand(info) {
 
 // localSSHURL builds the standard ssh:// URL the browser hands to the local SSH
 // client. userinfo is percent-encoded and IPv6 hosts are bracketed.
-function localSSHURL(info) {
+export function localSSHURL(info) {
     const target = sshTarget(info);
     if (!target.host) {
         return "";
