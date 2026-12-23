@@ -2353,6 +2353,18 @@ checks: try {
     }
 
     async function checkGuestTemplateImages() {
+        for (const width of [375, 760, 1440]) {
+            await send("Emulation.setDeviceMetricsOverride",
+                {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+            await check("guest template toolbar spacing at " + width + "px", `(() => {
+                const tabs = document.querySelector('#catalog-tabs').getBoundingClientRect();
+                return ['#catalog-filter', '#catalog-refresh', '#catalog-add-button'].every(selector => {
+                    const box = document.querySelector(selector).getBoundingClientRect();
+                    return ${width} < 1440 ? box.top >= tabs.bottom + 10 :
+                        box.left >= tabs.right && box.top < tabs.bottom && box.bottom > tabs.top;
+                });
+            })()`);
+        }
         const start = requests.length;
         for (const image of ["rocky", "ubuntu"]) {
             await click("#catalog-add-button");
