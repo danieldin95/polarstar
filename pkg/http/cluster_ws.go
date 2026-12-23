@@ -43,21 +43,14 @@ func (ClusterWS) SSH(ws *websocket.Conn) {
 // Tokens never reach the record in plaintext: user.Token is the token name
 // api.GetUser resolved, not the bearer value.
 func auditWSRecord(req *http.Request, user schema.User, authenticated bool, action, node, target, result string, status int) *schema.History {
-	auditUser := "anonymous"
-	if authenticated {
-		switch {
-		case user.Token != "":
-			auditUser = "token:" + user.Token
-		case user.Name != "":
-			auditUser = user.Name
-		}
+	if !authenticated || user.Name == "" {
+		user = schema.User{Name: "anonymous"}
 	}
 	requestID := strings.TrimSpace(req.Header.Get(auditRequestIDHeader))
 	if requestID == "" {
 		requestID = libstar.GenUUID()
 	}
-	return &schema.History{
-		User:      auditUser,
+	return auditWithActor(user, schema.History{
 		Date:      time.Now().Format(time.RFC3339),
 		Method:    "WS",
 		Url:       req.URL.Path,
@@ -68,7 +61,7 @@ func auditWSRecord(req *http.Request, user schema.User, authenticated bool, acti
 		Target:    target,
 		Node:      node,
 		RequestId: requestID,
-	}
+	})
 }
 
 // audit appends one proxy attempt to the manager audit log.

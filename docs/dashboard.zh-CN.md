@@ -1211,17 +1211,16 @@ guest 密码会话只读取、筛选、分面和导出自己的记录（即使 U
 末列为 **动作**（Actions）。该列的 ⋯ 菜单提供 **查看详情**（打开记录详情）和 **复制请求 ID**
 （复制用于对账的请求 ID；记录没有请求 ID 时禁用）。
 
-搜索框为实时过滤——输入即生效、按 Enter 立即应用——同时匹配节点和请求 ID。**高级筛选**
+搜索框为实时过滤——输入即生效、按 Enter 立即应用——同时匹配节点、请求 ID、Token 所属用户和 Token ID。**高级筛选**
 保留用户、操作、节点、方法、状态码类别（`2xx`–`5xx`）以及起止时间范围，改动即应用；
 **重置** 清空搜索和全部筛选条件。搜索框、**高级筛选**、**重置**、**导出 CSV**、
 **刷新** 与总条数位于同一工具栏行。分页仍在服务端完成，每页可选 5/10/20/50 行
 （默认 10）：分页器显示 `起–止 / 总数` 范围以及上一页/当前页/下一页控件，**导出 CSV**
 下载匹配当前筛选的全部记录（不限于当前页）。管理面的 CSV 表头为
-`Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client`；节点
-Dashboard 自带的审计页保持不变——CSV 导出仍为不含 Node 与 Request ID 的 9 列，客户机
-角色仍只能看到自己的记录，其 meta 接口仍只返回 users 与 actions。点击行（或在该行按
-Enter）打开记录详情：头部的方法与状态，以及日期、用户、操作、URL、目标、节点、请求
-ID、状态、结果和客户端地址。
+`Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client,TokenOwner,TokenId`。
+节点导出省略 Node 与 Request ID 两列。普通用户只能查看本人的审计记录。
+点击行或按 Enter，查看操作、请求与结果。使用 Token 认证时，用户列和详情中会显示
+所属用户、Token 名称和 Token ID。旧记录可能只有 Token 名称。
 
 请求 ID 是两套记录之间的对账键：管理面设置 `X-LightStar-Request-Id`（调用方未提供时
 自动生成），写入记录并随代理请求转发给节点，节点审计记录因此带同一个 ID，管理面的

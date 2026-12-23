@@ -255,9 +255,9 @@ func csvSafe(value string) string {
 func (a Audit) exportRows(records []schema.History) [][]string {
 	rows := make([][]string, 0, len(records)+1)
 	if a.Manager {
-		rows = append(rows, []string{"Date", "User", "Action", "Method", "URL", "Target", "Node", "RequestId", "Status", "Result", "Client"})
+		rows = append(rows, []string{"Date", "User", "Action", "Method", "URL", "Target", "Node", "RequestId", "Status", "Result", "Client", "TokenOwner", "TokenId"})
 	} else {
-		rows = append(rows, []string{"Date", "User", "Action", "Method", "URL", "Target", "Status", "Result", "Client"})
+		rows = append(rows, []string{"Date", "User", "Action", "Method", "URL", "Target", "Status", "Result", "Client", "TokenOwner", "TokenId"})
 	}
 	for _, record := range records {
 		row := []string{
@@ -273,7 +273,8 @@ func (a Audit) exportRows(records []schema.History) [][]string {
 			// string field passes through csvSafe.
 			row = append(row, csvSafe(record.Node), csvSafe(record.RequestId))
 		}
-		row = append(row, strconv.Itoa(record.Status), csvSafe(record.Result), csvSafe(record.Client))
+		row = append(row, strconv.Itoa(record.Status), csvSafe(record.Result), csvSafe(record.Client),
+			csvSafe(record.TokenOwner), csvSafe(record.TokenId))
 		rows = append(rows, row)
 	}
 	return rows

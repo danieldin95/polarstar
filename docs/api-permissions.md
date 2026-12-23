@@ -619,8 +619,8 @@ manager listener 注册的是 `Manager: true` 版本（读管理面自己的记�
 
 | 参数 | 说明 |
 |---|---|
-| `q` | 全文搜索，覆盖 user、action、method、url、target、result、client、node、requestId |
-| `user`、`action`、`node` | 精确匹配；`node` 为记录归属的集群节点 |
+| `q` | 全文搜索，覆盖 user、tokenOwner、tokenId、action、method、url、target、result、client、node、requestId |
+| `user`、`action`、`node` | 精确匹配。`user` 可匹配账号或 `token:<name>`，`node` 为记录归属的集群节点 |
 | `method` | 忽略大小写匹配 |
 | `statusClass` | 1–5，对应 1xx–5xx |
 | `from`、`to` | RFC3339、不带时区的日期时间或纯日期；纯日期按服务器本地时区，`to` 取当日末尾 |
@@ -631,11 +631,16 @@ manager listener 注册的是 `Manager: true` 版本（读管理面自己的记�
 `{"error":{"code":"invalid_filter","message":"invalid audit filter: ..."}}`。
 
 `GET /api/audit/export` 复用同一组筛选参数，忽略分页（导出全部匹配），表头为
-`Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client`（11 列，比节点
+`Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client,TokenOwner,TokenId`（13 列，比节点
 侧多 `Node`、`RequestId`），文件名为 `audit-<YYYYMMDD-HHMMSS>.csv`，字符串字段做表格
 公式注入转义。
 
-记录内容与关联：manager 中间件为每个非 GET 的 `/api` 写请求写一条记录——既包括管理面
+Token 登录成功、退出、受审计的 API 写操作及控制台连接均记录认证时的 `tokenOwner`
+和 `tokenId`。同名 Token 可按 ID 区分。密码登录及旧记录没有这些字段。
+Token 认证失败时不记录未经验证的 Token 信息。审计不会保存认证令牌原文或哈希。
+独立版 PolarStar 每 2 秒保存变更的审计记录，正常退出时再次保存。
+
+manager 中间件为每个非 GET 的 `/api` 写请求写一条记录——既包括管理面
 本地写（`/api/user`、`/api/v1/token`、`/api/v1/nodes*` 等，`user` 为 `token:<name>` 时
 表示 token 身份），也包括经 `/api/v1/nodes/{node}/proxy/...` 转发的写；转发写记为
 `node.proxy.create|update|delete`（按方法），`node` 取路径中的节点（也接受 `?node=`
@@ -645,7 +650,7 @@ manager listener 注册的是 `Manager: true` 版本（读管理面自己的记�
 
 节点 listener 的 `/api/audit*` 行为不变：GET 仍允许 guest 读取自己的记录（`user` 被强制
 过滤为本人），`/api/audit/meta` 与 `/api/audit/export` 仍仅 admin，meta 响应仍只有
-`users`/`actions`，CSV 仍为不含 `Node`、`RequestId` 的 9 列。
+`users`/`actions`，CSV 仍为不含 `Node`、`RequestId` 的 11 列。
 
 ## 6. 权限矩阵
 

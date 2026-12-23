@@ -112,8 +112,7 @@ func (w WsGraphics) GetTarget(r *http.Request) string {
 // audit records one console session attempt in the audit log.
 func (w WsGraphics) audit(req *http.Request, result string, status int) {
 	user, _ := api.GetUser(req)
-	service.SERVICE.History.Add(&schema.History{
-		User:      user.Name,
+	service.SERVICE.History.Add(auditWithActor(user, schema.History{
 		Date:      time.Now().Format(time.RFC3339),
 		Method:    req.Method,
 		Url:       req.URL.Path,
@@ -123,7 +122,7 @@ func (w WsGraphics) audit(req *http.Request, result string, status int) {
 		Action:    "console.open",
 		Target:    api.GetQueryOne(req, "id"),
 		RequestId: auditRequestID(req),
-	})
+	}))
 }
 
 func (w WsGraphics) Handle(ws *websocket.Conn) {

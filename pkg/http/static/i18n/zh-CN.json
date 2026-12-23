@@ -1228,6 +1228,7 @@
   "auth type hint": "使用目标 LightStar 签发的 admin 范围令牌。",
   "token permissions": "Token 权限",
   "token permissions hint": "PolarStar 会在执行节点管理操作前验证令牌是否包含 admin 权限。",
+  "token id": "Token ID",
   "token name": "Token 名称",
   "token groups": "权限组",
   "token scopes": "权限项",

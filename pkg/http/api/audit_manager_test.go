@@ -263,7 +263,7 @@ func TestManagerAuditExport(t *testing.T) {
 		t.Fatalf("export status = %d (%s)", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
-	header := "Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client"
+	header := "Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client,TokenOwner,TokenId"
 	if !strings.HasPrefix(body, header+"\n") {
 		t.Fatalf("manager CSV header = %q", strings.SplitN(body, "\n", 2)[0])
 	}
@@ -284,7 +284,7 @@ func TestManagerAuditExport(t *testing.T) {
 		t.Fatalf("filtered CSV mismatch:\n%s", body)
 	}
 
-	// The node listener's export keeps its historical 9 columns.
+	// The node listener omits the manager correlation columns.
 	req := httptest.NewRequest("GET", "https://lightstar/api/audit/export", nil)
 	req.SetBasicAuth("admin", "admin-pw")
 	nodeW := httptest.NewRecorder()
@@ -293,7 +293,30 @@ func TestManagerAuditExport(t *testing.T) {
 		t.Fatalf("node export status = %d", nodeW.Code)
 	}
 	nodeHeader := strings.SplitN(nodeW.Body.String(), "\n", 2)[0]
-	if nodeHeader != "Date,User,Action,Method,URL,Target,Status,Result,Client" {
+	if nodeHeader != "Date,User,Action,Method,URL,Target,Status,Result,Client,TokenOwner,TokenId" {
 		t.Fatalf("node CSV header changed: %q", nodeHeader)
+	}
+}
+
+func TestManagerAuditTokenIdentity(t *testing.T) {
+	auditManagerFixture(t)
+	for _, owner := range []string{"admin", "bob"} {
+		service.SERVICE.History.Add(&schema.History{
+			User: "token:runner", TokenId: "id-" + owner, TokenOwner: owner, Action: "auth.login",
+		})
+	}
+	w := auditManagerDo(t, "/api/audit?q=id-bob", "admin", "admin-pw", false, false)
+	rows := decodeAudit(t, w)
+	if len(rows.Items) != 1 || rows.Items[0].TokenId != "id-bob" || rows.Items[0].TokenOwner != "bob" {
+		t.Fatalf("token ID filter: %+v", rows)
+	}
+	w = auditManagerDo(t, "/api/audit?user=token:runner", "bob", "bob-pw", false, false)
+	rows = decodeAudit(t, w)
+	if len(rows.Items) != 1 || rows.Items[0].TokenId != "id-bob" {
+		t.Fatalf("guest token isolation: %+v", rows)
+	}
+	w = auditManagerDo(t, "/api/audit/export?q=runner", "bob", "bob-pw", false, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), ",bob,id-bob\n") || strings.Contains(w.Body.String(), "id-admin") {
+		t.Fatalf("guest token export: %s", w.Body.String())
 	}
 }

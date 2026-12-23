@@ -184,7 +184,8 @@ const auditRecords = Array.from({length: 60}, (_, index) => {
     const node = index < 40 ? "node-a" : "node-b";
     const status = index % 7 === 0 ? 500 : 200;
     return {
-        user: ["admin", "alice", "bob"][index % 3],
+        user: index === 0 ? "token:runner" : ["admin", "alice", "bob"][index % 3],
+        ...(index === 0 ? {tokenOwner:"admin", tokenId:"1234567890abcdef"} : {}),
         date: new Date(Date.UTC(2026, 11, 13, 10, 0, 0) - index * 60000).toISOString(),
         method: node === "node-a"
             ? (index % 2 === 0 ? "DELETE" : "POST")
@@ -232,7 +233,7 @@ function auditRows(params, records = auditRecords) {
     const to = Date.parse(params.get("to") || "");
     return records.filter((row) => {
         if (q && !JSON.stringify(row).toLowerCase().includes(q)) return false;
-        if (user && row.user !== user) return false;
+        if (user && row.user !== user && row.tokenOwner !== user) return false;
         if (action && row.action !== action) return false;
         if (node && row.node !== node) return false;
         if (method && row.method !== method) return false;
@@ -1006,10 +1007,10 @@ const server = createServer(async (req, res) => {
         }
         const rows = auditRows(params, guest ? guestAuditRecords : auditRecords);
         const lines = [["Date", "User", "Action", "Method", "URL", "Target", "Node",
-            "RequestId", "Status", "Result", "Client"].join(",")];
+            "RequestId", "Status", "Result", "Client", "TokenOwner", "TokenId"].join(",")];
         for (const row of rows) {
             lines.push([row.date, row.user, row.action, row.method, row.url, row.target,
-                row.node, row.requestId, row.status, row.result, row.client].join(","));
+                row.node, row.requestId, row.status, row.result, row.client, row.tokenOwner, row.tokenId].join(","));
         }
         res.writeHead(200, {"Content-Type": "text/csv; charset=utf-8",
             "Content-Disposition": 'attachment; filename="audit-20261213-100000.csv"'});
@@ -3198,7 +3199,10 @@ checks: try {
                 return cards.length === 3 && cards.toArray().every(card => getComputedStyle(card).borderTopWidth === '1px') &&
                     cards.find('.card-header').map((_, el) => el.textContent.trim()).get().join('|') ===
                         'Operation|Request details|Outcome' &&
-                    fields.join('|') === 'date,user,action,target,node|method,url,requestId,client|status,result' &&
+                    fields.join('|') === 'date,user,tokenId,action,target,node|method,url,requestId,client|status,result' &&
+                    cards.find('[data-audit-detail=tokenId]:visible').text() === '1234567890abcdef' &&
+                    cards.find('[data-audit-detail=user]').text() === 'admin · token:runner' &&
+                    $('#audit-body .cell-audit-user').first().text().includes('1234567890abcdef') &&
                     cards.find('[data-audit-method]').text() === 'DELETE' &&
                     cards.find('[data-audit-status].is-fail').text() === '500' &&
                     cards.find('[data-audit-detail=requestId]').text() === 'req-000';
@@ -8161,7 +8165,7 @@ checks: try {
         const csv = await evaluate(`fetch($('#audit-export').attr('href')).then((r) => r.text())`);
         const lines = csv.trim().split(/\r?\n/);
         assert.equal(lines[0],
-            "Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client",
+            "Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client,TokenOwner,TokenId",
             "manager CSV header");
         assert.equal(lines.length, 41, "CSV export must follow the active node filter");
     }
@@ -8255,7 +8259,8 @@ checks: try {
         $('#audit-detail-modal [data-audit-detail="node"]').text() === 'node-a' &&
         $('#audit-detail-modal [data-audit-detail="requestId"]').text() === 'req-000' &&
         $('#audit-detail-modal [data-audit-detail="requestId"]').attr('title') === 'req-000' &&
-        $('#audit-detail-modal [data-audit-detail="user"]').text() === 'admin' &&
+        $('#audit-detail-modal [data-audit-detail="user"]').text() === 'admin · token:runner' &&
+        $('#audit-detail-modal [data-audit-detail="tokenId"]').text() === '1234567890abcdef' &&
         $('#audit-detail-modal [data-audit-detail="target"]').text() === 'db-1' &&
         $('#audit-detail-modal .modal-title').text() === 'Audit record'`);
     await evaluate("$('#audit-detail-modal .modal-footer [data-dismiss=modal]').click()");

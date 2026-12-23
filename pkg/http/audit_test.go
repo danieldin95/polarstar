@@ -105,7 +105,7 @@ func TestAuditWSRecord(t *testing.T) {
 		{
 			name:      "ssh opened by token identity",
 			req:       wsAuditRequest("/api/v1/nodes/node-b/proxy/ext/ws/proxy/root%4010.0.0.9", "10.0.0.6:2222", "req-2"),
-			user:      schema.User{Name: "ci", Token: "deployer", Password: "must-not-leak"},
+			user:      schema.User{Name: "ci", Token: "deployer", TokenId: "id-1", Password: "must-not-leak"},
 			auth:      true,
 			action:    "cluster.ssh",
 			node:      "node-b",
@@ -148,6 +148,9 @@ func TestAuditWSRecord(t *testing.T) {
 		}
 		if rec.User != c.wantUser {
 			t.Fatalf("%s: user = %q, want %q", c.name, rec.User, c.wantUser)
+		}
+		if rec.TokenId != c.user.TokenId || (rec.TokenId != "" && rec.TokenOwner != c.user.Name) {
+			t.Fatalf("%s: token audit = %+v", c.name, rec)
 		}
 		if rec.Action != c.action || rec.Node != c.node || rec.Target != c.target {
 			t.Fatalf("%s: action/node/target = %q/%q/%q", c.name, rec.Action, rec.Node, rec.Target)

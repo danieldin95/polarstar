@@ -140,23 +140,6 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 				http.Error(w, "cannot revoke session", http.StatusInternalServerError)
 				return
 			}
-			auditUser := user.Name
-			if ident.Name != "" {
-				// Never put the plaintext token in the audit trail.
-				auditUser = "token:" + ident.Name
-			}
-			his := &schema.History{
-				User:   auditUser,
-				Date:   time.Now().Format(time.RFC3339),
-				Method: r.Method,
-				Url:    r.URL.Path,
-				Client: r.RemoteAddr,
-				Result: "success",
-				Status: http.StatusOK,
-				Action: "auth.login",
-				Target: user.Name,
-			}
-			api.RequestService(r).History.Add(his)
 			sess := &schema.Session{
 				Uuid:        token,
 				User:        user.Name,
@@ -175,12 +158,24 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 				http.Error(w, "cannot save session", http.StatusInternalServerError)
 				return
 			}
+			his := auditWithActor(user, schema.History{
+				Date:   time.Now().Format(time.RFC3339),
+				Method: r.Method,
+				Url:    r.URL.Path,
+				Client: r.RemoteAddr,
+				Result: "success",
+				Status: http.StatusOK,
+				Action: "auth.login",
+				Target: user.Name,
+			})
+			api.RequestService(r).History.Add(his)
 			api.UpdateCookie(w, r, user)
 			http.Redirect(w, r, "/ui#"+next, http.StatusMovedPermanently)
 			return
 		}
 		if tokenLogin {
 			data.Error = "Invalid access token."
+			name = "" // No verified identity. Never log token form input.
 		} else {
 			data.Error = "Invalid username or password."
 		}
@@ -198,8 +193,7 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 	}
 	if r.Method == http.MethodGet {
 		if user, ok := api.GetUser(r); ok {
-			api.RequestService(r).History.Add(&schema.History{
-				User:   user.Name,
+			api.RequestService(r).History.Add(auditWithActor(user, schema.History{
 				Date:   time.Now().Format(time.RFC3339),
 				Method: r.Method,
 				Url:    r.URL.Path,
@@ -208,7 +202,7 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 				Status: http.StatusOK,
 				Action: "auth.logout",
 				Target: user.Name,
-			})
+			}))
 		}
 		if err := api.ClearSession(w, r); err != nil {
 			http.Error(w, "cannot revoke session", http.StatusInternalServerError)

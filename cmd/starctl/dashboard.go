@@ -500,12 +500,12 @@ func (c *commands) audit(args []string) int {
 		return c.fail(err)
 	}
 	writer := csv.NewWriter(os.Stdout)
-	_ = writer.Write([]string{"User", "Date", "Client", "Action", "Method", "URL", "Target", "Status", "Message"})
+	_ = writer.Write([]string{"User", "Date", "Client", "Action", "Method", "URL", "Target", "Status", "Message", "TokenOwner", "TokenId"})
 	for _, item := range records {
 		_ = writer.Write([]string{
 			item.User, item.Date, item.Client, item.Action,
 			item.Method, item.Url, item.Target,
-			strconv.Itoa(item.Status), item.Result,
+			strconv.Itoa(item.Status), item.Result, item.TokenOwner, item.TokenId,
 		})
 	}
 	writer.Flush()

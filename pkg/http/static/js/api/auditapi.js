@@ -79,6 +79,10 @@ export class AuditApi {
         return query ? `${BASE}/export?${query}` : `${BASE}/export`;
     }
 
+    static actor(item) {
+        return [item.tokenOwner, item.user].filter(Boolean).join(" · ") || "-";
+    }
+
     static actions(resp) {
         return normalizeList(resp && resp.actions);
     }

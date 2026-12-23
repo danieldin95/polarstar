@@ -150,7 +150,7 @@ export class AuditRailWid extends Widget {
         let action = record.action ? `${record.action}${record.target ? " " + record.target : ""}` : "";
         return [
             formatTime(record.date) || "",
-            [record.user, record.client].filter(Boolean).join(" · "),
+            [AuditApi.actor(record), record.tokenId, record.client].filter(Boolean).join(" · "),
             action,
             `${method} ${record.url || ""}`.trim(),
             status ? `${I18N.i("status")}: ${status}` : "",
@@ -215,6 +215,9 @@ export class AuditRailWid extends Widget {
                   <div class="history-detail-fact">
                     <dt data-audit-label="user"></dt><dd data-audit-detail="user"></dd>
                   </div>
+                  <div class="history-detail-fact d-none">
+                    <dt data-audit-label="token id"></dt><dd data-audit-detail="tokenId"></dd>
+                  </div>
                   <div class="history-detail-fact">
                     <dt data-audit-label="action"></dt><dd data-audit-detail="action"></dd>
                   </div>
@@ -253,7 +256,7 @@ export class AuditRailWid extends Widget {
         modal.find("#auditDetailTitle").text(I18N.i("audit detail"));
         modal.find("[data-audit-close]").text(I18N.i("close"));
         modal.find(".close").attr("aria-label", I18N.i("close"));
-        for (const field of ["user", "action", "client", "date", "method", "target", "status", "url", "result"]) {
+        for (const field of ["user", "token id", "action", "client", "date", "method", "target", "status", "url", "result"]) {
             modal.find(`[data-audit-label="${field}"]`).text(I18N.i(field));
         }
         modal.on("hidden.bs.modal", () => {
@@ -282,7 +285,9 @@ export class AuditRailWid extends Widget {
             .removeClass("is-ok is-fail")
             .addClass(failed ? "is-fail" : "is-ok")
             .text((failed ? I18N.i("failed") : I18N.i("success")) + (status ? " · " + status : ""));
-        modal.find("[data-audit-detail=\"user\"]").text(record.user || "-");
+        modal.find("[data-audit-detail=\"user\"]").text(AuditApi.actor(record));
+        modal.find('[data-audit-detail="tokenId"]').text(record.tokenId || "")
+            .parent().toggleClass("d-none", !record.tokenId);
         modal.find("[data-audit-detail=\"action\"]").text(record.action || "-");
         modal.find("[data-audit-detail=\"client\"]").text(record.client || "-");
         modal.find("[data-audit-detail=\"date\"]").text(record.date || "-");

@@ -334,7 +334,7 @@ LIGHTSTAR_TEST_LIBVIRT_CONTAINER=lightstar-libvirtd \
 
 所选 libvirt 连接必须能看到 LightStar 管理的同一批客户机和网络。不同容器中
 相同的 URI 字符串不代表同一个 daemon。找不到资源会报告检查目标错误，不再
-误报为自动启动已开启。审计 CSV 检查遵循 `starctl audit --csv` 的九列表头，
+误报为自动启动已开启。审计 CSV 检查遵循 `starctl audit --csv` 的十一列表头，
 HTTP 审计导出使用单独的格式。
 
 ## PolarStar 节点管理生命周期

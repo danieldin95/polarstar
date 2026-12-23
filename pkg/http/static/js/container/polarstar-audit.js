@@ -343,7 +343,8 @@ export class Audit extends Container {
         return {
             date: item.date || "",
             dateDisplay: formatTime(item.date) || "-",
-            user: item.user || "-",
+            user: AuditApi.actor(item),
+            tokenId: item.tokenId || "",
             action: item.action || "-",
             // The manager aggregates records from nodes that may not be
             // registered any more, so a missing node stays readable.
@@ -422,7 +423,7 @@ export class Audit extends Container {
             <tr class="js-audit-row" data-index="{{i}}" data-node="{{v.node}}"
                 data-request-id="{{v.requestId}}" tabindex="0" role="button">
                 <td class="cell-audit-time">{{v.dateDisplay}}</td>
-                <td class="cell-audit-user">{{v.user}}</td>
+                <td class="cell-audit-user">{{v.user}}{{if v.tokenId}}<small class="d-block text-muted text-nowrap">{{'token id' | i}} · {{v.tokenId}}</small>{{/if}}</td>
                 <td class="cell-audit-action">{{v.action}}</td>
                 <td class="cell-audit-node">{{v.node}}</td>
                 <td class="cell-audit-target">
@@ -487,6 +488,7 @@ export class Audit extends Container {
         const values = {
             date: item.dateDisplay,
             user: item.user,
+            tokenId: item.tokenId,
             action: item.action,
             method: item.method,
             url: item.url,
@@ -500,6 +502,7 @@ export class Audit extends Container {
         for (const field of Object.keys(values)) {
             modal.find(`[data-audit-detail="${field}"]`).text(values[field]);
         }
+        modal.find('[data-audit-detail="tokenId"]').parent().toggleClass("d-none", !item.tokenId);
         // The request id is the join key to the node-side request logs, so the
         // full value stays available on hover even when the dialog wraps it.
         modal.find('[data-audit-detail="requestId"]').attr("title", item.requestId);
@@ -686,6 +689,10 @@ export class Audit extends Container {
                                 <div class="history-detail-fact">
                                     <dt>{{'user' | i}}</dt>
                                     <dd data-audit-detail="user"></dd>
+                                </div>
+                                <div class="history-detail-fact d-none">
+                                    <dt>{{'token id' | i}}</dt>
+                                    <dd data-audit-detail="tokenId"></dd>
                                 </div>
                                 <div class="history-detail-fact">
                                     <dt>{{'action' | i}}</dt>

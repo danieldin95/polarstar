@@ -137,10 +137,11 @@ func TestTokenLoginSessionIdentity(t *testing.T) {
 
 	// The audit trail identifies the token, not the plaintext.
 	logins, total := service.SERVICE.History.Query(service.HistoryFilter{Action: "auth.login", Limit: -1})
-	if total != 1 || logins[0].Status != http.StatusOK || logins[0].User != "token:"+token.Name || logins[0].Target != "admin" {
+	if total != 1 || logins[0].Status != http.StatusOK || logins[0].User != "token:"+token.Name || logins[0].Target != "admin" ||
+		logins[0].TokenOwner != "admin" || logins[0].TokenId != token.Id {
 		t.Fatalf("token login audit = %+v", logins)
 	}
-	for _, field := range []string{logins[0].User, logins[0].Result, logins[0].Url, logins[0].Target} {
+	for _, field := range []string{logins[0].User, logins[0].TokenOwner, logins[0].TokenId, logins[0].Result, logins[0].Url, logins[0].Target} {
 		if strings.Contains(field, plain) {
 			t.Fatal("plaintext token leaked into the audit log")
 		}
@@ -170,6 +171,10 @@ func TestTokenLoginSessionIdentity(t *testing.T) {
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("missing scope status = %d %s", w.Code, w.Body.String())
+	}
+	writes, total := service.SERVICE.History.Query(service.HistoryFilter{Method: "DELETE", Search: token.Id})
+	if total != 1 || writes[0].TokenId != token.Id || writes[0].TokenOwner != token.User || writes[0].Status != http.StatusForbidden {
+		t.Fatalf("token session write audit = %+v", writes)
 	}
 	if !strings.Contains(w.Body.String(), "instance:rw") {
 		t.Fatalf("missing scope error = %s", w.Body.String())
@@ -234,6 +239,10 @@ func TestTokenLoginRejectsInvalid(t *testing.T) {
 func TestPasswordLoginStillWorks(t *testing.T) {
 	tokenLoginFixture(t)
 	cookie := loginCookie(t, "http")
+	logins, total := service.SERVICE.History.Query(service.HistoryFilter{Action: "auth.login"})
+	if total != 1 || logins[0].TokenOwner != "" || logins[0].TokenId != "" {
+		t.Fatalf("password audit = %+v", logins)
+	}
 	req := httptest.NewRequest("GET", "http://lightstar/api/v1/health", nil)
 	req.AddCookie(cookie)
 	user, ok := api.GetUser(req)
@@ -552,5 +561,18 @@ func TestTokenGuestMiddlewareScopeGate(t *testing.T) {
 	req.SetBasicAuth("admin", "login-secret")
 	if w := serve(req); w.Code != http.StatusOK {
 		t.Fatalf("admin Basic local secret = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTokenSessionAuditLogout(t *testing.T) {
+	tokenLoginFixture(t)
+	token, plain := fixtureToken(t, "ci-runner", "admin", []string{service.ScopeInstanceR})
+	cookie := tokenLogin(t, plain)
+	req := httptest.NewRequest("GET", "http://lightstar/ui/login", nil)
+	req.AddCookie(cookie)
+	Login{}.Login(httptest.NewRecorder(), req)
+	rows, total := service.SERVICE.History.Query(service.HistoryFilter{Action: "auth.logout", User: "admin"})
+	if total != 1 || rows[0].TokenId != token.Id || rows[0].User != "token:ci-runner" {
+		t.Fatalf("token logout = %+v", rows)
 	}
 }

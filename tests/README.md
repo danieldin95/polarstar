@@ -505,7 +505,7 @@ LIGHTSTAR_TEST_LIBVIRT_CONTAINER=lightstar-libvirtd \
 The selected libvirt connection must contain the same guests and networks as
 LightStar. A matching URI string alone does not imply that two containers use
 the same daemon. Missing resources are reported as inspection errors, not as
-enabled autostart flags. The audit CSV check follows the nine-column
+enabled autostart flags. The audit CSV check follows the eleven-column
 `starctl audit --csv` format; the HTTP audit export has its own schema.
 
 ## Coverage

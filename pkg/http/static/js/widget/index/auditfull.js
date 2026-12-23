@@ -225,6 +225,9 @@ export class AuditFullWid extends Widget {
                             <div class="history-detail-fact">
                                 <dt>{{'user' | i}}</dt><dd data-af-detail="user"></dd>
                             </div>
+                            <div class="history-detail-fact d-none">
+                                <dt>{{'token id' | i}}</dt><dd data-af-detail="tokenId"></dd>
+                            </div>
                             <div class="history-detail-fact">
                                 <dt>{{'action' | i}}</dt><dd data-af-detail="action"></dd>
                             </div>
@@ -411,7 +414,8 @@ export class AuditFullWid extends Widget {
         return {
             date: item.date || "",
             dateDisplay: this.formatDate(item.date),
-            user: item.user || "-",
+            user: AuditApi.actor(item),
+            tokenId: item.tokenId || "",
             action: item.action || "-",
             method: method || "-",
             methodClass: this.methodClass(method),
@@ -460,7 +464,7 @@ export class AuditFullWid extends Widget {
             {{each items v i}}
             <tr class="js-audit-row" data-index="{{i}}" tabindex="0" role="button">
                 <td class="cell-audit-time">{{v.dateDisplay}}</td>
-                <td class="cell-audit-user">{{v.user}}</td>
+                <td class="cell-audit-user">{{v.user}}{{if v.tokenId}}<small class="d-block text-muted text-nowrap">{{'token id' | i}} · {{v.tokenId}}</small>{{/if}}</td>
                 <td class="cell-audit-action">{{v.action}}</td>
                 <td class="cell-audit-target">
                     <span class="audit-target">{{v.target}}</span>
@@ -536,7 +540,8 @@ export class AuditFullWid extends Widget {
             .removeClass('is-ok is-fail')
             .addClass(failed ? 'is-fail' : 'is-ok')
             .text(item.status === "-" ? I18N.i("unknown") : String(item.status));
-        for (let field of ['date', 'user', 'action', 'method', 'url', 'target', 'status', 'result', 'client']) {
+        modal.find('[data-af-detail="tokenId"]').parent().toggleClass("d-none", !item.tokenId);
+        for (let field of ['date', 'user', 'tokenId', 'action', 'method', 'url', 'target', 'status', 'result', 'client']) {
             let value = item[field] || "-";
             if (field === 'date') {
                 value = this.formatDate(item[field]);

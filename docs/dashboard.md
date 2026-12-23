@@ -1594,7 +1594,7 @@ record dialog) and **Copy Request ID** (copies the correlation ID; disabled when
 the record has none).
 
 The search box filters the trail live — it applies as you type, and Enter
-applies immediately — and also matches node and request ID. **Advanced filters**
+applies immediately — and also matches node, request ID, token owner and token ID. **Advanced filters**
 keep the user, action, node, method, status class (`2xx`–`5xx`) and from/to
 date-time filters and apply on change; **Reset** clears the search and every
 advanced filter. The search box, **Advanced filters**, **Reset**, **Export CSV**,
@@ -1603,13 +1603,11 @@ server-side with 5/10/20/50 rows per page (10 is the default): the pager shows
 the `start–end / total` range plus previous/current/next controls, and
 **Export CSV** downloads every record matching the current filters, not only the
 current page. The manager's CSV header is
-`Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client`; the
-node Dashboard's own audit page is unchanged — its CSV export keeps nine columns
-without Node and Request ID, its guests still read only their own records, and
-its meta endpoint still returns only users and actions. Clicking a row (or
-pressing Enter on it) opens the record: its method and status in the header,
-plus date, user, action, URL, target, node, request ID, status, result and the
-client address.
+`Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client,TokenOwner,TokenId`.
+The node export omits Node and Request ID. Guests see their own records.
+Click a row or press Enter to inspect the operation, request and outcome.
+For token-authenticated operations, the user column and details show the owner,
+token name and token ID. Older records may only have the token name.
 
 The request ID is the correlation key between the two trails: the manager sets
 `X-LightStar-Request-Id` (generated when the caller did not supply one), stores

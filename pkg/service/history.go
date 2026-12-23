@@ -107,7 +107,7 @@ func (f HistoryFilter) matches(record *schema.History) bool {
 	if record == nil {
 		return false
 	}
-	if f.User != "" && record.User != f.User {
+	if f.User != "" && record.User != f.User && record.TokenOwner != f.User {
 		return false
 	}
 	if f.Action != "" && record.Action != f.Action {
@@ -139,7 +139,7 @@ func (f HistoryFilter) matches(record *schema.History) bool {
 	}
 	if f.Search != "" {
 		haystack := strings.ToLower(strings.Join([]string{
-			record.User, record.Action, record.Method,
+			record.User, record.TokenOwner, record.TokenId, record.Action, record.Method,
 			record.Url, record.Target, record.Result, record.Client,
 			record.Node, record.RequestId,
 		}, " "))
@@ -203,6 +203,9 @@ func (h *History) Facets() (users, actions, nodes []string) {
 		}
 		if record.User != "" {
 			uniqueUsers[record.User] = struct{}{}
+		}
+		if record.TokenOwner != "" {
+			uniqueUsers[record.TokenOwner] = struct{}{}
 		}
 		if record.Action != "" {
 			uniqueActions[record.Action] = struct{}{}

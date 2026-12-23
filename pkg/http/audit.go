@@ -5,7 +5,20 @@ import (
 	"strings"
 
 	"github.com/danieldin95/lightstar/pkg/libstar"
+	"github.com/danieldin95/lightstar/pkg/schema"
 )
+
+// auditWithActor snapshots the authenticated identity before a token can be
+// renamed or revoked. Never infer a token ID from a name or a request header.
+func auditWithActor(user schema.User, record schema.History) *schema.History {
+	record.User = user.Name
+	if user.Token != "" {
+		record.User = "token:" + user.Token
+		record.TokenOwner = user.Name
+		record.TokenId = user.TokenId
+	}
+	return &record
+}
 
 // auditActionSegments are operation names that describe an API write better
 // than the generic create/update/delete verb.

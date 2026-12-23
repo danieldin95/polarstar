@@ -85,7 +85,20 @@ func main() {
 	// off. The manager owns the environment lifetime, the node owns the guest.
 	api.StartClusterJanitor(*janitorInterval)
 	go api.StartClusterProbe()
+	// The standalone manager has no node service loop. Persist dirty audit
+	// records on the service ticker and flush the last batch on shutdown.
+	saveHistory := func() {
+		if err := service.SERVICE.History.Save(); err != nil {
+			libstar.Error("save audit history: %v", err)
+		}
+	}
+	go func() {
+		for range service.SERVICE.Ticker.C {
+			saveHistory()
+		}
+	}()
 	go server.Start()
 	libstar.SdNotify()
 	libstar.Wait()
+	saveHistory()
 }

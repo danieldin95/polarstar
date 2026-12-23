@@ -143,7 +143,7 @@ func TestClusterServerAuditAPI(t *testing.T) {
 	}
 	w = get("/api/audit/export?node=node-a", "admin", "login-secret")
 	if w.Code != http.StatusOK ||
-		!strings.HasPrefix(w.Body.String(), "Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client") {
+		!strings.HasPrefix(w.Body.String(), "Date,User,Action,Method,URL,Target,Node,RequestId,Status,Result,Client,TokenOwner,TokenId") {
 		t.Fatalf("manager audit export = %d (%s)", w.Code, w.Body.String())
 	}
 

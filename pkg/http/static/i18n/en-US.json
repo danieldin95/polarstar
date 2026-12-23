@@ -1228,6 +1228,7 @@
   "auth type hint": "Register a bearer token with admin scope from this LightStar node.",
   "token permissions": "Token permissions",
   "token permissions hint": "PolarStar verifies admin scope before contacting the node for management operations.",
+  "token id": "Token ID",
   "token name": "Token",
   "token groups": "Groups",
   "token scopes": "Scopes",

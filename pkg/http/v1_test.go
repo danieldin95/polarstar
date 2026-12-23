@@ -91,7 +91,7 @@ func TestTokenAuditIdentity(t *testing.T) {
 	records, _ := service.SERVICE.History.Query(service.HistoryFilter{Limit: -1})
 	found := false
 	for _, record := range records {
-		if record.User == "token:ci" {
+		if record.User == "token:ci" && record.TokenOwner == "admin" && record.TokenId == token.Id {
 			found = true
 		}
 		if strings.Contains(record.User, plain) {

@@ -153,7 +153,7 @@ func TestAuditAPIMetaAndExport(t *testing.T) {
 		t.Fatalf("export content type = %q", w.Header().Get("Content-Type"))
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "Date,User,Action,Method,URL,Target,Status,Result,Client") {
+	if !strings.Contains(body, "Date,User,Action,Method,URL,Target,Status,Result,Client,TokenOwner,TokenId") {
 		t.Fatalf("missing header: %s", body)
 	}
 	if strings.Count(body, "\n") != 3 { // header + two alice records

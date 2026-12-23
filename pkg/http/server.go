@@ -263,10 +263,6 @@ func (h *Server) History(user schema.User, r *http.Request, status int, body str
 			}
 		}
 		action, target := auditRequest(method, r.URL.Path)
-		auditUser := user.Name
-		if user.Token != "" {
-			auditUser = "token:" + user.Token
-		}
 		// The manager correlates proxy writes with the node's audit trail by
 		// request id; generate one when the caller did not supply it.
 		requestID := strings.TrimSpace(r.Header.Get(auditRequestIDHeader))
@@ -277,8 +273,7 @@ func (h *Server) History(user schema.User, r *http.Request, status int, body str
 		if node == "" {
 			node = strings.TrimSpace(r.URL.Query().Get("node"))
 		}
-		his := &schema.History{
-			User:      auditUser,
+		his := auditWithActor(user, schema.History{
 			Date:      time.Now().Format(time.RFC3339),
 			Method:    method,
 			Url:       path,
@@ -289,7 +284,7 @@ func (h *Server) History(user schema.User, r *http.Request, status int, body str
 			Target:    target,
 			Node:      node,
 			RequestId: requestID,
-		}
+		})
 		api.RequestService(r).History.Add(his)
 	}
 }

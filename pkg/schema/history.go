@@ -11,6 +11,11 @@ type History struct {
 	Url    string `json:"url"`
 	Result string `json:"result"`
 
+	// Token-authenticated actions keep the legacy token:<name> user label.
+	// Only the verified owner and public ID identify a specific credential.
+	TokenOwner string `json:"tokenOwner,omitempty"`
+	TokenId    string `json:"tokenId,omitempty"`
+
 	Status int    `json:"status,omitempty"` // HTTP status code
 	Action string `json:"action,omitempty"` // derived operation, e.g. instance.start
 	Target string `json:"target,omitempty"` // guest UUID/name, user, datastore...
