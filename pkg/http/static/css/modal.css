@@ -977,18 +977,21 @@
 #bootstrapSchedule .table :is(td, th):last-child {
     width: 1%;
 }
-#bootstrapSchedule .modal-header:has([data-log-actions]:not(.d-none)) .modal-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+#bootstrapSchedule [data-log-toolbar] {
+    flex-wrap: nowrap;
+}
+#bootstrapSchedule [data-log-back] {
+    flex-shrink: 0;
+}
+#bootstrapSchedule [data-log-actions],
+#bootstrapSchedule #scheduleLogTitle {
+    min-width: 0;
 }
 #bootstrapSchedule [data-log-actions] {
     flex-shrink: 0;
-    max-width: calc(100% - 7rem);
-    margin-left: .5rem;
 }
 #bootstrapSchedule [data-log-file] {
-    width: auto;
+    width: 12rem;
     min-width: 0;
 }
 #bootstrapSchedule [data-log-output] {
@@ -1003,6 +1006,16 @@
     overflow-wrap: anywhere;
 }
 @media (max-width: 767px) {
+    #bootstrapSchedule [data-log-toolbar] {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+    #bootstrapSchedule #scheduleLogTitle {
+        grid-area: 2 / 1 / 3 / -1;
+    }
+    #bootstrapSchedule [data-log-actions] {
+        max-width: 100%;
+    }
     #bootstrapSchedule .list-toolbar-right {
         flex: 1 1 100%;
         flex-wrap: nowrap;

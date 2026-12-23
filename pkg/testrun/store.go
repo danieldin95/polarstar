@@ -109,9 +109,10 @@ type index struct {
 }
 
 type Store struct {
-	root string
-	mu   sync.Mutex
-	data index
+	root     string
+	mu       sync.Mutex
+	data     index
+	previews map[string]*logPreview
 }
 
 var validID = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -120,7 +121,7 @@ func Open(root string) (*Store, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	s := &Store{root: root, data: index{map[string]Plan{}, map[string]Run{}}}
+	s := &Store{root: root, previews: make(map[string]*logPreview), data: index{map[string]Plan{}, map[string]Run{}}}
 	data, err := os.ReadFile(filepath.Join(root, "index.json"))
 	if os.IsNotExist(err) {
 		return s, nil

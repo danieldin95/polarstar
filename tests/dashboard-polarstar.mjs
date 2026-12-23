@@ -248,6 +248,8 @@ const chromeFlags = process.env.LIGHTSTAR_TEST_CHROME_NO_SANDBOX ? ["--no-sandbo
 const requests = [];
 let bootstrapPlan = null;
 const bootstrapRuns = [];
+const scheduleRunId = "a1b2c3d4e5f60718a1b2c3d4e5f60718";
+let liveLog = "";
 const olNodes = {
     "node-a": {prefix: "192.168.236.0/24", nexthop: "local"},
     "node-b": {prefix: "192.168.251.0/24", nexthop: "100.100.5.250"},
@@ -827,8 +829,13 @@ const server = createServer(async (req, res) => {
         reply(res, {code: 0, message: "success"});
         return;
     }
-    if (pathname.startsWith("/api/v1/cluster/bootstrap/runs/sample/logs/")) {
+    if (["sample", scheduleRunId].some(id => pathname.startsWith(`/api/v1/cluster/bootstrap/runs/${id}/logs/`))) {
         const file = pathname.split("/").pop();
+        if (url.searchParams.get("preview") === "1") {
+            const {state, files} = bootstrapRuns[1];
+            assert.ok(pathname.includes("/" + scheduleRunId + "/") && ["bootstrap.log", "star-auto.log"].includes(file));
+            return reply(res, {state, files, text:file === "star-auto.log" ? liveLog : ""});
+        }
         assert.equal(req.headers.range, file === "ai-report.md" ? "bytes=0-262143" : "bytes=-262144");
         const text = {"bootstrap.log":"boot <b>literal</b>", "star-auto.log":"case rc=7", "ai-report.md":"# Review"}[file];
         if (!text) return reply(res,{},404);
@@ -846,7 +853,7 @@ const server = createServer(async (req, res) => {
             bootstrapRuns.push({id:"sample",member:"env-1-b",node:"node-b",actor:"admin",trigger:"manual",state:"failed",case:7,
                 project:"123456789abc",auto:"abcdef01234",started:"2026-12-01T10:00:00Z",ended:"2026-12-01T10:05:00Z",
                 files:[{name:"bootstrap.log"},{name:"star-auto.log"},{name:"ai-report.md"}]});
-            bootstrapRuns.push({...bootstrapRuns[0], id:"second", member:"env-1", node:"node-a",
+            bootstrapRuns.push({...bootstrapRuns[0], id:scheduleRunId, uuid:"g-1", member:"env-1", node:"node-a",
                 state:"passed", case:0, project:"99999999", files:[]});
             return reply(res,{runs:bootstrapRuns});
         }
@@ -1133,6 +1140,10 @@ const server = createServer(async (req, res) => {
         return;
     }
     case "/api/v1/cluster/instances/g-1/ssh":
+        if (process.argv.includes("--bootstrap-schedule")) {
+            assert.equal(url.searchParams.get("node"), "node-a");
+            return reply(res, {uuid:"g-1", host:"192.168.236.141", port:2222, user:"ubuntu"});
+        }
         // This node has no WebSSH link.
         reply(res, {host: "192.168.122.10", port: 22, user: "root"});
         return;
@@ -2796,6 +2807,7 @@ checks: try {
             $('#bootstrapSchedule tbody [data-log-archive][download]').first().attr('href') ===
                 '/api/v1/cluster/bootstrap/runs/sample/logs/archive.zip'`);
         await check("settings and history use cards with the guest list toolbar and pager", `
+            $('#bootstrapSchedule form').text().includes('separate directory') &&
             $('#bootstrapSchedule .modal-body > .card').length === 2 &&
             $('#bootstrapSchedule .card-body-hdl [data-run-now]').length === 1 &&
             $('#bootstrapSchedule .list-toolbar-right .list-filter [data-search]').length === 1 &&
@@ -2804,18 +2816,23 @@ checks: try {
             $('#schedule-pager-info').text() === '1–2 / 2'`);
         await click("#bootstrapSchedule [data-log-preview]");
         await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('boot <b>literal</b>')");
-        const logHeaderFits = `(() => {
-            const header = document.querySelector('#bootstrapSchedule .modal-header');
-            const boxes = ['#scheduleTitle', '[data-log-file]', '[data-log-download]', '.close']
+        const logToolbarFits = `(() => {
+            const header = document.querySelector('#bootstrapSchedule [data-log-toolbar]');
+            const boxes = ['[data-log-back]', '[data-log-file]', '[data-log-download]']
                 .map(selector => header.querySelector(selector).getBoundingClientRect());
             const center = box => box.top + box.height / 2;
-            return header.scrollWidth <= header.clientWidth + 1 && boxes.every((box, i) =>
+            const minFileWidth = innerWidth >= 576 ? 180 : innerWidth >= 390 ? 160 : 110;
+            return boxes[1].width >= minFileWidth &&
+                Math.abs(header.getBoundingClientRect().right - boxes[2].right) < 2 &&
+                header.scrollWidth <= header.clientWidth + 1 && boxes.every((box, i) =>
                 box.width > 0 && Math.abs(center(box) - center(boxes[0])) < 2 &&
                 (!i || boxes[i - 1].right <= box.left));
         })()`;
-        await check("log selector and download share the Schedule title row", logHeaderFits);
-        await send("Emulation.setDeviceMetricsOverride", {width:390, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
-        await check("log actions fit beside the Schedule title on mobile", logHeaderFits);
+        await check("log selector and download align right of Run history", logToolbarFits);
+        for (const width of [576, 390, 320]) {
+            await send("Emulation.setDeviceMetricsOverride", {width, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
+            await check("log selector stays readable beside Run history at " + width, logToolbarFits);
+        }
         await check("log preview keeps Close in the footer without schedule status", `
             $('#bootstrapSchedule .modal-footer [data-dismiss=modal]').is(':visible') &&
             !$('#bootstrapSchedule [data-next]').is(':visible')`);
@@ -2840,6 +2857,49 @@ checks: try {
             !$('#bootstrapSchedule [data-log-view]:visible, #bootstrapSchedule [data-log-actions]:visible').length`);
         await click("#bootstrapSchedule [data-log-preview]");
         await click("#bootstrapSchedule [data-log-back]");
+        const second = bootstrapRuns[1];
+        second.state = "running";
+        delete second.files;
+        await click("#bootstrapSchedule [data-refresh]");
+        await waitFor("$('#bootstrapSchedule tbody [data-log-preview]:enabled').length === 2");
+        await check("running rows allow preview without an archive", `
+            !$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
+        await click(`#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-preview]`);
+        await waitFor("$('#bootstrapSchedule [data-log-status]').text().includes('Waiting for log output')");
+        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
+        await evaluate(`Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+            writeText: async text => { window.copiedRunSSH = text; }
+        }})`);
+        await click("#bootstrapSchedule [data-log-ssh]");
+        const workDir = "/var/lib/lightstar-runs/" + scheduleRunId + "/work/";
+        assert.equal(await evaluate("$('#bootstrapSchedule [data-log-path]').text()"), workDir);
+        assert.equal(await evaluate("window.copiedRunSSH"),
+            `ssh -t -p 2222 ubuntu@192.168.236.141 'cd ${workDir} && exec "$SHELL" -i'`);
+        console.log("PASS live preview copies the local SSH command for this VM and run directory");
+        await check("live logs start with two choices and no downloads", `
+            $('#bootstrapSchedule [data-log-file] option').length === 2 &&
+            $('#bootstrapSchedule [data-log-file]').outerWidth() >= 180 &&
+            !$('#bootstrapSchedule [data-log-download][href], #bootstrapSchedule [data-log-download]:visible').length`);
+        liveLog = "test <b>literal</b>\n" + "step\n".repeat(150);
+        await evaluate("$('#bootstrapSchedule [data-log-file]').val('star-auto.log').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('test <b>literal</b>')");
+        await check("live log follows output and escapes markup", `
+            !$('#bootstrapSchedule [data-log-output] b').length && $('#bootstrapSchedule [data-log-output]').scrollTop() > 0`);
+        await evaluate("$('#bootstrapSchedule [data-log-output]').scrollTop(30)");
+        liveLog += "next step\n";
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('next step')");
+        await check("refresh preserves scroll position when reading earlier output", `
+            $('#bootstrapSchedule [data-log-output]').scrollTop() === 30`);
+        second.state = "passed";
+        second.files = bootstrapRuns[0].files;
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('case rc=7')");
+        await check("completion keeps the selected log and unlocks the archived files", `
+            !$('#bootstrapSchedule [data-log-work]:visible, #bootstrapSchedule [data-log-ssh][title]').length &&
+            $('#bootstrapSchedule [data-log-file]').val() === 'star-auto.log' &&
+            $('#bootstrapSchedule [data-log-file] option').length === 3 &&
+            $('#bootstrapSchedule [data-log-download]:visible').attr('href').endsWith('/${scheduleRunId}/logs/star-auto.log?download=1')`);
+        await click("#bootstrapSchedule [data-log-back]");
+        await waitFor(`$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
         bootstrapRuns.push(...Array.from({length:9}, (_, i) => ({
             ...bootstrapRuns[0], id:"older-"+i, project:"fedcba"+i, state:"passed", case:0, files:[], archive:"expired",
         })));

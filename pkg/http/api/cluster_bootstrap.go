@@ -241,6 +241,32 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Query().Get("preview") == "1" && r.URL.Query().Get("download") != "1" {
+		if name != testrun.Bootstrap && name != testrun.Automation {
+			ErrorJson(w, 404, "log_not_found", "run log unavailable")
+			return
+		}
+		var text string
+		if run.State == "running" {
+			var err error
+			text, err = bootstrapStore.Preview(id, name)
+			// Finish may have sealed the files while we were reading.
+			run, ok = bootstrapStore.Get(id)
+			if !ok || !scheduleAllowed(u, run.Owner) {
+				guestNotFound(w)
+				return
+			}
+			if err != nil && run.State == "running" {
+				ErrorJson(w, 500, "log_unavailable", "cannot read run log")
+				return
+			}
+		}
+		if run.State != "running" {
+			text = ""
+		}
+		ResponseJson(w, map[string]any{"state": run.State, "files": run.Files, "text": text})
+		return
+	}
 	if name == "archive.zip" {
 		downloadBootstrapArchive(w, run)
 		return

@@ -85,7 +85,7 @@ docker exec -it lightstar bash -c '
 
 ![定时重跑示例，展示每日计划、三次运行的提交号、测试结果、日志和 AI 复核报告](misc/images/polarstar-schedule.zh-CN.png)
 
-每轮都会重新检出代码。若测试失败，可在 **运行历史** 中按实例或提交号筛选，点击 **预览** 打开 `star-auto.log` 查看用例输出。遇到检出或初始化问题时，先看 `bootstrap.log`。点 **下载** 可打包获取该实例本轮的全部日志及已生成的 AI 复核报告。计划不会自动开机或续期。详见[调度规则、归档期限和 API](docs/bootstrap-schedule.md)。
+每轮都会重新检出代码。在 **运行历史** 中按实例或提交号筛选，点击 **预览**，可在运行中查看 `bootstrap.log` 的检出和初始化进度，或切换到 `star-auto.log` 查看用例输出。预览每 5 秒刷新一次。归档后，点击 **下载** 可打包获取该实例本轮的全部日志及已生成的 AI 复核报告。计划不会自动开机或续期。详见[调度规则、归档期限和 API](docs/bootstrap-schedule.md)。
 
 ## 部署集群
 

@@ -166,3 +166,61 @@ func TestManualAllSkipsOnlyBusyInstance(t *testing.T) {
 		t.Fatal(history)
 	}
 }
+
+func TestLiveLogPreview(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Manual(Target{Node: "node", UUID: "vm", Owner: "bob"}, Actor{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{Report, "../index.json", Bootstrap + ".part"} {
+		if _, err := s.Preview(r.ID, file); err == nil {
+			t.Fatal("unexpected preview", file)
+		}
+	}
+	check := func(chunk, want string) {
+		t.Helper()
+		if err := s.Append(r.ID, Bootstrap, []byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Preview(r.ID, Bootstrap)
+		if err != nil || got != want {
+			t.Fatalf("preview length %d, want %d: %v", len(got), len(want), err)
+		}
+	}
+	check("", "")
+	check("start\nAuthoriz", "start\n")
+	check("ation: Bearer abc\n-----BEGIN OPENSSH PRIVATE KEY-----\n", "start\n[redacted]\n[redacted]\n")
+	check("key\n", "start\n[redacted]\n[redacted]\n[redacted]\n")
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("more key\n-----END OPENSSH PRIVATE KEY-----\nok\n", "start\n"+strings.Repeat("[redacted]\n", 5)+"ok\n")
+	full := strings.Repeat("abcd123\n", previewBytes/8)
+	check(full, full)
+	check("", full)
+	check(strings.Repeat("x", previewBytes), full[24:]+"[long line omitted]\n")
+	check("hidden\nend\npartial", full[24:]+"[long line omitted]\nend\n")
+	r.State, r.Ended = "passed", time.Now()
+	if err := s.Finish(r, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Preview(r.ID, Bootstrap); err == nil || len(s.previews) != 0 {
+		t.Fatal("live preview retained after finish")
+	}
+	r, _ = s.Get(r.ID)
+	file, err := s.Log(r, Bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil || !strings.Contains(string(data), "[long line omitted]\nend\npartial\nstate=passed") {
+		t.Fatal("missing final unterminated line", err)
+	}
+}

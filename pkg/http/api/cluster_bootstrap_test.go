@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/schema"
@@ -257,5 +258,65 @@ func TestDeploymentBootstrapSchedule(t *testing.T) {
 		if d := request("GET", "schedule?member="+m.Name, "", 200); d.Plan != nil || len(d.Runs) != 2 {
 			t.Fatal("unexpected member history", m.Name)
 		}
+	}
+}
+
+func TestBootstrapLivePreview(t *testing.T) {
+	automationFixture(t)
+	clusterApiFixture(t)
+	mgr := tokenRoleRouter(true)
+	Cluster{}.Router(mgr)
+	s, err := testrun.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bootstrapStore
+	bootstrapStore = s
+	defer func() { bootstrapStore = old }()
+	if err := service.SERVICE.Users.Add(&schema.User{Name: "alice", Password: "Alice-test-9234"}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.Manual(testrun.Target{Owner: "bob", UUID: "test"}, testrun.Actor{TokenID: "hidden"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://lightstar/api/v1/cluster/bootstrap/runs/" + run.ID + "/logs/"
+	get := func(path string) *httptest.ResponseRecorder {
+		return serveAPI(mgr, basicRequest("GET", base+path, "bob", "bob-secret", ""))
+	}
+	const path = "star-auto.log?preview=1"
+	check := func(state, text string, files int) {
+		t.Helper()
+		w := get(path)
+		var p struct {
+			State string
+			Text  string
+			Files []testrun.File
+		}
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			json.Unmarshal(w.Body.Bytes(), &p) != nil || p.State != state || p.Text != text || len(p.Files) != files || strings.Contains(w.Body.String(), "hidden") {
+			t.Fatalf("preview %d %s", w.Code, w.Body.String())
+		}
+	}
+	check("running", "", 0)
+	if err := s.Append(run.ID, testrun.Automation, []byte("test\npassword=hidden\nincomplete")); err != nil {
+		t.Fatal(err)
+	}
+	check("running", "test\n[redacted]\n", 0)
+	for _, path := range []string{"star-auto.log", "star-auto.log?download=1", path + "&download=1", "archive.zip", "ai-report.md?preview=1", "star-auto.log.part?preview=1"} {
+		if w := get(path); w.Code != 404 {
+			t.Fatal(path, w.Code)
+		}
+	}
+	if w := serveAPI(mgr, basicRequest("GET", base+path, "alice", "Alice-test-9234", "")); w.Code != 404 {
+		t.Fatal("non-owner live preview", w.Code)
+	}
+	run.State, run.Ended = "passed", time.Now()
+	if err := s.Finish(run, false); err != nil {
+		t.Fatal(err)
+	}
+	check("passed", "", 2)
+	if w := get("star-auto.log?download=1"); w.Code != 200 || w.Body.String() != "test\n[redacted]\nincomplete" {
+		t.Fatal("sealed log", w.Code, w.Body.String())
 	}
 }

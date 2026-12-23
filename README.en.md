@@ -85,7 +85,7 @@ For example, use every instance in the deployment to test the `main` branch ever
 
 ![Daily test schedule and three sample runs showing commits, test results, logs and AI review reports](misc/images/polarstar-schedule.en-US.png)
 
-Each run checks out fresh code. Filter **Run history** by instance or commit. Select **Preview** to read `star-auto.log` for test output or `bootstrap.log` for checkout and setup errors. Select **Download** to get a ZIP of that instance’s logs and any AI report for the run. A schedule cannot start a stopped VM or renew a deployment. See [scheduling, retention and API details (Chinese)](docs/bootstrap-schedule.md).
+Each run checks out fresh code. Filter **Run history** by instance or commit. While the run is in progress, select **Preview** to follow checkout and setup in `bootstrap.log` or test output in `star-auto.log`. The preview refreshes every 5 seconds. After archiving, select **Download** to get a ZIP of that instance’s logs and any AI report for the run. A schedule cannot start a stopped VM or renew a deployment. See [scheduling, retention and API details (Chinese)](docs/bootstrap-schedule.md).
 
 ## Deploy a cluster
 

@@ -2,6 +2,7 @@ package testrun
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,7 +37,7 @@ func (s *Store) logPath(id, name string) (string, error) {
 	return filepath.Join(s.root, id, name), nil
 }
 
-// Only sealed and filtered logs are ever served. The private spool length
+// The private spool is never served directly. Its length
 // doubles as a restart-safe cursor for each guest file.
 func (s *Store) Offset(id, name string) (int64, error) {
 	p, err := s.logPath(id, name)
@@ -76,38 +78,105 @@ func (s *Store) Append(id, name string, data []byte) error {
 
 var sensitive = regexp.MustCompile(`(?i)(authorization\s*[:=]|bearer\s+|(?:password|passwd|token|api[_-]?key|secret)\b["']?\s*[:=]|https?://[^/\s]+@|\blst_[a-zA-Z0-9_-]+|\bsk-[a-zA-Z0-9_-]{12,})`)
 
-func redact(w io.Writer, r io.Reader) error {
-	b := bufio.NewReaderSize(r, 256<<10)
-	pem := false
+const previewBytes = 256 << 10
+
+// A live reader resumes at the first incomplete line. Keep the PEM and
+// oversized-line state even after the corresponding header leaves the tail.
+type logFilter struct {
+	offset        int64
+	pem, skipping bool
+}
+
+func (f *logFilter) redact(w io.Writer, r io.Reader, live bool) error {
+	b := bufio.NewReaderSize(r, previewBytes)
 	for {
 		line, err := b.ReadSlice('\n')
-		if len(line) > 0 {
-			text := string(line)
-			if strings.Contains(text, "-----BEGIN ") && strings.Contains(text, "PRIVATE KEY-----") {
-				pem = true
-			}
-			if err == bufio.ErrBufferFull {
-				for err == bufio.ErrBufferFull {
-					_, err = b.ReadSlice('\n')
-				}
-				text = "[long line omitted]\n"
-			} else if pem || sensitive.MatchString(text) {
-				if strings.Contains(text, "-----END ") && strings.Contains(text, "PRIVATE KEY-----") {
-					pem = false
-				}
-				text = "[redacted]\n"
-			}
-			if _, e := io.WriteString(w, text); e != nil {
-				return e
-			}
-		}
-		if err == io.EOF {
+		if err == io.EOF && (live || len(line) == 0) {
 			return nil
 		}
-		if err != nil {
+		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+			return err
+		}
+		f.offset += int64(len(line))
+		if f.skipping {
+			f.skipping = err == bufio.ErrBufferFull
+			continue
+		}
+		text := string(line)
+		if strings.Contains(text, "-----BEGIN ") && strings.Contains(text, "PRIVATE KEY-----") {
+			f.pem = true
+		}
+		if err == bufio.ErrBufferFull {
+			f.skipping = true
+			text = "[long line omitted]\n"
+		} else if f.pem || sensitive.MatchString(text) {
+			if strings.Contains(text, "-----END ") && strings.Contains(text, "PRIVATE KEY-----") {
+				f.pem = false
+			}
+			text = "[redacted]\n"
+		}
+		if _, err := io.WriteString(w, text); err != nil {
 			return err
 		}
 	}
+}
+
+type logPreview struct {
+	mu     sync.Mutex
+	filter logFilter
+	tail   bytes.Buffer
+}
+
+func (p *logPreview) Write(data []byte) (int, error) {
+	n, err := p.tail.Write(data)
+	if extra := p.tail.Len() - previewBytes; extra > 0 {
+		// Discard whole lines so the tail cannot split UTF-8 or ANSI sequences.
+		p.tail.Next(extra - 1)
+		p.tail.Next(bytes.IndexByte(p.tail.Bytes(), '\n') + 1)
+	}
+	return n, err
+}
+
+// Preview consumes only newly collected bytes. After a restart, replay the
+// private spool from the beginning to reconstruct the redaction state.
+func (s *Store) Preview(id, name string) (string, error) {
+	path, err := s.logPath(id, name)
+	if err != nil || name == Report {
+		return "", os.ErrNotExist
+	}
+	s.mu.Lock()
+	if s.data.Runs[id].State != "running" {
+		s.mu.Unlock()
+		return "", os.ErrNotExist
+	}
+	p := s.previews[path]
+	if p == nil {
+		p = &logPreview{}
+		s.previews[path] = p
+	}
+	s.mu.Unlock()
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	in, err := os.Open(path + ".part")
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return "", err
+	}
+	if size := info.Size() - p.filter.offset; size > 0 {
+		r := io.NewSectionReader(in, p.filter.offset, size)
+		if err := p.filter.redact(p, r, true); err != nil {
+			return "", err
+		}
+	}
+	return p.tail.String(), nil
 }
 
 func (s *Store) sealFile(r Run, name string) (File, error) {
@@ -136,7 +205,8 @@ func (s *Store) sealFile(r Run, name string) (File, error) {
 		_, err = fmt.Fprintf(w, "run=%s trigger=%s started=%s project=%s auto=%s\n", r.ID, r.Trigger, r.Started.Format(time.RFC3339), r.Project, r.Auto)
 	}
 	if err == nil && in != nil {
-		err = redact(w, in)
+		var filter logFilter
+		err = filter.redact(w, in, false)
 	}
 	if err == nil && name == Bootstrap {
 		_, err = fmt.Fprintf(w, "\nstate=%s stage=%s reason=%s ended=%s\n", r.State, r.Stage, r.Reason, r.Ended.Format(time.RFC3339))
@@ -181,6 +251,9 @@ func (s *Store) Finish(r Run, pause bool) error {
 	}
 	for _, name := range []string{Bootstrap, Automation, Report} {
 		p, _ := s.logPath(r.ID, name)
+		s.mu.Lock()
+		delete(s.previews, p)
+		s.mu.Unlock()
 		_ = os.Remove(p + ".part")
 	}
 	return nil

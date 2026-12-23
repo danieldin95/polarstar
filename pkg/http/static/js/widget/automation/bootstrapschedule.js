@@ -1,4 +1,6 @@
 import {listPager, updateListPager} from "../../container/polarstar-guests.js";
+import {sshTarget} from "../../lib/ssh.js";
+import {copyValue} from "../instance/polarstarssh.js";
 import {ansiToHtml} from "../../lib/ansilog.js";
 import {markdownToHtml} from "../../lib/markdown.js";
 import {I18N} from "../../lib/i18n.js";
@@ -16,13 +18,6 @@ export function openBootstrapSchedule(page, name, trigger) {
         <div class="modal-dialog modal-lg" role="document"><div class="modal-content">
             <div class="modal-header align-items-center">
                 <h5 class="modal-title flex-grow-1" id="scheduleTitle"></h5>
-                <div class="schedule-controls flex-nowrap d-none" data-log-actions>
-                    <select class="form-control form-control-sm" data-log-file aria-label="${tr("logs")}"></select>
-                    <a class="btn btn-outline-dark btn-sm text-nowrap" data-log-download download
-                       aria-label="${tr("download file")}" title="${tr("download file")}">
-                        <i class="bi bi-download" aria-hidden="true"></i><span class="d-none d-sm-inline">${tr("download file")}</span>
-                    </a>
-                </div>
                 <button type="button" class="close ml-0" data-dismiss="modal" aria-label="${tr("close")}">×</button>
             </div>
             <div class="modal-body" data-schedule-body>
@@ -109,11 +104,25 @@ export function openBootstrapSchedule(page, name, trigger) {
                 </section>
             </div>
             <section class="modal-body d-none" data-log-view aria-labelledby="scheduleLogTitle">
-                <div class="schedule-controls mb-2">
+                <div class="schedule-controls mb-2" data-log-toolbar>
                     <button type="button" class="btn btn-outline-dark btn-sm" data-log-back>
                         <i class="bi bi-arrow-left" aria-hidden="true"></i>${tr("history")}
                     </button>
                     <strong class="text-break" id="scheduleLogTitle"></strong>
+                    <div class="schedule-controls flex-nowrap ml-auto" data-log-actions>
+                        <select class="form-control form-control-sm" data-log-file aria-label="${tr("logs")}"></select>
+                        <a class="btn btn-outline-dark btn-sm text-nowrap" data-log-download download
+                           aria-label="${tr("download file")}" title="${tr("download file")}">
+                            <i class="bi bi-download" aria-hidden="true"></i><span class="d-none d-sm-inline">${tr("download file")}</span>
+                        </a>
+                    </div>
+                </div>
+                <div class="schedule-controls small text-muted mb-2 d-none" data-log-work>
+                    <span><i class="bi bi-folder2-open mr-1" aria-hidden="true"></i>${tr("workspace")}</span>
+                    <code class="text-break" data-log-path></code>
+                    <button type="button" class="btn btn-outline-dark btn-sm text-nowrap ml-auto d-none" data-log-ssh>
+                        <i class="bi bi-clipboard" aria-hidden="true"></i>${tr("workspace ssh")}
+                    </button>
                 </div>
                 <div class="small text-muted" data-log-status role="status"></div>
                 <div class="bootstrap-log diag-log" data-log-output tabindex="0" aria-labelledby="scheduleLogTitle"></div>
@@ -185,18 +194,84 @@ export function openBootstrapSchedule(page, name, trigger) {
     const logURL = (run, file) => "/api/v1/cluster/bootstrap/runs/" + encodeURIComponent(run.id) +
         "/logs/" + encodeURIComponent(file);
     const scheduleView = find("[data-schedule-body], [data-next]");
-    const logView = find("[data-log-view], [data-log-actions]");
+    const logView = find("[data-log-view]");
     const logFile = find("[data-log-file]");
     const logOutput = find("[data-log-output]");
     const logStatus = find("[data-log-status]");
-    let activeRun, logRequest, returnTo;
-    function loadLog() {
+    const logDownload = find("[data-log-download]");
+    let activeRun, live, logRequest, logTimer, returnTo, lastText;
+    function stopLog() {
+        clearTimeout(logTimer);
         logRequest?.abort();
+    }
+    function displayLog(text, report) {
+        if (lastText === text) return;
+        lastText = text;
+        const output = logOutput[0];
+        const top = output.scrollTop;
+        const follow = output.scrollHeight - output.clientHeight - top < 8;
+        logOutput.html(report ? markdownToHtml(text) : ansiToHtml(text));
+        output.scrollTop = report ? 0 : follow ? output.scrollHeight : top;
+    }
+    function setFiles(names, selected) {
+        logFile.empty();
+        for (const name of names) logFile.append(new Option(name, name));
+        if (names.includes(selected)) logFile.val(selected);
+        logFile.prop("disabled", !names.length);
+    }
+    function showWorkspace(run) {
+        const work = find("[data-log-work]").addClass("d-none");
+        const ssh = find("[data-log-ssh]").addClass("d-none").off("click").removeAttr("title");
+        if (!run || !/^[a-f0-9]{32}$/.test(run.id)) return;
+        const dir = "/var/lib/lightstar-runs/" + run.id + "/work/";
+        work.removeClass("d-none").find("[data-log-path]").text(dir);
+        const member = page.view?.bundleMembers?.find(m => m.instance === run.uuid && m.node === run.node);
+        if (!member?.canSSH) return;
+        page.api.instanceSSH(run.uuid, run.node, info => {
+            if (closed || !live || activeRun !== run || (info?.uuid && info.uuid !== run.uuid)) return;
+            const {host, user, port} = sshTarget(info);
+            // Build the local command only from validated endpoint fields.
+            if (!/^[a-z0-9:][a-z0-9.:-]*$/i.test(host) || (user && !/^[a-z_][a-z0-9_.-]*$/i.test(user)) ||
+                !Number.isInteger(port) || port > 65535) return;
+            const dest = user ? user + "@" + host : host;
+            const command = `ssh -t ${port === 22 ? "" : "-p " + port + " "}${dest} 'cd ${dir} && exec "$SHELL" -i'`;
+            ssh.attr("title", command).removeClass("d-none").on("click", () => copyValue(command));
+        }, () => {
+            // The directory remains visible even if SSH information is unavailable.
+        });
+    }
+    function pollLog() {
+        const file = logFile.val();
+        const url = logURL(activeRun, file) + "?preview=1";
+        logRequest = $.ajax({url, dataType:"json", timeout:15000}).done(data => {
+            if (data.state !== "running") {
+                live = false;
+                showWorkspace(null);
+                const names = (data.files || []).map(f => f.name);
+                setFiles(names, file);
+                if (names.length) loadLog(logFile.val() === file);
+                else logStatus.text(tr("log unavailable"));
+                return;
+            }
+            logStatus.text(tr(data.text ? "live log" : "waiting log"));
+            displayLog(data.text, false);
+            logTimer = setTimeout(pollLog, 5000);
+        }).fail((xhr, status) => {
+            if (status === "abort") return;
+            if (xhr.status && xhr.status < 500) {
+                logStatus.text(tr("log unavailable"));
+                return;
+            }
+            logStatus.text(tr("retry log"));
+            logTimer = setTimeout(pollLog, 5000);
+        });
+    }
+    function loadArchive() {
         const file = logFile.val();
         const report = file === "ai-report.md";
         const url = logURL(activeRun, file);
-        find("[data-log-download]").attr("href", url + "?download=1");
-        logOutput.empty().toggleClass("diag-markdown", report);
+        logDownload.removeClass("d-none").attr("href", url + "?download=1");
+        logOutput.toggleClass("diag-markdown", report);
         logStatus.text(I18N.i("loading"));
         // Read only a bounded slice. Full downloads always use the original file.
         const range = report ? "bytes=0-262143" : "bytes=-262144";
@@ -205,33 +280,47 @@ export function openBootstrapSchedule(page, name, trigger) {
             const truncated = match && (+match[1] > 0 || +match[2] + 1 < +match[3]);
             logStatus.text(truncated ? tr(report ? "report head" : "log tail") : "");
             if (!text) logStatus.text(tr("empty file"));
-            logOutput.html(report ? markdownToHtml(text) : ansiToHtml(text));
-            logOutput.scrollTop(report ? 0 : logOutput[0].scrollHeight);
+            displayLog(text, report);
         }).fail((xhr, status) => {
             if (status !== "abort") logStatus.text(tr(xhr.status === 416 ? "empty file" : "log unavailable"));
         });
+    }
+    function loadLog(keepOutput = false) {
+        stopLog();
+        if (!keepOutput) {
+            lastText = null;
+            logOutput.empty().removeClass("diag-markdown");
+        }
+        logStatus.text(I18N.i("loading"));
+        if (live) pollLog();
+        else loadArchive();
     }
     function showLogs(run, button) {
         activeRun = run;
         returnTo = button;
         find("#scheduleLogTitle").text([run.member, run.node, new Date(run.started).toLocaleString()].filter(Boolean).join(" · "));
-        logFile.empty();
-        for (const file of run.files) logFile.append(new Option(file.name, file.name));
+        live = run.state === "running";
+        showWorkspace(live ? run : null);
+        logDownload.toggleClass("d-none", live).removeAttr("href");
+        setFiles(live ? ["bootstrap.log", "star-auto.log"] : run.files.map(f => f.name));
         scheduleView.addClass("d-none");
         logView.removeClass("d-none").scrollTop(0);
         logFile.trigger("focus");
         loadLog();
     }
     function backToHistory() {
-        logRequest?.abort();
+        stopLog();
+        const refresh = activeRun.state === "running";
         activeRun = null;
+        lastText = null;
         logOutput.empty();
         logView.addClass("d-none");
         scheduleView.removeClass("d-none");
         if (returnTo.isConnected) returnTo.focus();
         else find("[data-refresh]").trigger("focus");
+        if (refresh) request("GET", undefined, false);
     }
-    logFile.on("change", loadLog);
+    logFile.on("change", () => loadLog());
     find("[data-log-back]").on("click", backToHistory);
     const renderRows = () => {
         const body = find("tbody").empty();
@@ -269,7 +358,7 @@ export function openBootstrapSchedule(page, name, trigger) {
             const actions = cell().addClass("text-nowrap");
             const available = !!run.files?.length;
             $('<button type="button" class="btn btn-outline-dark btn-sm" data-log-preview>')
-                .prop("disabled", !available)
+                .prop("disabled", !available && run.state !== "running")
                 .append('<i class="bi bi-eye" aria-hidden="true"></i>', tr("preview logs"))
                 .on("click", e => showLogs(run, e.currentTarget)).appendTo(actions);
             const download = $('<a class="btn btn-outline-dark btn-sm ml-1" data-log-archive download>')
@@ -373,7 +462,7 @@ export function openBootstrapSchedule(page, name, trigger) {
     modal.one("hidden.bs.modal",()=>{
         closed=true;
         if (deleteDialog.open) deleteDialog.close();
-        logRequest?.abort();
+        stopLog();
         clearTimeout(previewTimer);
         clearTimeout(timer);
         modal.remove();
