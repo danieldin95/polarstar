@@ -934,6 +934,7 @@ export class Guests extends PolarStarPage {
                             aria-label="{{'cancel' | i}}"><span aria-hidden="true">&times;</span></button>
                 </div>
                 <div class="modal-body">
+                    <div data-create-error class="alert alert-danger d-none py-2" role="alert"></div>
                     <form autocomplete="off">
                         <div class="form-group">
                             <label for="create-guest-node">{{'node' | i}}</label>
@@ -998,6 +999,7 @@ export class Guests extends PolarStarPage {
     openCreate() {
         this.loadOwnerUsers();
         const modal = this.openForm("#create-modal");
+        modal.find("[data-create-error]").addClass("d-none").text("");
         const form = modal.find("form");
         if (form.length > 0 && typeof form[0].reset === "function") {
             form[0].reset();
@@ -1075,6 +1077,20 @@ export class Guests extends PolarStarPage {
         modal.find("[name=maxMem]").val(defaults.defaultMem > 0 ? defaults.defaultMem / 1024 : "").trigger("input");
     }
 
+    createError(err, node) {
+        const detail = err.responseJSON?.error || {};
+        if (detail.code === "capacity_unavailable") {
+            return I18N.i("node capacity unavailable").replace("{node}", node);
+        }
+        if ((detail.code === "insufficient_memory" || detail.code === "insufficient_disk") && detail.shortfall) {
+            return I18N.i(detail.code === "insufficient_memory" ? "node memory insufficient" : "node disk insufficient")
+                .replace("{node}", node).replace("{store}", () => detail.datastore)
+                .replace("{available}", detail.available).replace("{requested}", detail.requested)
+                .replace("{reserved}", detail.reserved).replace("{shortfall}", detail.shortfall);
+        }
+        return this.reason(err);
+    }
+
     submitCreate() {
         if (this.isFormBusy("#create-modal")) {
             return;
@@ -1112,6 +1128,7 @@ export class Guests extends PolarStarPage {
         if (memoryGiB > 0) {
             body.maxMem = memoryGiB * 1024 * 1024;
         }
+        modal.find("[data-create-error]").addClass("d-none").text("");
         this.setFormBusy("#create-modal", true);
         this.api.createInstance(body, () => {
             if (!this.alive) {
@@ -1127,7 +1144,8 @@ export class Guests extends PolarStarPage {
                 return;
             }
             this.setFormBusy("#create-modal", false);
-            this.alertFailure(err);
+            modal.find("[data-create-error]").text(this.createError(err, node)).removeClass("d-none");
+            modal.scrollTop(0);
         });
     }
 

@@ -316,6 +316,11 @@ func TestClusterCreateInstanceForwarding(t *testing.T) {
 	cluster := clusterApiFixture(t)
 	router := federationRouter()
 	server, captured := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET /api/v1/node/facts":                           jsonReply(schema.NodeFacts{Memory: schema.NodeMemory{AvailableMiB: 8192}}),
+		"GET /api/v1/node/datastores/datastore@01":         jsonReply(schema.DataStore{Available: 100 << 30}),
+		"GET /api/v1/node/templates":                       jsonReply(schema.ListTemplate{Items: []schema.Template{{Name: "tpl-a", Image: "img"}}}),
+		"GET /api/v1/node/images":                          jsonReply(schema.ListImage{Items: []schema.Image{{Name: "img", Datastore: defaultGuestStore, File: "img.raw"}}}),
+		"GET /api/v1/node/datastores/datastore@01/volumes": jsonReply(schema.Volumes{Items: []schema.Volume{{Name: "img.raw", Capacity: 10 << 30}}}),
 		"POST /api/v1/node/instances": statusReply(http.StatusCreated,
 			`{"uuid":"uuid-1","name":"web-1","state":"running"}`),
 	})
@@ -340,6 +345,11 @@ func TestClusterCreateInstanceForwarding(t *testing.T) {
 		t.Fatalf("created instance = %+v", created)
 	}
 
+	for _, path := range []string{"templates", "images", "datastores/datastore@01/volumes", "facts", "datastores/datastore@01"} {
+		if req := nextCapturedRequest(t, captured); req.Method != "GET" || req.Path != "/api/v1/node/"+path {
+			t.Fatalf("unexpected resource lookup: %+v", req)
+		}
+	}
 	request := nextCapturedRequest(t, captured)
 	if request.Method != http.MethodPost || request.Path != "/api/v1/node/instances" {
 		t.Fatalf("forwarded request = %s %s", request.Method, request.Path)
@@ -377,6 +387,8 @@ func TestClusterCreateInstanceForwarding(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("query node create = %d %s", w.Code, w.Body.String())
 	}
+	nextCapturedRequest(t, captured) // facts
+	nextCapturedRequest(t, captured) // datastore
 	request = nextCapturedRequest(t, captured)
 	if !strings.Contains(request.Body, `"name":"web-2"`) {
 		t.Fatalf("forwarded body = %q", request.Body)
@@ -410,7 +422,9 @@ func TestClusterCreateInstanceForwarding(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			server, _ := fakeFederationNode(t, map[string]http.HandlerFunc{
-				"POST /api/v1/node/instances": statusReply(c.status, "boom"),
+				"GET /api/v1/node/facts":                   jsonReply(schema.NodeFacts{Memory: schema.NodeMemory{AvailableMiB: 8192}}),
+				"GET /api/v1/node/datastores/datastore@01": jsonReply(schema.DataStore{Available: 100 << 30}),
+				"POST /api/v1/node/instances":              statusReply(c.status, "boom"),
 			})
 			injectNode(t, cluster, schema.ClusterNode{Name: "node-x", URL: server.URL, Token: "tok"})
 			w := serveAPI(router, basicRequest("POST", "http://lightstar/api/v1/cluster/instances",

@@ -362,6 +362,12 @@ func (u *Users) adminCountLocked() int {
 // explicit empty slice revokes every assignment. Every edit revokes sessions so
 // removed permissions take effect immediately.
 func (u *Users) Update(name, role string, instances []string, password string) error {
+	return u.UpdateWithQuota(name, role, instances, password, nil)
+}
+
+// UpdateWithQuota saves all account changes together. A nil quota preserves
+// existing limits for password resets and older clients.
+func (u *Users) UpdateWithQuota(name, role string, instances []string, password string, quota *schema.UserQuota) error {
 	var hash []byte
 	if password != "" {
 		if err := validatePassword(password); err != nil {
@@ -398,6 +404,9 @@ func (u *Users) Update(name, role string, instances []string, password string) e
 	}
 	updated := *old
 	updated.Type, updated.AuthVersion = role, version
+	if quota != nil {
+		updated.Quota = *quota
+	}
 	updated.Token, updated.TokenId, updated.Scopes, updated.Groups = "", "", nil, nil
 	if instances != nil {
 		updated.Instances = append([]string{}, instances...)

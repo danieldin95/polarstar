@@ -759,10 +759,13 @@ health timestamp. Missing nodes are never silently presented as empty.
 The Dashboard (`#/dashboard`, the default page) is the manager-wide monitoring
 snapshot. It uses the existing aggregate lists and node facts and works for
 read-only sessions. Eight KPI cards show ready nodes over the registered total,
-running guests over the aggregate, allocated
-vCPU and memory (with the running share), datastore allocation over capacity,
+running guests over the aggregate, vCPU and memory assigned to running guests
+over the corresponding node totals, datastore allocation over capacity,
 active networks over the total, and the guest-template / registered-image
-counts. Each card links to its management page.
+counts. Each card links to its management page. The vCPU, memory and datastore cards
+show the percentage above the allocated and total amounts. Running vCPU and
+memory allocations can exceed 100% and exclude disabled and legacy nodes. Missing readings hide the affected total
+and percentage. The node health table shows live utilization.
 **Project Deployments** shows the visible total and counts by state. Click the row to open
 the deployment list. If the request fails, the dashboard shows that statistics are unavailable.
 Below it, **Node health**
@@ -774,7 +777,9 @@ degraded node clears the mark.
 **Running guest usage** lists each running guest and its node, sampled CPU
 usage, memory used and total, and disk read and write rates.
 **Datastore usage** shows each datastore's allocation and capacity. Utilization
-values are green below 50%, blue at 50–70%, yellow at 70–90% and red above 90%.
+values and the borders of the vCPU, memory and datastore cards are green below
+50%, blue from 50% to below 70%, yellow from 70% through 90% and red above 90%.
+Cards with unknown capacity keep their default border.
 The page refreshes every 30 seconds and on demand; the last successful refresh
 time is shown in the header.
 
@@ -789,13 +794,13 @@ separated terms are ANDed (for example `site=lab gpu=a100`), and unmatched input
 shows a no-matching-entries row. Clicking a node name (or **Details** in the
 actions menu) opens the dedicated `#/cluster/<name>` node detail page for every
 signed-in viewer, including guest password sessions. The header shows the
-node state and a **Refresh** button. Five cards group the node details.
-**Overview** shows state, instance counts, CPU and memory, with utilisation
-shown to two decimal places. **Registration** lists the node ID, URL, owner,
-visibility, authentication type, username, insecure setting, role and tenant.
-**Runtime** shows the version, commit and last contact time. **Labels &
-capabilities** lists the node's labels and supported features. **Storage**
-shows available and total capacity in GiB for each datastore.
+node state and a **Refresh** button. **Overview** shows running and total
+instances, CPU and memory utilization, available and total storage per
+datastore, and the node's memory and disk reserves. Select a summary heading
+to open **Storage** or **Configuration**. Storage shows space remaining after
+the reserve on each datastore. Configuration lists reserves, registration
+details, last contact, version, labels and capabilities. Refresh preserves the
+selected tab.
 Service-token metadata stays private.
 
 | Column | Content |
@@ -815,6 +820,23 @@ Service-token metadata stays private.
 optional **Insecure** TLS switch for self-signed lab nodes, and `key=value`
 labels, one per line. The credential is write-only: the manager seals it in its
 registry and never shows it again.
+
+Set **Reserved memory** and **Reserved disk space** in **Add node** or
+**Edit**. Node details show the effective values. The defaults and minimums
+are 1 GiB of memory and 20 GiB of disk space. For example, the node API
+accepts `"reserved":{"memMiB":2048,"diskGiB":35}` to keep 2 GiB of memory
+and 35 GiB of disk space free on that node.
+
+PolarStar checks current available memory and free space on the destination
+datastore for each **Create VM** request, even when the VM will start later.
+It counts virtual disk capacities and uses the larger of the image's virtual
+size and the template minimum for the system disk. With the default reserves,
+a 4 GiB VM with a 30 GiB disk needs at least 5 GiB of available memory and
+50 GiB of free space. A shortage returns HTTP 409. The dialog shows the
+available, requested and reserved amounts and the shortfall. If the manager
+cannot verify capacity, it stops the request. This check applies at creation
+through `POST /api/v1/cluster/instances`. It does not continuously reserve
+resources or change existing VMs.
 
 The actions menu offers **Details**, **Edit**, **Token permissions**, lifecycle
 actions, **Disable**/**Enable** and **Remove**:
@@ -1068,8 +1090,8 @@ or **Private**. Guests and tokens with `env:rw` can select public parameters in
 owns the new deployment, which defaults to private. Edits in the wizard apply
 only to this run. Templates, images and deploy keys require the caller's own
 access. A private **Shared to** grant only allows viewing the parameters.
-A public parameter set counts and lists only deployments the viewer can
-see. A public deployment shows its configuration snapshot. The source parameters,
+**Project Deployments** shows only runs the viewer can access. A public
+deployment shows its configuration snapshot. The source parameters,
 guests and logs retain their own permissions. Check repository URLs and startup
 commands for sensitive information before sharing.
 
@@ -1119,7 +1141,11 @@ the selected guest's `.star/ai-report.md` inline. Select **Markdown source** to
 read or copy the original text in a read-only text box. Leave the tab open to
 refresh automatically while the report is being generated. The viewer shows
 the first 1 MiB and warns you if the report is longer.
-The network and project cards show the settings used for that deployment.
+Deployment and parameter details open on **Overview** with up to four instances.
+Parameters show instance sizes and data disks. Deployments show member states,
+IP addresses and node placement. Select a summary heading to see all instances,
+networks or project settings. Refreshing the
+page keeps the selected tab. Only deployment details show runtime state and logs.
 Select the source environment name to open its current parameters. Deleting a deployment
 keeps the Env available for another run. Deleting an Env leaves existing
 deployments and their instances intact. Their original environment name stays
@@ -1185,7 +1211,7 @@ multiple private NICs must advertise `environment-multi-network`.
 
 Click a task ID in the deployment list or the task progress on the deployment
 page to open a details dialog. Closing it preserves your search and selection.
-Use the search box at the top right of **Deployed instances** to filter by name, UUID, IP, node or status.
+Use the search box at the top right of the **Instances** tab to filter by name, UUID, IP, node or status.
 If nothing matches, click **Clear search** to see all instances again.
 Select all applies to visible, selectable rows. Filtering out an instance clears its selection.
 
@@ -1594,6 +1620,31 @@ not node accounts: create a user (role **Guest** or **Administrator**, with a
 password), edit the role, reset a password, select one or several users in
 **Actions → Delete user**, and open a user's **Access Tokens**. Deleting an
 account revokes its tokens.
+
+In PolarStar, use **Users → Create user** or **Edit** to set each account's
+vCPU, memory and disk limits. Enter whole numbers, using GiB for memory and
+disk. Leave a field blank or enter 0 for unlimited use of that resource.
+An account with an eight-vCPU limit can own two four-vCPU VMs, even on
+different nodes. Powered-off VMs still count. Sharing or granting access
+does not charge another user. Disk usage includes the virtual capacity of
+system and data disks, excluding optical drives, snapshots and catalog images.
+
+Open **My quota** in the account menu to see your usage and limits across all
+nodes. Administrators see the same figures for each account in **Users**.
+Once the node confirms a VM is gone, its ownership record no longer counts
+against quota. A dash means usage could not be verified. The limit stays visible.
+`GET /api/v1/cluster/quota` returns the signed-in account's figures.
+`GET /api/v1/cluster/quotas` lists all accounts for administrators. Usage is
+reported in vCPUs, KiB of memory and bytes of disk, or as `null` if unavailable.
+
+PolarStar checks the destination owner when creating or transferring a VM,
+attaching a disk, or creating or retrying a deployment. Pending deployments
+reserve capacity. Requests that exceed a limit return `409 quota_exceeded`.
+If usage cannot be verified the request returns `503 quota_unavailable`.
+Lowering a limit leaves existing VMs intact. Direct LightStar operations
+are outside the manager's quota checks. The user API accepts
+`"quota":{"vcpus":8,"memoryGiB":16,"diskGiB":100}`. On update, omit `quota`
+to preserve the limits or send `"quota":{}` to clear them.
 
 The **Access Tokens** tab (`#/users?tab=tokens`, optionally `&user=<name>`)
 lists manager tokens with name, owner, permission groups, creation and expiry

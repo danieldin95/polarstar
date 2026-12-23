@@ -28,6 +28,9 @@ export class UserEditWid extends UserFormWid {
         this.view.find(".js-legacy-convert").prop("checked", false);
         let grants = user && Array.isArray(user.instances) ? user.instances : [];
         this.assign.setGrants(grants);
+        this.view.find("[data-quota]").each((_, input) => {
+            input.value = user?.quota?.[input.dataset.quota] || "";
+        });
         this.syncRole();
     }
 
@@ -55,6 +58,7 @@ export class UserEditWid extends UserFormWid {
         let convert = this.view.find(".js-legacy-convert").prop("checked") === true;
         return {
             type: this.typeValue(),
+            quota: this.quota(),
             instances: (legacy && !convert && instances.length === 0) ? null : instances,
             password: "",
         };
@@ -82,6 +86,7 @@ export class UserEditWid extends UserFormWid {
                         <option value="admin">{{'administrator' | i}}</option>
                     </select>
                 </div>
+                ${this.quotaFields()}
                 <div class="form-group js-assign-section">
                     <label class="col-form-label-sm">{{'instance assignment' | i}}</label>
                     <div class="js-instance-assign"></div>

@@ -319,11 +319,13 @@ func TestEnvironmentTokenOwnStandaloneGuest(t *testing.T) {
 	const path = "/api/v1/node/instances/standalone"
 	own := schema.Instance{UUID: "standalone", Name: "outside", Owner: "bob"}
 	server, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
-		"POST /api/v1/node/instances":             jsonReply(own),
-		"GET " + path:                             jsonReply(own),
-		"POST " + path + "/action":                statusReply(200, ""),
-		"GET /api/v1/instance/standalone/bundle":  jsonReply(bundleListView{}),
-		"POST /api/v1/instance/standalone/bundle": jsonReply(bundleResponse{Id: "b-1"}),
+		"GET /api/v1/node/facts":                   jsonReply(schema.NodeFacts{Memory: schema.NodeMemory{AvailableMiB: 8192}}),
+		"GET /api/v1/node/datastores/datastore@01": jsonReply(schema.DataStore{Available: 100 << 30}),
+		"POST /api/v1/node/instances":              jsonReply(own),
+		"GET " + path:                              jsonReply(own),
+		"POST " + path + "/action":                 statusReply(200, ""),
+		"GET /api/v1/instance/standalone/bundle":   jsonReply(bundleListView{}),
+		"POST /api/v1/instance/standalone/bundle":  jsonReply(bundleResponse{Id: "b-1"}),
 	})
 	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: server.URL, Token: "node-secret"})
 	call := func(token, method, endpoint, body string, status int) {
@@ -335,7 +337,9 @@ func TestEnvironmentTokenOwnStandaloneGuest(t *testing.T) {
 	}
 	for _, scope := range []string{"env:rw", "env-automation", "guest:rw"} {
 		token := createTokenAsAdmin(t, router, password, `{"name":"test-`+strings.ReplaceAll(scope, ":", "-")+`","user":"bob","scopes":["`+scope+`"]}`).Token
-		call(token, "POST", "/api/v1/cluster/instances", `{"node":"a","instance":{"name":"outside"}}`, 201)
+		call(token, "POST", "/api/v1/cluster/instances", `{"node":"a","name":"outside"}`, 201)
+		nextCapturedRequest(t, calls) // facts
+		nextCapturedRequest(t, calls) // datastore
 		nextCapturedRequest(t, calls)
 		call(token, "POST", guest+"standalone/action", `{"node":"a","action":"start"}`, 200)
 		nextCapturedRequest(t, calls)

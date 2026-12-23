@@ -2,15 +2,23 @@ package schema
 
 import "strings"
 
+// UserQuota applies across PolarStar nodes. Each zero limit is unrestricted.
+type UserQuota struct {
+	VCPUs     uint32 `json:"vcpus"`
+	MemoryGiB uint32 `json:"memoryGiB"`
+	DiskGiB   uint32 `json:"diskGiB"`
+}
+
 type User struct {
-	Type         string   `json:"type"` // admin or guest
-	Name         string   `json:"name"`
-	PasswordHash string   `json:"passwordHash,omitempty"`
-	AuthVersion  string   `json:"authVersion,omitempty"`
-	Password     string   `json:"password,omitempty"`
-	Language     string   `json:"language,omitempty"`
-	Instances    []string `json:"instances"`
-	Session      string   `json:"session,omitempty"`
+	Type         string    `json:"type"` // admin or guest
+	Name         string    `json:"name"`
+	PasswordHash string    `json:"passwordHash,omitempty"`
+	AuthVersion  string    `json:"authVersion,omitempty"`
+	Password     string    `json:"password,omitempty"`
+	Language     string    `json:"language,omitempty"`
+	Instances    []string  `json:"instances"`
+	Quota        UserQuota `json:"quota,omitzero"`
+	Session      string    `json:"session,omitempty"`
 
 	// Token/TokenId are transient authentication details of a request
 	// authenticated by an API token. Scopes/Groups are exposed read-only to the

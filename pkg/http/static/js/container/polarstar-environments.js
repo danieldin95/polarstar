@@ -1,3 +1,4 @@
+import {bindDetailTabs, detailTabs} from "../widget/common/detailtabs.js";
 import {openBootstrapSchedule} from "../widget/automation/bootstrapschedule.js";
 import {managerTaskDialog} from "./polarstar-catalog.js";
 import {DeploymentActions} from "../widget/automation/deploymentlogs.js";
@@ -218,7 +219,6 @@ function normalizeEnvironment(item) {
             deployment: false,
             revision: item.revision,
             source: item.source || null,
-            deploymentCount: Number(item.deploymentCount) || 0,
             createdAt: item.createdAt,
             updatedAt: item.updatedAt,
             state: "configured",
@@ -317,7 +317,6 @@ function normalizeEnvironment(item) {
         parameters: item.definition ? parameterDetails(item) : null,
         deployment: item.deployment === true,
         revision: Number(item.revision || item.envRevision) || 0,
-        deploymentCount: Number(item.deploymentCount) || 0,
         source: item.source || null,
         writable,
         canDeploy: item.definition === true && Permission.canDeployEnvironment(item),
@@ -404,7 +403,7 @@ function expiryNotice(row) {
 const EXPIRY_METRIC_TEMPLATE = `
     <div class="res-metric" data-expiry="{{expiryState}}"
          {{if expiryState}}title="{{'environment ttl hint' | i}}"{{/if}}>
-        <span class="res-metric-label">{{expiryLabel}}</span>
+        <span class="res-metric-label"><i class="bi bi-calendar-event" aria-hidden="true"></i>{{expiryLabel}}</span>
         <span class="res-metric-value">{{expiresAt}}</span>
     </div>`;
 
@@ -412,235 +411,356 @@ const OWNER_FACTS = `
     <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>
     <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd><span class="{{visibilityClass}}">{{visibilityText}}</span></dd></div>`;
 
-const ENVIRONMENT_PARAMETERS_TEMPLATE = `
-    <section class="card env-detail-card">
-        <h3 class="card-header"><i class="bi bi-sliders" aria-hidden="true"></i>{{'overview' | i}}</h3>
-        <div class="card-body res-overview" id="env-parameters">
-            <div class="res-metrics res-metrics-4">
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'revision' | i}}</span>
-                    <span class="res-metric-value">v{{revision}}</span>
+// Keep the overview bounded for large deployments. The section headings
+// open the full panes without discarding the instance filter or selection.
+function overviewSections(view) {
+    const definition = view.definition;
+    const instances = definition ? view.parameters.rows : view.members;
+    const networks = definition ? view.parameters.networks : view.networks;
+    const project = view.projectURL || view.postCreate || view.autoURL;
+    return {
+        instances: instances.slice(0, 4),
+        instanceCount: instances.length,
+        networks: networks.slice(0, 3),
+        networkCount: networks.length,
+        project: !!project,
+        repository: view.projectURL || view.autoURL,
+        ref: view.projectURL ? view.projectRef : view.autoRef,
+    };
+}
+
+const ENVIRONMENT_SUMMARY = `
+    <div class="detail-summary-grid">
+        {{if summary.instanceCount}}
+        <div class="detail-summary-group">
+            <button type="button" class="detail-summary-link" data-detail-tab="env-instances-tab">
+                <i class="bi bi-hdd-stack" aria-hidden="true"></i>
+                {{if definition}}{{'instance specifications' | i}}{{else}}{{'instance placement' | i}}{{/if}}
+                <span class="detail-summary-count">{{summary.instanceCount}}</span>
+                <i class="bi bi-chevron-right ml-auto" aria-hidden="true"></i>
+            </button>
+            {{each summary.instances row index}}
+            <div class="detail-summary-row">
+                {{if definition}}
+                <div><strong>{{row.name}}</strong><small>{{row.source}}</small></div>
+                <div class="text-right">
+                    <span data-summary-size="{{index}}">{{row.resources}}</span>
+                    <small>{{'data disks' | i}} · {{row.disks}}</small>
                 </div>
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'instances' | i}}</span>
-                    <span class="res-metric-value">{{if parameters.rows.length}}{{parameters.rows.length}}{{else}}{{'from git manifest' | i}}{{/if}}</span>
-                </div>
-                {{if expiresAt}}
-                ${EXPIRY_METRIC_TEMPLATE}
                 {{else}}
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'environment lifetime' | i}}</span>
-                    <span class="res-metric-value">{{parameters.lifetime}}</span>
+                <div>
+                    <strong>{{row.instanceName || row.name || row.instance}}</strong>
+                    {{if row.ip}}<small>{{row.ip}}</small>{{/if}}
+                </div>
+                <div class="text-right">
+                    {{if row.state}}<span class="res-state {{row.stateClass}}">{{row.stateLabel}}</span>{{/if}}
+                    {{if row.node}}<small>{{row.node}}</small>{{/if}}
                 </div>
                 {{/if}}
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'deployments' | i}}</span>
-                    <span class="res-metric-value">{{deploymentCount}}</span>
-                </div>
             </div>
-            <dl class="res-facts">
-                ${OWNER_FACTS}
-                {{if createdAt}}<div class="res-fact"><dt>{{'created at' | i}}</dt><dd title="{{createdAt}}">{{createdText}}</dd></div>{{/if}}
-                {{if updatedAt && updatedAt !== createdAt}}<div class="res-fact"><dt>{{'updated at' | i}}</dt><dd title="{{updatedAt}}">{{updatedText}}</dd></div>{{/if}}
-                <div class="res-fact"><dt>{{'ssh public keys' | i}}</dt><dd>{{parameters.sshCount}}</dd></div>
-                {{if source}}
-                <div class="res-fact res-fact-wide"><dt>{{'deployment source url' | i}}</dt><dd>{{source.url}}</dd></div>
-                <div class="res-fact"><dt>{{'deployment source path' | i}}</dt><dd>{{source.path}}</dd></div>
-                <div class="res-fact"><dt>{{'git ref' | i}}</dt><dd>{{if source.ref}}{{source.ref}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
-                {{/if}}
-            </dl>
-        </div>
-    </section>
-    {{if parameters.rows.length}}
-    <section class="card env-detail-card">
-        <h3 class="card-header"><i class="bi bi-hdd-stack" aria-hidden="true"></i>{{'environment instances' | i}}</h3>
-        <div class="card-body card-body-tbl" id="env-parameter-instances">
-            <table class="table table-striped">
-                <thead><tr><th>{{'name' | i}}</th><th>{{'template or image' | i}}</th><th>{{'resources' | i}}</th>
-                    <th>{{'clone mode' | i}}</th><th>{{'data disks' | i}}</th><th>{{'networks' | i}}</th></tr></thead>
-                <tbody>
-                {{each parameters.rows row}}
-                    <tr>
-                        <td>{{row.name}}{{if row.labels}}<div class="small text-muted text-break" data-member-labels>{{row.labels}}</div>{{/if}}</td>
-                        <td>{{row.source}}</td>
-                        <td data-instance-size>{{row.resources}}</td>
-                        <td>{{row.clone}}</td><td>{{row.disks}}</td><td>{{row.networks}}</td>
-                    </tr>
-                {{/each}}
-                </tbody>
-            </table>
-        </div>
-    </section>
-    {{/if}}
-    {{if parameters.networks.length}}
-    <section class="card env-detail-card">
-        <h3 class="card-header"><i class="bi bi-diagram-3" aria-hidden="true"></i>{{'environment networks' | i}}</h3>
-        <div class="card-body res-overview" id="env-parameter-networks">
-            {{each parameters.networks net}}
-            <dl class="res-facts">
-                <div class="res-fact"><dt>{{'name' | i}}</dt><dd>{{net.name}}</dd></div>
-                <div class="res-fact"><dt>{{'network type' | i}}</dt><dd>{{net.provider}}</dd></div>
-                <div class="res-fact"><dt>{{'prefix' | i}}</dt><dd>{{net.prefix}}</dd></div>
-                <div class="res-fact"><dt>MTU</dt><dd>{{net.mtu}}</dd></div>
-            </dl>
             {{/each}}
+            {{if summary.instanceCount > summary.instances.length}}
+            <button type="button" class="detail-summary-more" data-detail-tab="env-instances-tab">{{'view all instances' | i}}
+                <i class="bi bi-arrow-right" aria-hidden="true"></i>
+            </button>
+            {{/if}}
         </div>
-    </section>
-    {{/if}}`;
-
-const DEPLOYMENT_STATUS_TEMPLATE = `
-    <section class="card env-detail-card" id="deployment-status">
-        <h3 class="card-header"><i class="bi bi-graph-up" aria-hidden="true"></i>{{'deployment status' | i}}</h3>
-        <div class="card-body res-overview">
-            <div class="res-metrics">
-                {{if taskID}}
-                {{if canOpenTask}}
-                <button type="button" class="res-metric res-metric-button" data-deployment-task="{{taskID}}" aria-haspopup="dialog">
-                {{else}}
-                <div class="res-metric">
-                {{/if}}
-                    <span class="res-metric-label">{{'task' | i}}
-                        {{if canOpenTask}}<i class="bi bi-info-circle" aria-hidden="true"></i>{{/if}}
-                    </span>
-                    <span class="res-metric-value res-code">{{taskID}}</span>
-                    <span class="res-metric-sub" id="env-task-state"></span>
-                {{if canOpenTask}}</button>{{else}}</div>{{/if}}
-                {{/if}}
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'deployed instances' | i}}</span>
-                    <span class="res-metric-value">{{allocatedCount}} / {{members.length}}</span>
-                </div>
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'nodes' | i}}</span>
-                    <span class="res-metric-value">{{nodeCount}}</span>
-                    {{if nodeCount}}<span class="res-metric-sub">{{node}}</span>{{/if}}
-                </div>
-                {{if createdAt}}
-                <div class="res-metric">
-                    <span class="res-metric-label">{{'created at' | i}}</span>
-                    <span class="res-metric-value" title="{{createdAt}}">{{createdText}}</span>
-                </div>
-                {{/if}}
-                {{if expiresAt}}
-                ${EXPIRY_METRIC_TEMPLATE}
-                {{/if}}
+        {{else if !definition}}
+        <p class="text-muted mb-0">{{'no environment instances' | i}}</p>
+        {{/if}}
+        {{if summary.networkCount || summary.project}}
+        <div class="detail-summary-group">
+            {{if summary.networkCount}}
+            <button type="button" class="detail-summary-link" data-detail-tab="env-networks-tab">
+                <i class="bi bi-diagram-3" aria-hidden="true"></i>{{'networks' | i}}
+                <span class="detail-summary-count">{{summary.networkCount}}</span>
+                <i class="bi bi-chevron-right ml-auto" aria-hidden="true"></i>
+            </button>
+            {{each summary.networks net}}
+            <div class="detail-summary-row">
+                <div><strong>{{net.name}}</strong>{{if net.provider}}<small>{{net.provider}}</small>{{/if}}</div>
+                {{if net.prefix}}<span class="res-code">{{net.prefix}}</span>{{/if}}
             </div>
-            <dl class="res-facts">${OWNER_FACTS}</dl>
-            {{if error}}<div class="alert alert-danger mt-2 mb-0 text-break" role="alert">{{error}}</div>{{/if}}
-        </div>
-    </section>`;
-
-const DEPLOYMENT_MEMBERS_TEMPLATE = `
-    <section class="card env-detail-card">
-        <h3 class="card-header"><i class="bi bi-hdd-stack" aria-hidden="true"></i>{{'deployed instances' | i}}</h3>
-        <div class="deployment-toolbar">
-            {{if canSelectMembers}}
-            <div class="polarstar-batch d-none" data-log-batch role="region" aria-label="{{'batch actions' | i}}">
-                <span class="polarstar-batch-count" data-log-count></span>
-                {{if canPower}}
-                <div class="btn-group btn-group-sm" role="group" aria-label="{{'power actions' | i}}">
-                    <button class="btn btn-outline-dark" type="button" data-member-power="start" aria-haspopup="dialog" disabled>
-                        <i class="bi bi-play-fill" aria-hidden="true"></i>{{'start instance' | i}}
-                    </button>
-                    <button class="btn btn-outline-dark" type="button" data-member-power="shutdown" aria-haspopup="dialog" disabled>
-                        <i class="bi bi-stop-fill" aria-hidden="true"></i>{{'shutdown guest' | i}}
-                    </button>
-                    <button class="btn btn-outline-dark" type="button" data-member-power="reboot" aria-haspopup="dialog" disabled>
-                        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'reboot' | i}}
-                    </button>
+            {{/each}}
+            {{/if}}
+            {{if summary.project}}
+            <button type="button" class="detail-summary-link" data-detail-tab="env-project-tab">
+                <i class="bi bi-code-slash" aria-hidden="true"></i>{{'project' | i}}
+                <i class="bi bi-chevron-right ml-auto" aria-hidden="true"></i>
+            </button>
+            <div class="detail-summary-row">
+                <div>
+                    {{if summary.repository}}
+                    <strong>{{summary.repository}}</strong>
+                    <small><i class="bi bi-diagram-2 mr-1" aria-hidden="true"></i>{{if summary.ref}}{{summary.ref}}{{else}}{{'default branch' | i}}{{/if}}</small>
+                    {{else}}{{'post create command' | i}}{{/if}}
                 </div>
-                {{/if}}
-                <button class="btn btn-outline-dark btn-sm" type="button" data-download-logs disabled>
-                    <i class="bi bi-download" aria-hidden="true"></i>{{'download logs' | i}}
-                </button>
-                <button class="btn btn-link btn-sm" type="button" data-log-clear>{{'clear selection' | i}}</button>
-                <span class="small text-muted" role="status" data-log-summary></span>
             </div>
             {{/if}}
-            <div class="list-filter deployment-filter">
-                <i class="bi bi-search" aria-hidden="true"></i>
-                <input type="search" id="deployment-search" class="form-control form-control-sm"
-                       aria-label="{{'filter instances' | i}}" placeholder="{{'filter instances' | i}}">
-            </div>
         </div>
-        <div class="card-body card-body-tbl" id="deployment-instances">
-            <table class="table table-striped">
-                <thead><tr>
-                    {{if canSelectMembers}}
-                    <th class="cell-select"><input type="checkbox" data-log-all aria-label="{{'select all rows' | i}}"></th>
-                    {{/if}}
-                    <th>{{'instance' | i}}</th><th>{{'state' | i}}</th><th>{{'node' | i}}</th>
-                    <th>{{'ip address' | i}}</th><th>{{'networks' | i}}</th>
-                    <th>{{'template or image' | i}}</th><th>{{'actions' | i}}</th>
-                </tr></thead>
-                <tbody>
-                {{each members member index}}
+        {{/if}}
+    </div>`;
+
+const PARAMETERS_OVERVIEW = `
+    <div class="card-body res-overview" id="env-parameters">
+        <div class="res-metrics">
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-layers" aria-hidden="true"></i> {{'revision' | i}}</span>
+                <span class="res-metric-value">v{{revision}}</span>
+            </div>
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-hdd-stack" aria-hidden="true"></i> {{'instances' | i}}</span>
+                <span class="res-metric-value">{{if parameters.rows.length}}{{parameters.rows.length}}{{else}}{{'from git manifest' | i}}{{/if}}</span>
+            </div>
+            {{if expiresAt}}
+            ${EXPIRY_METRIC_TEMPLATE}
+            {{else}}
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-clock" aria-hidden="true"></i> {{'environment lifetime' | i}}</span>
+                <span class="res-metric-value">{{parameters.lifetime}}</span>
+            </div>
+            {{/if}}
+        </div>
+        ${ENVIRONMENT_SUMMARY}
+        <dl class="res-facts detail-summary-meta">
+            ${OWNER_FACTS}
+            {{if createdAt}}<div class="res-fact"><dt>{{'created at' | i}}</dt><dd title="{{createdAt}}">{{createdText}}</dd></div>{{/if}}
+            {{if updatedAt && updatedAt !== createdAt}}<div class="res-fact"><dt>{{'updated at' | i}}</dt><dd title="{{updatedAt}}">{{updatedText}}</dd></div>{{/if}}
+            <div class="res-fact"><dt>{{'ssh public keys' | i}}</dt><dd>{{parameters.sshCount}}</dd></div>
+            {{if source}}
+            <div class="res-fact res-fact-wide"><dt>{{'deployment source url' | i}}</dt><dd>{{source.url}}</dd></div>
+            <div class="res-fact"><dt>{{'deployment source path' | i}}</dt><dd>{{source.path}}</dd></div>
+            <div class="res-fact"><dt>{{'git ref' | i}}</dt><dd>{{if source.ref}}{{source.ref}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
+            {{/if}}
+        </dl>
+    </div>`;
+
+const PARAMETERS_INSTANCES = `
+    <div class="card-body card-body-tbl" id="env-parameter-instances">
+        <table class="table table-striped">
+            <thead><tr><th>{{'name' | i}}</th><th>{{'template or image' | i}}</th><th>{{'resources' | i}}</th>
+                <th>{{'clone mode' | i}}</th><th>{{'data disks' | i}}</th><th>{{'networks' | i}}</th></tr></thead>
+            <tbody>
+            {{each parameters.rows row}}
                 <tr>
-                    {{if canSelectMembers}}
-                    <td class="cell-select">
-                        {{if member.instanceHref}}
-                        <input type="checkbox" data-log-select data="{{member.instanceHref}}"
-                               aria-label="{{'select row' | i}} · {{member.instanceText || member.name}}">
-                        {{/if}}
-                    </td>
-                    {{/if}}
-                    <td>
-                        {{if member.instanceHref}}
-                        <a href="{{member.instanceHref}}" title="{{member.instance}}">{{member.instanceText}}</a>
-                        {{else}}{{member.instanceText || member.name}}{{/if}}
-                        {{if member.instanceText && member.instanceText !== member.name}}
-                        <div class="small text-muted">{{member.name}}</div>
-                        {{/if}}
-                        {{if member.labelsText}}<div class="small text-break" data-member-labels>{{member.labelsText}}</div>{{/if}}
-                    </td>
-                    <td>
-                        {{if member.state}}<span class="res-state {{member.stateClass}}" data-state="{{member.state}}">{{member.stateLabel}}</span>{{/if}}
-                        {{if canPower}}<div class="small text-break" data-power-result></div>{{/if}}
-                        {{if member.bootstrapText}}<div class="small text-muted mt-1" data-member-bootstrap>{{member.bootstrapText}}</div>{{/if}}
-                        {{if member.error}}<div class="text-danger small text-break mt-1" data-member-error>{{member.error}}</div>{{/if}}
-                    </td>
-                    <td class="cell-node-name text-nowrap"><span class="node-name">{{member.node}}</span></td>
-                    <td class="res-code">{{member.ip || '—'}}</td>
-                    <td>{{member.networksText || '—'}}</td>
-                    <td>{{member.template || member.image}}
-                        {{if member.clone}}<div class="small text-muted">{{'clone mode' | i}} · {{member.clone}}</div>{{/if}}
-                        {{if member.dataDisksText}}<div class="small text-muted">{{'data disk' | i}} · {{member.dataDisksText}}</div>{{/if}}
-                    </td>
-                    <td class="text-nowrap">
-                        {{if member.instanceHref && managed}}
-                        <button type="button" class="btn btn-outline-dark btn-sm"
-                                data-member-log="{{member.name}}" data-member-index="{{index}}" aria-haspopup="dialog">
-                            <i class="bi bi-file-text" aria-hidden="true"></i>{{'bootstrap logs' | i}}
-                        </button>
-                        {{/if}}
-                    </td>
+                    <td>{{row.name}}{{if row.labels}}<div class="small text-muted text-break" data-member-labels>{{row.labels}}</div>{{/if}}</td>
+                    <td>{{row.source}}</td>
+                    <td data-instance-size>{{row.resources}}</td>
+                    <td>{{row.clone}}</td><td>{{row.disks}}</td><td>{{row.networks}}</td>
                 </tr>
-                {{/each}}
-                </tbody>
-            </table>
-            <div class="d-none" data-member-empty>
-                <i class="bi {{if members.length}}bi-search{{else}}bi-inbox{{/if}}" aria-hidden="true"></i>
-                <span role="status">{{if members.length}}{{'no instance matches' | i}}{{else}}{{'no environment instances' | i}}{{/if}}</span>
-                <button type="button" class="btn btn-outline-dark btn-sm" data-clear-search>{{'clear instance search' | i}}</button>
-            </div>
-        </div>
-    </section>
-    {{if networks.length}}
-    <section class="card env-detail-card">
-        <h3 class="card-header"><i class="bi bi-diagram-3" aria-hidden="true"></i>{{'allocated networks' | i}}</h3>
-        <div class="card-body res-overview deployment-networks">
-            {{each networks net}}
-            <dl class="res-facts">
-                <div class="res-fact"><dt>{{'name' | i}}</dt><dd>{{net.name}}</dd></div>
-                {{if net.provider}}<div class="res-fact"><dt>{{'network type' | i}}</dt><dd>{{net.provider}}</dd></div>{{/if}}
-                {{if net.prefix}}<div class="res-fact"><dt>{{'prefix' | i}}</dt><dd>{{net.prefix}}</dd></div>{{/if}}
-                {{if net.vni}}<div class="res-fact"><dt>VXLAN VNI</dt><dd>{{net.vni}}</dd></div>{{/if}}
-                {{if net.mtu}}<div class="res-fact"><dt>MTU</dt><dd>{{net.mtu}}</dd></div>{{/if}}
-            </dl>
             {{/each}}
+            </tbody>
+        </table>
+    </div>`;
+
+const PARAMETERS_NETWORKS = `
+    <div class="card-body res-overview" id="env-parameter-networks">
+        {{each parameters.networks net}}
+        <dl class="res-facts">
+            <div class="res-fact"><dt>{{'name' | i}}</dt><dd>{{net.name}}</dd></div>
+            <div class="res-fact"><dt>{{'network type' | i}}</dt><dd>{{net.provider}}</dd></div>
+            <div class="res-fact"><dt>{{'prefix' | i}}</dt><dd>{{net.prefix}}</dd></div>
+            <div class="res-fact"><dt>MTU</dt><dd>{{net.mtu}}</dd></div>
+        </dl>
+        {{/each}}
+    </div>`;
+
+const DEPLOYMENT_STATUS = `
+    <div id="deployment-status" class="card-body res-overview">
+        <div class="res-metrics">
+            {{if taskID}}
+            {{if canOpenTask}}
+            <button type="button" class="res-metric res-metric-button" data-deployment-task="{{taskID}}" aria-haspopup="dialog">
+            {{else}}
+            <div class="res-metric">
+            {{/if}}
+                <span class="res-metric-label"><i class="bi bi-list-check" aria-hidden="true"></i> {{'task' | i}}
+                    {{if canOpenTask}}<i class="bi bi-info-circle" aria-hidden="true"></i>{{/if}}
+                </span>
+                <span class="res-metric-value res-code">{{taskID}}</span>
+                <span class="res-metric-sub" id="env-task-state"></span>
+            {{if canOpenTask}}</button>{{else}}</div>{{/if}}
+            {{/if}}
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-hdd-stack" aria-hidden="true"></i> {{'deployed instances' | i}}</span>
+                <span class="res-metric-value">{{allocatedCount}} / {{members.length}}</span>
+            </div>
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-server" aria-hidden="true"></i> {{'nodes' | i}}</span>
+                <span class="res-metric-value">{{nodeCount}}</span>
+                {{if nodeCount}}<span class="res-metric-sub">{{node}}</span>{{/if}}
+            </div>
+            {{if expiresAt}}
+            ${EXPIRY_METRIC_TEMPLATE}
+            {{/if}}
         </div>
-    </section>
-    {{/if}}`;
+        {{if error}}<div class="alert alert-danger mb-0 text-break" role="alert">{{error}}</div>{{/if}}
+        ${ENVIRONMENT_SUMMARY}
+        <dl class="res-facts detail-summary-meta">
+            ${OWNER_FACTS}
+            {{if createdAt}}<div class="res-fact"><dt>{{'created at' | i}}</dt><dd title="{{createdAt}}">{{createdText}}</dd></div>{{/if}}
+            {{if revision}}<div class="res-fact"><dt>{{'revision' | i}}</dt><dd>v{{revision}}</dd></div>{{/if}}
+        </dl>
+    </div>`;
+
+const DEPLOYMENT_MEMBERS = `
+    <div class="deployment-toolbar">
+        {{if canSelectMembers}}
+        <div class="polarstar-batch d-none" data-log-batch role="region" aria-label="{{'batch actions' | i}}">
+            <span class="polarstar-batch-count" data-log-count></span>
+            {{if canPower}}
+            <div class="btn-group btn-group-sm" role="group" aria-label="{{'power actions' | i}}">
+                <button class="btn btn-outline-dark" type="button" data-member-power="start" aria-haspopup="dialog" disabled>
+                    <i class="bi bi-play-fill" aria-hidden="true"></i>{{'start instance' | i}}
+                </button>
+                <button class="btn btn-outline-dark" type="button" data-member-power="shutdown" aria-haspopup="dialog" disabled>
+                    <i class="bi bi-stop-fill" aria-hidden="true"></i>{{'shutdown guest' | i}}
+                </button>
+                <button class="btn btn-outline-dark" type="button" data-member-power="reboot" aria-haspopup="dialog" disabled>
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'reboot' | i}}
+                </button>
+            </div>
+            {{/if}}
+            <button class="btn btn-outline-dark btn-sm" type="button" data-download-logs disabled>
+                <i class="bi bi-download" aria-hidden="true"></i>{{'download logs' | i}}
+            </button>
+            <button class="btn btn-link btn-sm" type="button" data-log-clear>{{'clear selection' | i}}</button>
+            <span class="small text-muted" role="status" data-log-summary></span>
+        </div>
+        {{/if}}
+        <div class="list-filter deployment-filter">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input type="search" id="deployment-search" class="form-control form-control-sm"
+                   aria-label="{{'filter instances' | i}}" placeholder="{{'filter instances' | i}}">
+        </div>
+    </div>
+    <div class="card-body card-body-tbl" id="deployment-instances">
+        <table class="table table-striped">
+            <thead><tr>
+                {{if canSelectMembers}}
+                <th class="cell-select"><input type="checkbox" data-log-all aria-label="{{'select all rows' | i}}"></th>
+                {{/if}}
+                <th>{{'instance' | i}}</th><th>{{'state' | i}}</th><th>{{'node' | i}}</th>
+                <th>{{'ip address' | i}}</th><th>{{'networks' | i}}</th>
+                <th>{{'template or image' | i}}</th><th>{{'actions' | i}}</th>
+            </tr></thead>
+            <tbody>
+            {{each members member index}}
+            <tr>
+                {{if canSelectMembers}}
+                <td class="cell-select">
+                    {{if member.instanceHref}}
+                    <input type="checkbox" data-log-select data="{{member.instanceHref}}"
+                           aria-label="{{'select row' | i}} · {{member.instanceText || member.name}}">
+                    {{/if}}
+                </td>
+                {{/if}}
+                <td>
+                    {{if member.instanceHref}}
+                    <a href="{{member.instanceHref}}" title="{{member.instance}}">{{member.instanceText}}</a>
+                    {{else}}{{member.instanceText || member.name}}{{/if}}
+                    {{if member.instanceText && member.instanceText !== member.name}}
+                    <div class="small text-muted">{{member.name}}</div>
+                    {{/if}}
+                    {{if member.labelsText}}<div class="small text-break" data-member-labels>{{member.labelsText}}</div>{{/if}}
+                </td>
+                <td>
+                    {{if member.state}}<span class="res-state {{member.stateClass}}" data-state="{{member.state}}">{{member.stateLabel}}</span>{{/if}}
+                    {{if canPower}}<div class="small text-break" data-power-result></div>{{/if}}
+                    {{if member.bootstrapText}}<div class="small text-muted mt-1" data-member-bootstrap>{{member.bootstrapText}}</div>{{/if}}
+                    {{if member.error}}<div class="text-danger small text-break mt-1" data-member-error>{{member.error}}</div>{{/if}}
+                </td>
+                <td class="cell-node-name text-nowrap"><span class="node-name">{{member.node}}</span></td>
+                <td class="res-code">{{member.ip || '—'}}</td>
+                <td>{{member.networksText || '—'}}</td>
+                <td>{{member.template || member.image}}
+                    {{if member.clone}}<div class="small text-muted">{{'clone mode' | i}} · {{member.clone}}</div>{{/if}}
+                    {{if member.dataDisksText}}<div class="small text-muted">{{'data disk' | i}} · {{member.dataDisksText}}</div>{{/if}}
+                </td>
+                <td class="text-nowrap">
+                    {{if member.instanceHref && managed}}
+                    <button type="button" class="btn btn-outline-dark btn-sm"
+                            data-member-log="{{member.name}}" data-member-index="{{index}}" aria-haspopup="dialog">
+                        <i class="bi bi-file-text" aria-hidden="true"></i>{{'bootstrap logs' | i}}
+                    </button>
+                    {{/if}}
+                </td>
+            </tr>
+            {{/each}}
+            </tbody>
+        </table>
+        <div class="d-none" data-member-empty>
+            <i class="bi {{if members.length}}bi-search{{else}}bi-inbox{{/if}}" aria-hidden="true"></i>
+            <span role="status">{{if members.length}}{{'no instance matches' | i}}{{else}}{{'no environment instances' | i}}{{/if}}</span>
+            <button type="button" class="btn btn-outline-dark btn-sm" data-clear-search>{{'clear instance search' | i}}</button>
+        </div>
+    </div>`;
+
+const DEPLOYMENT_NETWORKS = `
+    <div class="card-body res-overview deployment-networks">
+        {{each networks net}}
+        <dl class="res-facts">
+            <div class="res-fact"><dt>{{'name' | i}}</dt><dd>{{net.name}}</dd></div>
+            {{if net.provider}}<div class="res-fact"><dt>{{'network type' | i}}</dt><dd>{{net.provider}}</dd></div>{{/if}}
+            {{if net.prefix}}<div class="res-fact"><dt>{{'prefix' | i}}</dt><dd>{{net.prefix}}</dd></div>{{/if}}
+            {{if net.vni}}<div class="res-fact"><dt>VXLAN VNI</dt><dd>{{net.vni}}</dd></div>{{/if}}
+            {{if net.mtu}}<div class="res-fact"><dt>MTU</dt><dd>{{net.mtu}}</dd></div>{{/if}}
+        </dl>
+        {{/each}}
+    </div>`;
+
+const ENVIRONMENT_PROJECT = `
+    <div id="env-project" class="card-body res-overview">
+        {{if projectURL || postCreate}}
+        <dl class="res-facts">
+            <div class="res-fact">
+                <dt>{{'project url' | i}}</dt>
+                <dd>
+                    {{if projectHref}}
+                    <a href="{{projectHref}}" target="_blank" rel="noopener noreferrer">{{projectURL}}</a>
+                    {{else}}{{if projectURL}}{{projectURL}}{{else}}{{'from git manifest' | i}}{{/if}}{{/if}}
+                </dd>
+            </div>
+            <div class="res-fact"><dt>{{'git ref' | i}}</dt><dd>{{if projectRef}}{{projectRef}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
+            <div class="res-fact"><dt>{{'guest path' | i}}</dt><dd>{{projectPath || '~/repo'}}</dd></div>
+            <div class="res-fact"><dt>{{'deploy key' | i}}</dt><dd>{{if secretRef}}{{secretRef}}{{else}}{{'none' | i}}{{/if}}</dd></div>
+            {{if postCreate}}
+            <div class="res-fact res-fact-wide">
+                <dt>{{'post create command' | i}}</dt>
+                <dd><pre class="res-code small mb-0">{{postCreate}}</pre></dd>
+            </div>
+            {{/if}}
+        </dl>
+        {{/if}}
+        {{if autoURL}}
+        <h4 class="h6 mb-0"><i class="bi bi-terminal mr-2" aria-hidden="true"></i>{{'automation repository' | i}}</h4>
+        <dl class="res-facts">
+            <div class="res-fact"><dt>{{'automation repo url' | i}}</dt><dd>{{autoURL}}</dd></div>
+            <div class="res-fact"><dt>{{'automation git ref' | i}}</dt><dd>{{if autoRef}}{{autoRef}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
+            <div class="res-fact"><dt>{{'automation guest path' | i}}</dt><dd>{{autoPath || '~/star-auto'}}</dd></div>
+            <div class="res-fact"><dt>{{'automation scripts dir' | i}}</dt><dd>{{autoDir || '.star/auto'}}</dd></div>
+            <div class="res-fact"><dt>{{'automation deploy key' | i}}</dt><dd>{{if autoSecretRef || secretRef}}{{autoSecretRef || secretRef}}{{else}}{{'none' | i}}{{/if}}</dd></div>
+        </dl>
+        {{/if}}
+    </div>`;
+
+
+// Only render tabs for sections available on this resource. Tab IDs and
+// template fragments are static, all resource data goes through compile().
+function environmentDetailTabs(view) {
+    const tabs = [];
+    if (view.definition) {
+        tabs.push(["overview", PARAMETERS_OVERVIEW]);
+        if (view.parameters.rows.length) tabs.push(["instances", PARAMETERS_INSTANCES]);
+        if (view.parameters.networks.length) tabs.push(["networks", PARAMETERS_NETWORKS]);
+    } else {
+        tabs.push(["overview", DEPLOYMENT_STATUS], ["instances", DEPLOYMENT_MEMBERS]);
+        if (view.networks.length) tabs.push(["networks", DEPLOYMENT_NETWORKS]);
+    }
+    if (view.projectURL || view.postCreate || view.autoURL) tabs.push(["project", ENVIRONMENT_PROJECT]);
+
+    return detailTabs("env", tabs);
+}
 
 function environmentTabs(active) {
     const tabs = [["deployments", "bi-play-circle", "project deployments"], ["environments", "bi-sliders", "env configuration"]];
@@ -1305,12 +1425,11 @@ export class Environments extends EnvironmentPage {
                             <th>{{'instances' | i}}</th>
                             <th>{{'template or image' | i}}</th>
                             <th>{{'project' | i}}</th>
-                            <th>{{'deployments' | i}}</th>
                             <th>{{'updated at' | i}}</th>`;
     }
 
     columnCount() {
-        return 10 + (this.writer ? 1 : 0);
+        return 9 + (this.writer ? 1 : 0);
     }
 
     // Batch delete only applies to manager-owned environments that are not in
@@ -1402,9 +1521,6 @@ export class Environments extends EnvironmentPage {
                     {{else}}
                     <span title="{{v.projectTitle}}">{{v.projectText}}</span>
                     {{/if}}
-                </td>
-                <td>
-                    {{v.deploymentCount}}
                 </td>
                 <td class="text-nowrap" title="{{v.updatedAt}}">{{v.updatedText}}</td>
             </tr>
@@ -3092,16 +3208,8 @@ export class EnvironmentDetail extends EnvironmentPage {
             if (!this.alive || seq !== this.seq) {
                 return;
             }
-            const view = normalizeEnvironment(resp);
-            this.api.environmentDeployments(this.name, (deployments) => {
-                if (!this.alive || seq !== this.seq) return;
-                view.deployments = ((deployments && deployments.items) || []).map(normalizeEnvironment);
-                view.deploymentCount = view.deployments.length;
-                this.view = view;
-                this.apply(view);
-            }, (err) => {
-                if (this.alive && seq === this.seq) this.renderError(err);
-            });
+            this.view = normalizeEnvironment(resp);
+            this.apply(this.view);
         }, (err) => {
             if (!this.alive || seq !== this.seq) {
                 return;
@@ -3135,7 +3243,9 @@ export class EnvironmentDetail extends EnvironmentPage {
         }
         $(this.id("#env-state")).attr("class", `res-state ${view.stateClass}`)
             .attr("data-state", view.state).text(view.stateLabel);
-        $(this.id("#env-body")).html(this.compile(this.detailTemplate, view));
+        const body = $(this.id("#env-body"));
+        body.html(this.compile(this.detailTemplate(view), {...view, summary: overviewSections(view)}));
+        bindDetailTabs(body.find("#env-detail-tabs"));
         $(this.id("[data-environment-bundles]")).on("click", (event) =>
             this.openBundles(view, event.currentTarget));
         this.bindMemberLogs($(this.id("#env-body")), name);
@@ -3162,6 +3272,8 @@ export class EnvironmentDetail extends EnvironmentPage {
                 const entries = templates.get(row.template);
                 if (!entries?.length) return;
                 const variants = templateVariants(entries);
+                const sizes = uniqueValues(variants.map(variant => variant.spec));
+                $(this.id(`[data-summary-size="${index}"]`)).text(sizes.length === 1 ? sizes[0] : I18N.i("varies by node"));
                 const cell = cells.eq(index).empty();
                 for (const variant of variants) {
                     const nodes = variants.length > 1 ? variant.nodes.join(", ") : "";
@@ -3174,7 +3286,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         });
     }
 
-    get detailTemplate() {
+    detailTemplate(view) {
         return `
         {{if writable || canDeploy || canReadBundles}}
         <div class="card-body-hdl" {{if writable || canDeploy}}id="env-actions"{{/if}}>
@@ -3222,83 +3334,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         </div>
         {{/if}}
         <div id="env-error" class="alert alert-danger d-none" role="alert"></div>
-        {{if definition}}
-        ${ENVIRONMENT_PARAMETERS_TEMPLATE}
-        {{else}}
-        ${DEPLOYMENT_STATUS_TEMPLATE}
-        ${DEPLOYMENT_MEMBERS_TEMPLATE}
-        {{/if}}
-        {{if projectURL || postCreate || autoURL}}
-        <section class="card env-detail-card" id="env-project">
-            <h3 class="card-header"><i class="bi bi-code-slash" aria-hidden="true"></i>{{if deployment}}{{'deployed project' | i}}{{else}}{{'project' | i}}{{/if}}</h3>
-            <div class="card-body res-overview">
-                {{if projectURL || postCreate}}
-                <dl class="res-facts">
-                    <div class="res-fact">
-                        <dt>{{'project url' | i}}</dt>
-                        <dd>
-                            {{if projectHref}}
-                            <a href="{{projectHref}}" target="_blank" rel="noopener noreferrer">{{projectURL}}</a>
-                            {{else}}{{if projectURL}}{{projectURL}}{{else}}{{'from git manifest' | i}}{{/if}}{{/if}}
-                        </dd>
-                    </div>
-                    <div class="res-fact"><dt>{{'git ref' | i}}</dt><dd>{{if projectRef}}{{projectRef}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
-                    <div class="res-fact"><dt>{{'guest path' | i}}</dt><dd>{{projectPath || '~/repo'}}</dd></div>
-                    <div class="res-fact"><dt>{{'deploy key' | i}}</dt><dd>{{if secretRef}}{{secretRef}}{{else}}{{'none' | i}}{{/if}}</dd></div>
-                    {{if postCreate}}
-                    <div class="res-fact res-fact-wide">
-                        <dt>{{'post create command' | i}}</dt>
-                        <dd><pre class="res-code small mb-0">{{postCreate}}</pre></dd>
-                    </div>
-                    {{/if}}
-                </dl>
-                {{/if}}
-                {{if autoURL}}
-                <h4 class="h6 mb-0"><i class="bi bi-terminal mr-2" aria-hidden="true"></i>{{'automation repository' | i}}</h4>
-                <dl class="res-facts">
-                    <div class="res-fact"><dt>{{'automation repo url' | i}}</dt><dd>{{autoURL}}</dd></div>
-                    <div class="res-fact"><dt>{{'automation git ref' | i}}</dt><dd>{{if autoRef}}{{autoRef}}{{else}}{{'default branch' | i}}{{/if}}</dd></div>
-                    <div class="res-fact"><dt>{{'automation guest path' | i}}</dt><dd>{{autoPath || '~/star-auto'}}</dd></div>
-                    <div class="res-fact"><dt>{{'automation scripts dir' | i}}</dt><dd>{{autoDir || '.star/auto'}}</dd></div>
-                    <div class="res-fact"><dt>{{'automation deploy key' | i}}</dt><dd>{{if autoSecretRef || secretRef}}{{autoSecretRef || secretRef}}{{else}}{{'none' | i}}{{/if}}</dd></div>
-                </dl>
-                {{/if}}
-            </div>
-        </section>
-        {{/if}}
-        {{if definition}}
-        <section class="card env-detail-card">
-            <h3 class="card-header"><i class="bi bi-play-circle" aria-hidden="true"></i>{{'deployments' | i}}</h3>
-            <div class="card-body card-body-tbl"><table class="table table-striped">
-                <thead><tr><th>{{'name' | i}}</th><th>{{'state' | i}}</th><th>{{'visibility' | i}}</th><th>{{'task' | i}}</th>
-                    <th>{{'node' | i}}</th><th>{{'instance' | i}}</th><th></th></tr></thead>
-                <tbody>
-                {{if !deployments || deployments.length === 0}}
-                <tr><td colspan="7" class="text-center text-muted">{{'no deployments' | i}}</td></tr>
-                {{/if}}
-                {{each deployments deployment}}
-                <tr data-deployment="{{deployment.name}}">
-                    <td><a href="{{deployment.detailHref}}">{{deployment.name}}</a><div class="small text-muted">Env v{{deployment.revision}}</div></td>
-                    <td><span class="{{deployment.stateClass}}" data-state="{{deployment.state}}">{{deployment.stateLabel}}</span>
-                        ${expiryNotice("deployment")}
-                        {{if deployment.error}}<div class="small text-danger">{{deployment.error}}</div>{{/if}}</td>
-                    <td><span class="{{deployment.visibilityClass}}">{{deployment.visibilityText}}</span></td>
-                    <td>{{if deployment.canOpenTask}}<button type="button" class="btn btn-link btn-sm p-0 res-code"
-                        data-deployment-task="{{deployment.taskID}}" aria-haspopup="dialog">{{deployment.taskID}}</button>
-                    {{else}}<code>{{deployment.taskID || '—'}}</code>{{/if}}</td><td>{{deployment.node}}</td>
-                    <td>{{each deployment.instances inst idx}}{{if idx}}, {{/if}}{{inst.text}}{{/each}}</td>
-                    <td class="text-nowrap">
-                        {{if deployment.writable}}
-                        {{if deployment.state === 'failed'}}<button class="btn btn-outline-warning btn-sm" data-deployment-action="retry">{{'retry' | i}}</button>{{/if}}
-                        <button class="btn btn-outline-danger btn-sm" data-deployment-action="delete">{{'delete' | i}}</button>
-                        {{/if}}
-                    </td>
-                </tr>
-                {{/each}}
-                </tbody>
-            </table></div>
-        </section>
-        {{/if}}`;
+        ${environmentDetailTabs(view)}`;
     }
 
     openRenew(trigger) {
@@ -3370,23 +3406,6 @@ export class EnvironmentDetail extends EnvironmentPage {
                 e.preventDefault();
                 this.onAction($(e.currentTarget));
             });
-        $(this.id("#env-body")).off("click.polarstar", "[data-deployment-action]")
-            .on("click.polarstar", "[data-deployment-action]", (event) => {
-                const button = $(event.currentTarget);
-                const deployment = String(button.closest("[data-deployment]").attr("data-deployment") || "");
-                const action = String(button.attr("data-deployment-action") || "");
-                if (!deployment) return;
-                const version = this.view?.deployments?.find(item => item.name === deployment)?.version;
-                if (action === "retry") {
-                    button.prop("disabled", true);
-                    this.api.retryEnvironmentDeployment(this.name, deployment, () => this.refresh(),
-                        (err) => { button.prop("disabled", false); $(this.id("#env-error")).removeClass("d-none").text(this.reason(err)); }, version);
-                } else if (action === "delete") {
-                    this.confirmDelete(deployment, () => this.refresh(), (message) => {
-                        $(this.id("#env-error")).removeClass("d-none").text(message);
-                    }, this.name, version);
-                }
-            });
     }
 
     onAction(button) {
@@ -3404,7 +3423,18 @@ export class EnvironmentDetail extends EnvironmentPage {
             return;
         }
         if (action === "deploy") {
-            this.openDeployment(this.name, this.view.deployments);
+            // Only the deployment form needs existing names to suggest an unused one.
+            button.prop("disabled", true);
+            $(this.id("#env-error")).addClass("d-none").text("");
+            this.api.environmentDeployments(this.name, resp => {
+                if (!this.alive || !button[0].isConnected) return;
+                button.prop("disabled", false);
+                this.openDeployment(this.name, resp.items || []);
+            }, err => {
+                if (!this.alive || !button[0].isConnected) return;
+                button.prop("disabled", false);
+                $(this.id("#env-error")).removeClass("d-none").text(this.reason(err));
+            });
             return;
         }
         if (action === "clone") {

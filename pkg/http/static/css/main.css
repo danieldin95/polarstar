@@ -2038,17 +2038,17 @@ select {
     color: #9fd0ff;
 }
 
-:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card {
+:is(#ol-body, #ol-form) > .card {
     min-width: 0;
     overflow: hidden;
     border-radius: .75rem;
 }
 
-:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card + .card {
+:is(#ol-body, #ol-form) > .card + .card {
     margin-top: 1rem;
 }
 
-:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card > .card-header {
+:is(#ol-body, #ol-form) > .card > .card-header {
     display: flex;
     align-items: center;
     gap: .5rem;
@@ -2058,7 +2058,7 @@ select {
     font-weight: 600;
 }
 
-:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card > .card-header .bi {
+:is(#ol-body, #ol-form) > .card > .card-header .bi {
     color: #9acfe9;
 }
 
@@ -2086,8 +2086,7 @@ select {
     flex-wrap: wrap;
     align-items: center;
     gap: .75rem;
-    margin: clamp(.625rem, 1.25vw, 1rem);
-    margin-bottom: 0;
+    margin: .75rem 0 0;
 }
 
 #environment-detail [data-log-batch] {
@@ -2138,8 +2137,16 @@ select {
     }
 }
 
-#environment-detail[data-detail-kind="deployment"] .env-detail-card > .card-header .bi {
-    color: #86dfbd;
+@media (max-width: 480px) {
+    :is(#env-detail-tabs, #node-detail-tabs) .nav-link {
+        padding-inline: .5rem;
+    }
+}
+
+#env-detail-content .tab-pane > .card-body {
+    height: auto;
+    margin: 0;
+    padding: 1rem 0;
 }
 
 #env-project dl + h4 {
@@ -2147,8 +2154,144 @@ select {
     padding-top: .8rem;
 }
 
-#deployment-status .res-metrics,
-#environment-detail .env-detail-card .deployment-networks .res-facts {
+:is(#env-overview-pane, #node-overview-pane) .res-overview {
+    gap: 1.25rem;
+    padding-block: .75rem;
+}
+
+:is(#env-overview-pane, #node-overview-pane) .res-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+:is(#env-overview-pane, #node-overview-pane) .res-metric {
+    padding: .85rem 1rem;
+    gap: .3rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+:is(#env-overview-pane, #node-overview-pane) .res-metric-label {
+    color: var(--ps-muted);
+    font-size: .7rem;
+}
+
+:is(#env-overview-pane, #node-overview-pane) .res-metric-label .bi:first-child,
+.detail-summary-link .bi:first-child {
+    color: var(--ps-info);
+    margin-right: .35rem;
+}
+
+:is(#env-overview-pane, #node-overview-pane) .res-metric-value {
+    font-size: 1.06rem;
+}
+
+.detail-summary-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    gap: clamp(1rem, 3vw, 3rem);
+}
+
+.detail-summary-grid > :only-child {
+    grid-column: 1 / -1;
+}
+
+.detail-summary-grid:empty {
+    display: none;
+}
+
+.detail-summary-link,
+.detail-summary-more {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: .35rem;
+    padding: .6rem .25rem;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--ps-panel-border);
+    color: var(--ps-heading);
+    font-size: .88rem;
+    font-weight: 600;
+}
+
+.detail-summary-link:hover,
+.detail-summary-more:hover {
+    color: var(--ps-link);
+    background: var(--ps-hover);
+}
+
+.detail-summary-count {
+    color: var(--ps-muted);
+    font-size: .75rem;
+}
+
+.detail-summary-link .bi-chevron-right {
+    font-size: .72rem;
+}
+
+.detail-summary-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: .75rem .25rem;
+    font-size: .8rem;
+    overflow-wrap: anywhere;
+}
+
+.detail-summary-row > * {
+    min-width: 0;
+}
+
+.detail-summary-row > :nth-child(2) {
+    flex-shrink: 0;
+    max-width: 55%;
+}
+
+.detail-summary-row .res-state {
+    max-width: 100%;
+}
+
+.detail-summary-row + .detail-summary-row {
+    border-top: 1px solid var(--ps-track);
+}
+
+.detail-summary-row small {
+    display: block;
+    color: var(--ps-muted);
+    font-size: .74rem;
+    margin-top: .2rem;
+}
+
+.detail-summary-more {
+    border: 0;
+    font-size: .78rem;
+    color: var(--ps-link);
+}
+
+:is(#env-overview-pane, #node-overview-pane) .res-facts.detail-summary-meta,
+#node-storage-pane .node-store-detail .res-facts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+}
+
+.detail-summary-meta {
+    border-top: 1px solid var(--ps-panel-border);
+    padding-top: 1rem;
+}
+
+:is(#env-overview-pane, #node-overview-pane) .detail-summary-meta .res-fact {
+    padding: 0;
+    background: transparent;
+}
+
+@media (max-width: 900px) {
+    .detail-summary-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: .75rem;
+    }
+}
+
+#env-detail-content .tab-pane .deployment-networks .res-facts {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
 }
 
@@ -2158,16 +2301,26 @@ select {
     overflow-wrap: anywhere;
 }
 
-:is(#env-body, #node-page-body, #ol-body, #ol-form) > .card > .card-body {
+:is(#ol-body, #ol-form) > .card > .card-body {
     height: auto;
     margin: 0;
     padding: 1rem;
 }
 
+@media (min-width: 992px) {
+    #environment-detail {
+        min-height: min(48rem, calc(100dvh - 2.5rem));
+    }
+
+    #env-detail-content .tab-pane > .res-overview {
+        padding-block: 1.375rem;
+    }
+}
+
 /* These tables sit directly below the card header. Keep the gutter outside
    the scroll container so it stays visible when the table scrolls sideways. */
 #ol-form > .card > .card-body-tbl,
-#environment-detail .env-detail-card > .card-body-tbl,
+#env-detail-content .tab-pane > .card-body-tbl,
 #dashboard-body .dash-card > .card-body-tbl {
     overflow-x: auto;
     min-height: 0;
@@ -2181,41 +2334,113 @@ select {
     box-shadow: none;
 }
 
-#environment-detail .env-detail-card .res-facts {
+#env-detail-content .tab-pane > .card-body-tbl {
+    margin-inline: 0;
+}
+
+#env-detail-content .tab-pane .res-facts {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
     gap: .75rem 1rem;
 }
 
-:is(#env-body, #node-page-body) > .card .res-facts .res-fact {
+#env-detail-content .res-facts .res-fact {
     background: transparent;
     padding: 0;
 }
 
-:is(#env-body, #node-page-body) > .card .res-fact dd,
-#environment-detail .env-detail-card .res-fact pre {
+#env-detail-content .res-fact dd,
+#env-detail-content .tab-pane .res-fact pre {
     max-width: 100%;
 }
 
-#environment-detail .env-detail-card .res-fact pre {
+#env-detail-content .tab-pane .res-fact pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
 
-#node-page-body .node-detail-card .res-metric-sub {
+#node-page-body {
+    font-variant-numeric: tabular-nums;
+}
+
+#node-page-body > .card-tab {
+    margin-top: 0;
+}
+
+#node-detail-tabs {
+    padding-top: 0;
+}
+
+.node-summary .res-metric-sub {
     white-space: normal;
     overflow-wrap: anywhere;
 }
 
-#node-page-body .node-detail-card .res-fact .node-store-name {
-    max-width: 100%;
-    overflow-wrap: anywhere;
-    text-transform: none;
-    letter-spacing: normal;
+.node-store {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .45rem .75rem;
+    padding: .75rem .25rem;
     font-size: .8rem;
 }
 
-#node-page-body .node-detail-card .res-facts:has(> :nth-child(2):last-child) {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+.node-store-name {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.node-store dd {
+    margin: 0;
+}
+
+.node-store progress {
+    width: 100%;
+    grid-column: 1 / -1;
+    height: .375rem;
+    accent-color: var(--ps-info);
+}
+
+#node-page-body h3 {
+    padding-block: .85rem;
+    margin-bottom: .75rem;
+    border-bottom: 1px solid var(--ps-panel-border);
+    color: var(--ps-heading);
+    font-size: .9rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+#node-page-body h3 .bi, #polarstar-quota .bi:not(.bi-arrow-clockwise) {
+    color: var(--ps-info);
+}
+
+.node-store-detail + .node-store-detail {
+    margin-top: 1rem;
+}
+
+.node-store-detail small {
+    color: var(--ps-muted);
+}
+
+#polarstar-quota .modal-content {
+    height: min(27rem, calc(100dvh - 2rem));
+}
+
+#polarstar-quota .modal-body {
+    overflow-y: auto;
+    min-height: 0;
+}
+
+#polarstar-quota .modal-body .bi {
+    font-size: 1rem;
+}
+
+#polarstar-quota progress {
+    accent-color: var(--ps-info);
+}
+
+#polarstar-quota progress[value="100"] {
+    accent-color: var(--ps-danger);
 }
 
 #environment-detail #env-actions {
@@ -2724,6 +2949,10 @@ select {
 #dashboard-body .is-info { color: var(--ps-info); }
 #dashboard-body .is-warn { color: var(--ps-warn); }
 #dashboard-body .is-crit { color: var(--ps-danger); }
+
+#dashboard-body .dash-kpi:is(.is-ok, .is-info, .is-warn, .is-crit) {
+    border-color: currentColor;
+}
 
 #dashboard-body :is([data-utilization], [data-guest-usage]):is(.is-ok, .is-info, .is-warn, .is-crit) {
     font-weight: 600;

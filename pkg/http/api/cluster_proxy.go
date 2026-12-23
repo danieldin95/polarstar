@@ -482,6 +482,25 @@ func (Cluster) Proxy(w http.ResponseWriter, r *http.Request) {
 		!guestAttachmentAllowed(w, r, node, user, ref.guestPart) {
 		return
 	}
+	if r.Method == http.MethodPost {
+		// Raw node creates can return an async task without guest UUIDs. Use
+		// the manager's typed endpoints for quota admission and ownership.
+		p := strings.TrimSuffix(target, "/")
+		guestCreate := p == "/api/instance" || p == "/api/v1/instance" || p == "/api/v1/instance/batch" || p == "/api/v1/node/instances"
+		deploymentCreate := p == "/api/v1/node/automation/environments" || p == "/api/v1/environment" ||
+			(strings.HasPrefix(p, "/api/v1/environment/") && strings.HasSuffix(p, "/clone"))
+		if guestCreate || (deploymentCreate && userQuota(user.Name) != (schema.UserQuota{})) {
+			ErrorJson(w, http.StatusForbidden, "quota_requires_manager", "use the cluster instance or deployment endpoint")
+			return
+		}
+		if ref.guestPart == "disk" {
+			release, ok := admitGuestDisk(w, r, node, ref.id, user)
+			if !ok {
+				return
+			}
+			defer release()
+		}
+	}
 	if err := CheckNodeAdmin(r.Context(), node); err != nil {
 		writeClusterOpError(w, err)
 		return

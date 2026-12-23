@@ -118,7 +118,46 @@ func (Node) Instances(w http.ResponseWriter, r *http.Request) {
 	if !nodeScopeAllowed(w, r, service.ScopeNodeInstancesR) {
 		return
 	}
+	if r.URL.Query().Get("view") == "ids" {
+		list, err := localInstanceIDs()
+		if err != nil {
+			ErrorJson(w, http.StatusServiceUnavailable, "inventory_unavailable", "cannot list guest UUIDs")
+			return
+		}
+		ResponseJson(w, list)
+		return
+	}
 	ResponseJson(w, collectLocalInstances())
+}
+
+// Keep the same items/metadata shape as the full instance list. Only nodes
+// supporting this view can attest that the result bypassed the list cache.
+type nodeInstanceID struct {
+	UUID string `json:"uuid"`
+}
+
+type nodeInstanceIDs struct {
+	Items    []nodeInstanceID `json:"items"`
+	Metadata schema.MetaData  `json:"metadata"`
+	Fresh    bool             `json:"fresh"`
+}
+
+// Quota checks need a fresh, complete inventory, including powered-off guests.
+// Never translate a failed hypervisor read into an empty node.
+func localInstanceIDs() (nodeInstanceIDs, error) {
+	domains, err := listGuestDomains()
+	if err != nil {
+		return nodeInstanceIDs{}, err
+	}
+	list := nodeInstanceIDs{Items: make([]nodeInstanceID, len(domains)), Fresh: true}
+	for i, d := range domains {
+		if d.UUID == "" {
+			return nodeInstanceIDs{}, errors.New("missing guest UUID")
+		}
+		list.Items[i].UUID = d.UUID
+	}
+	list.Metadata.Size, list.Metadata.Total = len(domains), len(domains)
+	return list, nil
 }
 
 // localNodeIdentity describes the process that serves the request.

@@ -498,6 +498,22 @@ func (Cluster) SetInstanceOwner(w http.ResponseWriter, r *http.Request) {
 	if !validateShare(w, owner, public, sharedTo) {
 		return
 	}
+	targetOwner := owner
+	if targetOwner == "" {
+		targetOwner = schema.DefaultOwner
+		if service.SERVICE.ClusterEnvs != nil {
+			targetOwner = service.SERVICE.ClusterEnvs.MemberOwner(node.Name, instance.UUID)
+		}
+	}
+	if targetOwner != instance.Owner {
+		release, ok := admitQuota(w, r, targetOwner, func(q *quotaCheck) error {
+			return q.instance(instance)
+		})
+		if !ok {
+			return
+		}
+		defer release()
+	}
 	if !key.saveSharing(w, previous, instance.Name, owner, public, sharedTo, user.Name) {
 		return
 	}

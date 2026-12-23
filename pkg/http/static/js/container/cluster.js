@@ -1,3 +1,4 @@
+import {bindDetailTabs, detailTabs} from "../widget/common/detailtabs.js";
 import {copySelection, copySelectionButton, syncSelectAll} from "../widget/common/selection.js";
 import {Container} from "./container.js";
 import {Permission} from "../lib/permission.js";
@@ -58,6 +59,20 @@ function formatPercent(value) {
     return Number.isFinite(pct) ? `${pct.toFixed(2)}%` : "—";
 }
 
+function reservationFields(mode) {
+    return `<div class="form-row">
+        <div class="form-group col-sm-6 mb-1">
+            <label for="${mode}-node-memory">{{'node reserve memory' | i}} (GiB)</label>
+            <input id="${mode}-node-memory" type="number" min="1" step="any" required class="form-control">
+        </div>
+        <div class="form-group col-sm-6 mb-1">
+            <label for="${mode}-node-disk">{{'node reserve disk' | i}} (GiB)</label>
+            <input id="${mode}-node-disk" type="number" min="20" step="1" required class="form-control">
+        </div>
+    </div>
+    <small class="form-text text-muted mb-3">{{'node reserve hint' | i}}</small>`;
+}
+
 export function normalizeNode(node) {
             node = node || {};
             const status = node.status || {};
@@ -106,6 +121,8 @@ export function normalizeNode(node) {
                 quarantined: status.quarantined === true,
                 role: node.role ? String(node.role) : "",
                 tenant: node.tenant ? String(node.tenant) : "",
+                memoryGiB: Math.max(1, (Number(node.reserved?.memMiB) || 0) / 1024),
+                diskGiB: Math.max(20, Number(node.reserved?.diskGiB) || 0),
                 labels: node.labels || {},
                 labelsText: Object.entries(node.labels || {}).sort().map(([k, v]) => `${k}=${v}`).join("\n"),
                 version: version.version ? String(version.version) : "",
@@ -225,10 +242,23 @@ export class Cluster extends Container {
         this.refresh();
     }
 
+    readReservation(mode, fail) {
+        const memMiB = Number($(this.id(`#${mode}-node-memory`)).val()) * 1024;
+        const diskGiB = Number($(this.id(`#${mode}-node-disk`)).val());
+        if (!Number.isSafeInteger(memMiB) || memMiB < 1024 ||
+            !Number.isSafeInteger(diskGiB) || diskGiB < 20) {
+            fail(I18N.i("node reserve invalid"));
+            return null;
+        }
+        return {memMiB, diskGiB};
+    }
+
     openAddNode() {
         $(this.id("#add-node-error")).addClass("d-none").text("");
         $(this.id("#add-node-name, #add-node-url, #add-node-token, #add-node-labels"))
             .val("");
+        $(this.id("#add-node-memory")).val(1);
+        $(this.id("#add-node-disk")).val(20);
         $(this.id("#add-node-insecure")).prop("checked", false);
         $(this.id("#add-node-submit")).prop("disabled", false);
         $(this.id("#add-node-modal")).modal("show");
@@ -260,7 +290,11 @@ export class Cluster extends Container {
             fail(I18N.i("auth service token"));
             return;
         }
-        const body = {name, url, token, authType: "service_token"};
+        const reserved = this.readReservation("add", fail);
+        if (!reserved) {
+            return;
+        }
+        const body = {name, url, token, authType: "service_token", reserved};
         if (insecure) {
             body.insecure = true;
         }
@@ -1048,6 +1082,8 @@ export class Cluster extends Container {
         }
         this.editNodeName = name;
         $(this.id("#edit-node-error")).addClass("d-none").text("");
+        $(this.id("#edit-node-memory")).val(node.memoryGiB);
+        $(this.id("#edit-node-disk")).val(node.diskGiB);
         $(this.id("#edit-node-url")).val(node.url || "");
         $(this.id("#edit-node-token")).val("");
         $(this.id("#edit-node-insecure")).prop("checked", node.insecure === true);
@@ -1100,7 +1136,14 @@ export class Cluster extends Container {
             fail(parsed.error);
             return;
         }
+        const reserved = this.readReservation("edit", fail);
+        if (!reserved) {
+            return;
+        }
         const body = {};
+        if (reserved.memMiB !== node.memoryGiB * 1024 || reserved.diskGiB !== node.diskGiB) {
+            body.reserved = reserved;
+        }
         if (url !== (node.url || "")) {
             body.url = url;
         }
@@ -1340,6 +1383,7 @@ export class Cluster extends Container {
                             <label for="add-node-insecure" class="mb-0">{{'insecure' | i}}</label>
                             <small class="form-text text-muted ml-2 mb-0">{{'insecure hint' | i}}</small>
                         </div>
+                        ${reservationFields("add")}
                         <div class="form-group">
                             <label for="add-node-labels">{{'labels' | i}}</label>
                             <textarea id="add-node-labels" class="form-control" rows="2"
@@ -1390,6 +1434,7 @@ export class Cluster extends Container {
                                 <input id="edit-node-tenant" type="text" class="form-control" autocomplete="off">
                             </div>
                         </div>
+                        ${reservationFields("edit")}
                         <div class="form-group">
                             <label for="edit-node-labels">{{'labels' | i}}</label>
                             <textarea id="edit-node-labels" class="form-control" rows="3"
@@ -1512,9 +1557,132 @@ export class Cluster extends Container {
     }
 }
 
-// NodeDetail is the dedicated node page (#/cluster/<name>), mirroring the
-// environment detail page: a page head with status/refresh, overview metric
-// cards, and label/value facts as a multi-column card grid.
+const NODE_STORAGE_EMPTY = `
+    <p class="text-muted my-3">{{if storageReported}}{{'no datastores' | i}}{{else}}{{'unavailable' | i}}{{/if}}</p>`;
+
+const NODE_RESERVES = `
+    <div class="detail-summary-row">
+        <span>{{'node reserve memory' | i}}</span><strong>{{memoryGiB}} GiB</strong>
+    </div>
+    <div class="detail-summary-row">
+        <span>{{'node reserve disk' | i}}</span><strong>{{diskGiB}} GiB</strong>
+    </div>`;
+
+const NODE_OVERVIEW = `
+    <div class="res-overview">
+        <div class="res-metrics node-summary">
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-hdd-stack" aria-hidden="true"></i> {{'instances' | i}}</span>
+                <span class="res-metric-value">{{running}} / {{total}} <small>{{'running' | i}}</small></span>
+                <span class="res-metric-sub">{{allocSub}}</span>
+            </div>
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-cpu" aria-hidden="true"></i> {{'cpu' | i}}</span>
+                <span class="res-metric-value">{{cpuValue}}</span>
+                <span class="res-metric-sub">{{cpuSub}}</span>
+            </div>
+            <div class="res-metric">
+                <span class="res-metric-label"><i class="bi bi-stack" aria-hidden="true"></i> {{'memory' | i}}</span>
+                <span class="res-metric-value">{{memValue}}</span>
+                <span class="res-metric-sub">{{memSub}}</span>
+            </div>
+        </div>
+        <div class="detail-summary-grid">
+            <div class="node-storage">
+                <button type="button" class="detail-summary-link" data-detail-tab="node-storage-tab">
+                    <i class="bi bi-hdd" aria-hidden="true"></i>{{'node storage' | i}}
+                    {{if storageReported}}<span class="detail-summary-count">{{storage.length}}</span>{{/if}}
+                    {{if storage.length}}<small class="ml-auto">{{'available' | i}} / {{'total' | i}}</small>{{/if}}
+                    <i class="bi bi-chevron-right {{if !storage.length}}ml-auto{{/if}}" aria-hidden="true"></i>
+                </button>
+                {{if storage.length}}
+                <dl class="mb-0">
+                    {{each storagePreview store}}
+                    <div class="node-store">
+                        <dt class="node-store-name">{{store.name || '—'}}</dt>
+                        <dd>{{store.freeGiB != null ? store.freeGiB : '—'}} / {{store.totalGiB != null ? store.totalGiB : '—'}} GiB</dd>
+                        {{if store.totalGiB > 0 && store.freeGiB != null}}
+                        <progress aria-hidden="true" max="{{store.totalGiB}}" value="{{store.freeGiB}}"></progress>
+                        {{/if}}
+                    </div>
+                    {{/each}}
+                </dl>
+                {{if storage.length > storagePreview.length}}
+                <button type="button" class="detail-summary-more" data-detail-tab="node-storage-tab">
+                    {{'view all datastores' | i}}<i class="bi bi-arrow-right" aria-hidden="true"></i>
+                </button>
+                {{/if}}
+                {{else}}${NODE_STORAGE_EMPTY}{{/if}}
+            </div>
+            <div class="node-reserves">
+                <button type="button" class="detail-summary-link" data-detail-tab="node-configuration-tab">
+                    <i class="bi bi-sliders" aria-hidden="true"></i>{{'resource reserves' | i}}
+                    <i class="bi bi-chevron-right ml-auto" aria-hidden="true"></i>
+                </button>
+                ${NODE_RESERVES}
+                {{if afterReserve}}
+                <div class="detail-summary-row">
+                    <span>{{'memory after reserve' | i}}</span><strong>{{afterReserve}}</strong>
+                </div>
+                {{/if}}
+            </div>
+        </div>
+        <dl class="res-facts detail-summary-meta">
+            {{if owner}}<div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>{{/if}}
+            <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd><span class="badge {{visibilityClass}}">{{visibilityText}}</span></dd></div>
+            <div class="res-fact"><dt>{{'last seen' | i}}</dt><dd title="{{lastSeenRaw}}">{{lastSeen}}</dd></div>
+            {{if version}}<div class="res-fact"><dt>{{'version' | i}}</dt><dd>{{version}}</dd></div>{{/if}}
+        </dl>
+    </div>`;
+
+const NODE_STORAGE = `
+    {{if storage.length}}
+    {{each storage store}}
+    <div class="node-store-detail">
+        <h3>
+            <i class="bi bi-hdd mr-2" aria-hidden="true"></i>{{store.name || '—'}}
+            {{if store.poolState}}<small class="ml-2">{{store.poolState}}</small>{{/if}}
+            {{if store.path}}<small class="d-block mt-1">{{store.path}}</small>{{/if}}
+        </h3>
+        <dl class="res-facts">
+            <div class="res-fact"><dt>{{'total' | i}}</dt><dd>{{store.totalGiB != null ? store.totalGiB : '—'}} GiB</dd></div>
+            <div class="res-fact"><dt>{{'available' | i}}</dt><dd>{{store.freeGiB != null ? store.freeGiB : '—'}} GiB</dd></div>
+            <div class="res-fact"><dt>{{'disk after reserve' | i}}</dt><dd>{{store.afterReserve}}</dd></div>
+            <div class="res-fact"><dt>{{'node reserve disk' | i}}</dt><dd>{{diskGiB}} GiB</dd></div>
+        </dl>
+    </div>
+    {{/each}}
+    {{else}}${NODE_STORAGE_EMPTY}{{/if}}`;
+
+const NODE_CONFIGURATION = `
+    <div class="node-settings">
+        <h3><i class="bi bi-sliders mr-2" aria-hidden="true"></i>{{'resource reserves' | i}}</h3>
+        ${NODE_RESERVES}
+        <h3><i class="bi bi-hdd-rack mr-2" aria-hidden="true"></i>{{'node configuration details' | i}}</h3>
+        <dl class="res-facts">
+            {{if cpuModel}}<div class="res-fact"><dt>{{'cpu' | i}}</dt><dd>{{cpuModel}}</dd></div>{{/if}}
+            {{if nodeId}}<div class="res-fact"><dt>{{'node id' | i}}</dt><dd>{{nodeId}}</dd></div>{{/if}}
+            {{if url}}<div class="res-fact">
+                <dt>{{'url' | i}}</dt>
+                <dd>{{if urlHref}}<a href="{{urlHref}}" target="_blank" rel="noopener noreferrer">{{url}}</a>{{else}}{{url}}{{/if}}</dd>
+            </div>{{/if}}
+            <div class="res-fact"><dt>{{'last seen' | i}}</dt><dd title="{{lastSeenRaw}}">{{lastSeen}}</dd></div>
+            {{if owner}}<div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>{{/if}}
+            <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd>{{visibilityText}}</dd></div>
+            {{if !local}}
+            <div class="res-fact"><dt>{{'auth type' | i}}</dt><dd>{{authLabel}}</dd></div>
+            <div class="res-fact"><dt>{{'insecure' | i}}</dt><dd>{{insecureText}}</dd></div>
+            {{/if}}
+            {{if username}}<div class="res-fact"><dt>{{'username' | i}}</dt><dd>{{username}}</dd></div>{{/if}}
+            {{if role}}<div class="res-fact"><dt>{{'role' | i}}</dt><dd>{{role}}</dd></div>{{/if}}
+            {{if tenant}}<div class="res-fact"><dt>{{'tenant' | i}}</dt><dd>{{tenant}}</dd></div>{{/if}}
+            {{if version}}<div class="res-fact"><dt>{{'version' | i}}</dt><dd>{{version}}</dd></div>{{/if}}
+            {{if versionDetail}}<div class="res-fact"><dt>{{'commit' | i}}</dt><dd>{{versionDetail}}</dd></div>{{/if}}
+            {{if labelsValue}}<div class="res-fact"><dt>{{'labels' | i}}</dt><dd>{{labelsValue}}</dd></div>{{/if}}
+            {{if capabilitiesValue}}<div class="res-fact res-fact-wide"><dt>{{'capabilities' | i}}</dt><dd>{{capabilitiesValue}}</dd></div>{{/if}}
+        </dl>
+    </div>`;
+
 export class NodeDetail extends Container {
     // {
     //    parent: "#container",
@@ -1544,16 +1712,16 @@ export class NodeDetail extends Container {
                             <i class="bi bi-arrow-left" aria-hidden="true"></i>{{'cluster' | i}}
                         </a>
                     </div>
-                    <div class="col-auto mr-auto">
+                    <div class="col-12 col-md-auto order-1 order-md-0 mr-auto">
                         <div class="page-head">
                             <span class="page-mark tone-sky"><i class="bi bi-hdd-rack" aria-hidden="true"></i></span>
                             <span class="page-head-text">
-                                <span class="page-head-title" id="node-page-title">{{name}}</span>
+                                <span class="page-head-title" id="node-page-title" title="{{name}}">{{name}}</span>
                                 <span class="page-head-desc" id="node-page-subtitle">{{'node details' | i}}</span>
                             </span>
                         </div>
                     </div>
-                    <div class="col-auto">
+                    <div class="col-auto ml-auto">
                         <span id="node-page-state" class="res-state st-unknown">—</span>
                         <button id="refresh" type="button" class="btn btn-outline-dark btn-sm">
                             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>{{'refresh' | i}}
@@ -1561,7 +1729,7 @@ export class NodeDetail extends Container {
                     </div>
                 </div>
             </div>
-            <div id="node-page-body" class="card-body"></div>
+            <section id="node-page-body" class="card-body" aria-label="{{'node details' | i}}"></section>
         </div>
         </div>`, {name: this.name}));
     }
@@ -1620,7 +1788,7 @@ export class NodeDetail extends Container {
         this.title(node.name);
         $(this.id("#node-page-title")).text(node.name);
         const subtitle = node.role || (node.local ? I18N.i("local") : node.url) || I18N.i("node details");
-        $(this.id("#node-page-subtitle")).text(subtitle);
+        $(this.id("#node-page-subtitle")).attr("title", subtitle).text(subtitle);
         $(this.id("#node-page-state")).attr("class", `res-state ${node.stateClass}`)
             .attr("data-state", node.state).text(node.stateLabel);
         const cpu = this.facts.cpu || {};
@@ -1631,42 +1799,51 @@ export class NodeDetail extends Container {
         const threads = Number(cpu.threads) || 0;
         const cpuBits = [];
         if (cpu.arch) {
-            cpuBits.push(String(cpu.arch));
+            cpuBits.push(cpu.arch);
+        }
+        if (cores) {
+            cpuBits.push(`${cores} ${I18N.i("cores")}`);
         }
         if (threads) {
             cpuBits.push(`${threads} ${I18N.i("threads")}`);
         }
-        if (cpu.utilPercent != null) {
-            cpuBits.push(formatPercent(cpu.utilPercent));
-        }
-        const memBits = [];
-        if (mem.totalMiB) {
-            memBits.push(`${Number(mem.availableMiB) || 0} ${I18N.i("available")} / ${Number(mem.totalMiB)} MiB`);
-        }
+        const memorySize = mib => mib < 1024 ? `${mib} MiB` : `${+(mib / 1024).toFixed(2)} GiB`;
+        const available = mem.availableMiB ?? mem.freeMiB;
+        const hasMemory = available != null && mem.totalMiB > 0;
+        const used = mem.usedPercent ?? (hasMemory ? 100 * (1 - available / mem.totalMiB) : null);
         const allocBits = [];
         if (alloc.allocCpu != null) {
-            allocBits.push(`${alloc.allocCpu} ${I18N.i("cpu")}`);
+            allocBits.push(`${alloc.allocCpu} vCPU`);
         }
         if (alloc.allocMemMiB != null) {
-            allocBits.push(`${alloc.allocMemMiB} MiB ${I18N.i("memory")}`);
+            allocBits.push(memorySize(alloc.allocMemMiB));
         }
-        const labelItems = Object.entries(node.labels || {}).sort().map(([key, value]) => `${key}=${value}`);
+        const labelItems = Object.entries(node.labels).sort().map(([key, value]) => `${key}=${value}`);
         const view = Object.assign({}, node, {
-            cpuValue: cores ? `${cores} ${I18N.i("cores")}` : "—",
+            running: alloc.running ?? node.running,
+            total: alloc.total ?? node.total,
+            cpuValue: formatPercent(cpu.utilPercent),
             cpuSub: cpuBits.join(" · "),
-            memValue: formatPercent(mem.usedPercent),
-            memSub: memBits.join(" · "),
+            memValue: formatPercent(used),
+            memSub: hasMemory ? `${I18N.i("available")} ${memorySize(available)} / ${memorySize(mem.totalMiB)}` : "",
             allocSub: allocBits.join(" · "),
+            cpuModel: cpu.model || "",
+            afterReserve: hasMemory ? memorySize(Math.max(0, available - node.memoryGiB * 1024)) : "",
+            storagePreview: storage.slice(0, 3),
             labelsValue: labelItems.join(", "),
-            capabilitiesValue: (Array.isArray(node.capabilities) ? node.capabilities : []).join(", "),
-            storage,
+            capabilitiesValue: node.capabilities.join(", "),
+            storage: storage.map(store => ({
+                ...store,
+                afterReserve: store.freeGiB == null ? "—" : Math.max(0, store.freeGiB - node.diskGiB) + " GiB",
+            })),
             storageReported: Array.isArray(this.facts.storage),
             urlHref: /^https?:\/\//i.test(node.url) ? node.url : "",
+            visibilityClass: node.public ? "badge-success" : "badge-secondary",
             visibilityText: node.public ? I18N.i("public") : I18N.i("private"),
             insecureText: I18N.i(node.insecure ? "yes" : "no"),
-            subtitle,
         });
         $(this.id("#node-page-body")).html(this.compile(this.detailTemplate, view));
+        bindDetailTabs($(this.id("#node-detail-tabs")));
     }
 
     renderError(message) {
@@ -1681,92 +1858,12 @@ export class NodeDetail extends Container {
 
     get detailTemplate() {
         return `
-        <section class="card node-detail-card">
-            <h3 class="card-header"><i class="bi bi-speedometer2" aria-hidden="true"></i>{{'overview' | i}}</h3>
-            <div class="card-body res-overview">
-                {{if stateMessage}}<div class="small text-muted text-break">{{stateMessage}}</div>{{/if}}
-                <div class="res-metrics res-metrics-4">
-                    <div class="res-metric">
-                        <span class="res-metric-label">{{'state' | i}}</span>
-                        <span class="res-metric-value">{{stateLabel}}</span>
-                        <span class="res-metric-sub">{{role || subtitle}}</span>
-                    </div>
-                    <div class="res-metric">
-                        <span class="res-metric-label">{{'instances' | i}}</span>
-                        <span class="res-metric-value">{{running}} / {{total}}</span>
-                        <span class="res-metric-sub">{{allocSub}}</span>
-                    </div>
-                    <div class="res-metric">
-                        <span class="res-metric-label">{{'cpu' | i}}</span>
-                        <span class="res-metric-value">{{cpuValue}}</span>
-                        <span class="res-metric-sub">{{cpuSub}}</span>
-                    </div>
-                    <div class="res-metric">
-                        <span class="res-metric-label">{{'memory' | i}}</span>
-                        <span class="res-metric-value">{{memValue}}</span>
-                        <span class="res-metric-sub">{{memSub}}</span>
-                    </div>
-                </div>
-            </div>
-        </section>
-        <section class="card node-detail-card">
-            <h3 class="card-header"><i class="bi bi-card-list" aria-hidden="true"></i>{{'registration' | i}}</h3>
-            <div class="card-body res-overview">
-                <dl class="res-facts">
-                    <div class="res-fact"><dt>{{'node id' | i}}</dt><dd>{{nodeId || '—'}}</dd></div>
-                    <div class="res-fact">
-                        <dt>{{'url' | i}}</dt>
-                        <dd>{{if urlHref}}<a href="{{urlHref}}" target="_blank" rel="noopener noreferrer">{{url}}</a>{{else}}{{url || '—'}}{{/if}}</dd>
-                    </div>
-                    <div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner || '—'}}</dd></div>
-                    <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd>{{visibilityText}}</dd></div>
-                    <div class="res-fact"><dt>{{'auth type' | i}}</dt><dd>{{authLabel}}</dd></div>
-                    <div class="res-fact"><dt>{{'username' | i}}</dt><dd>{{username || '—'}}</dd></div>
-                    <div class="res-fact"><dt>{{'insecure' | i}}</dt><dd>{{insecureText}}</dd></div>
-                    <div class="res-fact"><dt>{{'role' | i}}</dt><dd>{{role || '—'}}</dd></div>
-                    <div class="res-fact"><dt>{{'tenant' | i}}</dt><dd>{{tenant || '—'}}</dd></div>
-                </dl>
-            </div>
-        </section>
-        <section class="card node-detail-card">
-            <h3 class="card-header"><i class="bi bi-clock-history" aria-hidden="true"></i>{{'runtime' | i}}</h3>
-            <div class="card-body res-overview">
-                <dl class="res-facts">
-                    <div class="res-fact"><dt>{{'version' | i}}</dt><dd>{{version || '—'}}</dd></div>
-                    <div class="res-fact"><dt>{{'commit' | i}}</dt><dd>{{versionDetail || '—'}}</dd></div>
-                    <div class="res-fact"><dt>{{'last seen' | i}}</dt><dd>{{lastSeen || '—'}}</dd></div>
-                </dl>
-            </div>
-        </section>
-        <section class="card node-detail-card">
-            <h3 class="card-header"><i class="bi bi-tags" aria-hidden="true"></i>{{'labels and capabilities' | i}}</h3>
-            <div class="card-body res-overview">
-                <dl class="res-facts">
-                    <div class="res-fact"><dt>{{'labels' | i}}</dt><dd>{{labelsValue || '—'}}</dd></div>
-                    <div class="res-fact"><dt>{{'capabilities' | i}}</dt><dd>{{capabilitiesValue || '—'}}</dd></div>
-                </dl>
-            </div>
-        </section>
-        <section class="card node-detail-card">
-            <h3 class="card-header">
-                <i class="bi bi-hdd-stack" aria-hidden="true"></i>{{'node storage' | i}}
-                {{if storage.length}}<small class="text-muted ml-auto">{{'available' | i}} / {{'total' | i}}</small>{{/if}}
-            </h3>
-            <div class="card-body res-overview">
-                {{if storage.length}}
-                <dl class="res-facts">
-                    {{each storage store}}
-                    <div class="res-fact">
-                        <dt class="node-store-name">{{store.name || '—'}}</dt>
-                        <dd>{{store.freeGiB != null ? store.freeGiB : '—'}} / {{store.totalGiB != null ? store.totalGiB : '—'}} GiB</dd>
-                    </div>
-                    {{/each}}
-                </dl>
-                {{else}}
-                <span class="text-muted">{{if storageReported}}{{'no datastores' | i}}{{else}}{{'unavailable' | i}}{{/if}}</span>
-                {{/if}}
-            </div>
-        </section>`;
+        {{if stateMessage}}<p class="small text-muted text-break">{{stateMessage}}</p>{{/if}}
+        ${detailTabs("node", [
+            ["overview", NODE_OVERVIEW],
+            ["storage", NODE_STORAGE, "node storage"],
+            ["configuration", NODE_CONFIGURATION, "node configuration"],
+        ])}`;
     }
 
     destroy() {

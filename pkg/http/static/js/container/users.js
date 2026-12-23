@@ -9,6 +9,7 @@ import {UserEditWid} from "../widget/user/useredit.js";
 import {PasswordResetWid} from "../widget/user/passwordreset.js";
 import {ConfirmActionWid} from "../widget/common/confirmaction.js";
 import {RowSelectionWid} from "../widget/common/rowselection.js";
+import {quotaRows} from "../widget/user/quota.js";
 import {TokensPage} from "../widget/user/tokenspage.js";
 
 const TABS = [
@@ -45,11 +46,13 @@ export class Users extends Container {
         this.current = '#index';
         this.api = new UsersApi();
         this.manager = document.documentElement.getAttribute("data-manager") === "true";
+        this.userColumns = this.manager ? 7 : 4;
         // Manager users carry guest UUIDs; resolve them to the aggregated guest
         // names for the Assigned instances column. Node users keep the legacy
         // name/assignment display and never call the manager-only endpoint.
         this.instanceNames = new Map();
         this.users = [];
+        this.refreshSeq = 0;
         this.signedIn = $("hyper").attr('user') || '';
         const query = (Location.query('tab') || '').trim();
         this.tab = query === "tokens" ? "tokens" : "users";
@@ -276,6 +279,8 @@ export class Users extends Container {
                 name: user.name || "",
                 type: user.type === "admin" ? "admin" : "guest",
                 instances: instances,
+                quota: user.quota || {},
+                quotaRows: this.manager ? quotaRows(user.quota) : [],
                 // A missing list is the legacy name-prefixed ownership model.
                 legacy: !Array.isArray(user.instances),
                 instancesCount: instances.length,
@@ -287,19 +292,26 @@ export class Users extends Container {
         });
     }
 
+    destroy() {
+        this.refreshSeq++;
+    }
+
     refresh() {
+        const seq = ++this.refreshSeq;
         if (this.selection) {
             this.selection.clear();
         }
         $(this.id('#display-table')).html(`
-            <tr><td colspan="4" class="text-center text-muted">Loading...</td></tr>`);
+            <tr><td colspan="${this.userColumns}" class="text-center text-muted">Loading...</td></tr>`);
         const loadUsers = () => this.api.list(this, (e) => {
+            if (seq !== this.refreshSeq) return;
             this.users = this.normalize(e && e.resp);
             this.renderTable(this.users);
+            if (this.manager) this.loadQuotaUsage(seq);
             this.selection.refresh();
             this.filter($(this.id('#filter')).val() || '');
         }, (err) => {
-            this.renderError(err);
+            if (seq === this.refreshSeq) this.renderError(err);
         });
         if (!this.manager) {
             loadUsers();
@@ -308,22 +320,45 @@ export class Users extends Container {
         // Resolve guest UUIDs before rendering the table. A failed/partial list
         // falls back to the raw UUIDs so the account list still loads.
         new ClusterApi({silent: true}).instances((resp) => {
+            if (seq !== this.refreshSeq) return;
             const items = (resp && Array.isArray(resp.items)) ? resp.items : [];
             this.instanceNames = new Map(items
                 .filter((item) => item && item.uuid)
                 .map((item) => [String(item.uuid), String(item.name || item.uuid)]));
             loadUsers();
         }, () => {
+            if (seq !== this.refreshSeq) return;
             this.instanceNames = new Map();
             loadUsers();
         });
+    }
+
+    loadQuotaUsage(seq) {
+        // Keep the selected rows and the filter in place during federation reads.
+        const update = resp => {
+            if (seq !== this.refreshSeq) return;
+            const byName = new Map((resp?.items || []).map(item => [item.name, item]));
+            const limits = new Map(this.users.map(user => [user.name, user.quota]));
+            $(this.id("#display-table .js-user-row")).each((_, element) => {
+                const row = $(element);
+                const name = row.find("input").attr("data");
+                const view = byName.get(name);
+                const values = quotaRows(view?.quota || limits.get(name), view?.usage ?? null);
+                row.find(".user-quota").each((index, cell) => {
+                    const value = values[index];
+                    $(cell).text(`${value.used} / ${value.limit}`).toggleClass("text-danger", value.full)
+                        .attr("title", I18N.i(view?.usage ? "quota used limit" : "quota unavailable"));
+                });
+            });
+        };
+        new ClusterApi({silent: true}).userQuotas(update, () => update(null));
     }
 
     renderTable(items) {
         let rows;
         if (items.length === 0) {
             rows = this.compile(`
-            <tr><td colspan="4" class="text-center text-muted">{{'no users' | i}}</td></tr>`);
+            <tr><td colspan="${this.userColumns}" class="text-center text-muted">{{'no users' | i}}</td></tr>`);
         } else {
             rows = this.compile(`
             {{each items v}}
@@ -355,11 +390,16 @@ export class Users extends Container {
                     {{/if}}
                     {{/if}}
                 </td>
+                {{if manager}}
+                {{each v.quotaRows item}}
+                <td class="user-quota text-nowrap">{{item.used}} / {{item.limit}}</td>
+                {{/each}}
+                {{/if}}
             </tr>
             {{/each}}
             <tr id="user-filter-empty" class="d-none">
-                <td colspan="4" class="text-center text-muted">{{'no matching users' | i}}</td>
-            </tr>`, {items: items, signedIn: this.signedIn});
+                <td colspan="${this.userColumns}" class="text-center text-muted">{{'no matching users' | i}}</td>
+            </tr>`, {items, signedIn: this.signedIn, manager: this.manager});
         }
         $(this.id('#display-table')).html(rows);
     }
@@ -390,7 +430,7 @@ export class Users extends Container {
         message = String(message || "").trim();
         let code = message ? `<code>${$("<div>").text(message).html()}</code>` : "";
         $(this.id('#display-table')).html(this.compile(`
-            <tr><td colspan="4" class="text-center">
+            <tr><td colspan="${this.userColumns}" class="text-center">
                 <span class="text-danger">
                     <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                     {{'failed to load users' | i}}
@@ -492,10 +532,13 @@ export class Users extends Container {
                         <th>{{'name' | i}}</th>
                         <th>{{'role' | i}}</th>
                         <th>{{'assigned instances' | i}}</th>
+                        ${this.manager ? `<th>{{'vcpu' | i}}<small class="d-block text-muted">{{'quota used limit' | i}}</small></th>
+                        <th>{{'memory gib' | i}}<small class="d-block text-muted">{{'quota used limit' | i}}</small></th>
+                        <th>{{'quota disk gib' | i}}<small class="d-block text-muted">{{'quota used limit' | i}}</small></th>` : ""}
                     </tr>
                     </thead>
                     <tbody id="display-table">
-                    <tr><td colspan="4" class="text-center text-muted">Loading...</td></tr>
+                    <tr><td colspan="${this.userColumns}" class="text-center text-muted">Loading...</td></tr>
                     </tbody>
                 </table>
             </div>

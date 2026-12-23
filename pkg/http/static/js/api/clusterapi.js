@@ -22,6 +22,14 @@ export class ClusterApi extends V1Api {
         return `${BASE}${suffix || ""}`;
     }
 
+    myQuota(done, fail) {
+        this.getJSON("/cluster/quota", done, fail);
+    }
+
+    userQuotas(done, fail) {
+        this.getJSON("/cluster/quotas", done, fail);
+    }
+
     // Registered nodes plus the built-in localhost node.
     nodes(done, fail) {
         this.getJSON("/nodes", done, fail);
@@ -92,8 +100,8 @@ export class ClusterApi extends V1Api {
 
     // Instances across every reachable node. The manager caps limit at 1000;
     // the MVP table renders a single page, so ask for the maximum up front.
-    instances(done, fail) {
-        this.getJSON("/cluster/instances?limit=1000", done, fail);
+    instances(done, fail, {fresh = false} = {}) {
+        this.getJSON("/cluster/instances?limit=1000" + (fresh ? "&fresh=1" : ""), done, fail);
     }
 
     // One guest. The manager resolves the UUID across nodes when node is

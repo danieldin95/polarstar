@@ -10,6 +10,7 @@ export class UserFormWid extends FormModalWid {
     constructor(props) {
         super(props);
         this.user = null;
+        this.manager = document.documentElement.dataset.manager === "true";
     }
 
     loading() {
@@ -26,6 +27,11 @@ export class UserFormWid extends FormModalWid {
             let error = this.validate();
             if (error) {
                 Toast.show("warning", error);
+                return;
+            }
+            const invalid = this.view.find("[data-quota]:invalid")[0];
+            if (invalid) {
+                invalid.reportValidity();
                 return;
             }
             this.submit();
@@ -56,6 +62,33 @@ export class UserFormWid extends FormModalWid {
         let admin = this.typeValue() === "admin";
         this.view.find(".js-assign-section").toggleClass("d-none", admin);
         this.view.find(".js-assign-note").toggleClass("d-none", !admin);
+    }
+
+    quotaFields() {
+        if (!this.manager) return "";
+        const fields = [["vcpus", "quota cpu"], ["memoryGiB", "quota memory"], ["diskGiB", "quota disk"]];
+        return `
+            <fieldset class="form-group">
+                <legend class="col-form-label-sm text-left mb-0">{{'resource quota' | i}}</legend>
+                <div class="form-row">
+                    ${fields.map(([key, label]) => `
+                    <label class="col-12 col-md-4 mb-0">
+                        <span class="small text-muted">{{'${label}' | i}}</span>
+                        <input type="number" class="form-control form-control-sm" data-quota="${key}"
+                               min="0" max="4294967295" step="1" placeholder="{{'quota unlimited' | i}}">
+                    </label>`).join("")}
+                </div>
+                <small class="form-text text-muted">{{'quota hint' | i}}</small>
+            </fieldset>`;
+    }
+
+    quota() {
+        if (!this.manager) return undefined;
+        const limits = {};
+        this.view.find("[data-quota]").each((_, input) => {
+            limits[input.dataset.quota] = Number(input.value);
+        });
+        return limits;
     }
 
     // Selected instance grants from the shared picker, if mounted.

@@ -361,6 +361,8 @@ func (Cluster) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/cluster/instances", Cluster{}.CreateInstance).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/networks", Cluster{}.CreateNetwork).Methods("POST")
 	router.HandleFunc("/api/v1/cluster/health", Cluster{}.Health).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/quota", Cluster{}.MyQuota).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/quotas", Cluster{}.UserQuotas).Methods("GET")
 	// Generic passthrough for node API writes/reads that have no typed
 	// manager endpoint. The dedicated WebSocket routes are registered before
 	// this one and keep their own handler.
@@ -741,6 +743,7 @@ func resolveGuestTarget(w http.ResponseWriter, r *http.Request, user schema.User
 }
 
 func sanitizeNode(node schema.ClusterNode) schema.ClusterNode {
+	node.Reserved = nodeReservation(node.Reserved)
 	node.Owner, node.Public, _, node.AccessVersion = resourceAccessSnapshot(clusterResourceNode, node.Name, node.Name, node.Owner, node.Public)
 	node.Token = ""
 	node.Password = ""
@@ -789,6 +792,10 @@ func (Cluster) AddNode(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_node", "a LightStar admin token is required")
 		return
 	}
+	if !validReservation(w, data.Reserved) {
+		return
+	}
+	data.Reserved = nodeReservation(data.Reserved)
 	data.Owner = owner
 	data.AccessVersion = ""
 	name := strings.TrimSpace(data.Name)
@@ -923,7 +930,7 @@ func (Cluster) PatchNode(w http.ResponseWriter, r *http.Request) {
 			update.Capacity = merged
 		}
 		if patch.Reserved != nil {
-			merged := current.Reserved
+			merged := nodeReservation(current.Reserved)
 			if patch.Reserved.CPU != nil {
 				merged.CPU = *patch.Reserved.CPU
 			}
@@ -933,7 +940,10 @@ func (Cluster) PatchNode(w http.ResponseWriter, r *http.Request) {
 			if patch.Reserved.DiskGiB != nil {
 				merged.DiskGiB = *patch.Reserved.DiskGiB
 			}
-			update.Reserved = merged
+			if !validReservation(w, merged) {
+				return
+			}
+			update.Reserved = nodeReservation(merged)
 		}
 	}
 	if err := service.SERVICE.Cluster.Update(name, update); err != nil {
@@ -1183,6 +1193,7 @@ func localNodeView() schema.ClusterNode {
 	now := time.Now().Format(time.RFC3339)
 	return schema.ClusterNode{
 		Name:         schema.LocalNodeName,
+		Reserved:     nodeReservation(schema.NodeCapacity{}),
 		Status:       schema.NodeStatus{State: schema.NodeStateReady, LastSeenAt: now},
 		Version:      facts.Version,
 		Capabilities: facts.Capabilities,
@@ -1870,14 +1881,19 @@ func (Cluster) setLifecycle(w http.ResponseWriter, r *http.Request, action strin
 
 // ---- guest / network / datastore management ------------------------------
 
-// clusterTargetNode resolves the node that owns an operation. Instance and
-// network actions always name a node; silently picking one would be ambiguous
-// because names are node-scoped.
-func clusterTargetNode(w http.ResponseWriter, r *http.Request, name string) (schema.ClusterNode, bool) {
+func clusterTargetName(r *http.Request, name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = strings.TrimSpace(r.URL.Query().Get("node"))
 	}
+	return name
+}
+
+// clusterTargetNode resolves the node that owns an operation. Instance and
+// network actions always name a node; silently picking one would be ambiguous
+// because names are node-scoped.
+func clusterTargetNode(w http.ResponseWriter, r *http.Request, name string) (schema.ClusterNode, bool) {
+	name = clusterTargetName(r, name)
 	if name == "" {
 		ErrorJson(w, http.StatusBadRequest, "ambiguous_node", "node is required for this operation")
 		return schema.ClusterNode{}, false
@@ -3230,7 +3246,15 @@ func (Cluster) CreateInstance(w http.ResponseWriter, r *http.Request) {
 		ErrorJson(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	node, ok := clusterTargetNode(w, r, body.Node)
+	// Read the policy under the same lock used by node edits. Keep it
+	// through the POST so concurrent creates cannot share one snapshot.
+	name := clusterTargetName(r, body.Node)
+	key := managedResource{clusterResourceNode, name, name}
+	if !managerOps.begin(w, key) {
+		return
+	}
+	defer managerOps.release(key)
+	node, ok := clusterTargetNode(w, r, name)
 	if !ok {
 		return
 	}
@@ -3242,6 +3266,23 @@ func (Cluster) CreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Instance.Owner, body.Instance.Public, body.Instance.SharedTo = "", false, ""
+	catalog := newCreationCatalog(r.Context())
+	need, err := catalog.resolve(node, body.Instance, true)
+	if err != nil {
+		capacityUnavailable(w, node.Name, err)
+		return
+	}
+	release, ok := admitQuota(w, r, owner, func(q *quotaCheck) error {
+		q.creationCatalog = catalog
+		return q.charge(need)
+	})
+	if !ok {
+		return
+	}
+	defer release()
+	if !checkNodeCapacity(w, r.Context(), node, need) {
+		return
+	}
 	instance := schema.Instance{}
 	if node.Name == schema.LocalNodeName {
 		value, status, err := localCreateInstance(&body.Instance, schema.DefaultOwner)

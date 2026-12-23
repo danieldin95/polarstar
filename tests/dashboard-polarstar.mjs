@@ -57,8 +57,11 @@ function renderShell(role, scopes = "") {
         .replace(/\{\{ if \.Version\.CommitShort \}\}([\s\S]*?)\{\{ end \}\}/, "$1")
         .replaceAll("{{.Version.CommitShort}}", "1234abcd5678");
 }
+let quotaUnavailable = false;
+let capacityUnavailable = false;
 let nodeBState = "ready";
 let nodeBURL;
+let nodeBReservation;
 const sharedEnvironments = new Map();
 const publicEnvironments = new Set(["shared/deployments/run-b"]);
 let deploymentReport = "# AGREE\n\n## 验证证据\n\n" +
@@ -905,6 +908,20 @@ const server = createServer(async (req, res) => {
         req.method === "POST" && JSON.parse(body).name === "exists") {
         return reply(res, {error: {message: "duplicate snapshot"}}, 409);
     }
+    if (process.argv.includes("--node-capacity")) {
+        if (req.method === "PATCH" && pathname === "/api/v1/nodes/node-b") {
+            nodeBReservation = JSON.parse(body).reserved;
+            return reply(res, {reserved: nodeBReservation});
+        }
+        if (req.method === "POST" && pathname === "/api/v1/cluster/instances") {
+            const {name} = JSON.parse(body);
+            if (name === "low-memory" || name === "low-disk") {
+                return reply(res, {error: {code: name === "low-memory" ? "insufficient_memory" : "insufficient_disk",
+                    node: "node-a", datastore: "store-a", available: "2 GiB", requested: "2 GiB",
+                    reserved: "1 GiB", shortfall: "1 GiB"}}, 409);
+            }
+        }
+    }
     if (req.method !== "GET") {
         // One datastore and one volume removal fail so the partial-failure
         // summary can be verified on both tables.
@@ -1220,7 +1237,7 @@ const server = createServer(async (req, res) => {
     }
     case "/api/v1/cluster/instances":
         reply(res, {
-            metadata: meta(),
+            metadata: {...meta(), stale:process.argv.includes("--dashboard-capacity") && !url.searchParams.has("fresh")},
             // The guest password shell sees one of its own guests; the admin
             // shell keeps the same row owned by another account.
             items: role === "guest"
@@ -1255,7 +1272,7 @@ const server = createServer(async (req, res) => {
     case "/api/v1/nodes":
         reply(res, {items: [
             {name: "node-a", status: {state: "ready"}, labels: {site: "lab", gpu: "a100"}},
-            {name: "node-b", url: nodeBURL, status: {state: nodeBState}},
+            {name: "node-b", url: nodeBURL, reserved: nodeBReservation, status: {state: nodeBState}},
         ]});
         return;
     case "/api/v1/cluster/health":
@@ -1327,6 +1344,7 @@ const server = createServer(async (req, res) => {
             instances: {allocCpu: 4, allocMemMiB: 4096}});
         return;
     case "/api/v1/nodes/node-b/facts":
+        if (capacityUnavailable) return reply(res, {node: "node-b"});
         reply(res, {node: "node-b", cpu: {model: "Xeon", cores: 4, threads: 8, utilPercent: 0},
             memory: {totalMiB: 8192, freeMiB: 6144},
             storage: [{name: "datastore@01", totalGiB: 1000, freeGiB: 600}],
@@ -1401,10 +1419,19 @@ const server = createServer(async (req, res) => {
         reply(res, {items: page, metadata: {size: page.length, total: rows.length, offset}});
         return;
     }
+    case "/api/user/bob":
+        return reply(res, {code: 0}, role === "admin" && req.method === "PUT" ? 200 : 403);
+    case "/api/v1/cluster/quota":
+    case "/api/v1/cluster/quotas": {
+        const view = {name:"bob", quota:{vcpus:4, memoryGiB:8, diskGiB:100},
+            usage:quotaUnavailable ? null : {vcpus:2, memoryKiB:1.5 * 1024**2, diskBytes:25 * 1024**3}};
+        if (pathname.endsWith("/quota")) return reply(res, {...view, name:role});
+        return reply(res, {items:[{name:"admin", quota:{}, usage:{vcpus:0, memoryKiB:0, diskBytes:0}}, view]});
+    }
     case "/api/user":
         reply(res, {items: [
             {name: "admin", type: "admin", authVersion: "v1"},
-            {name: "bob", type: "guest", authVersion: "v1", instances: ["g-1"]},
+            {name: "bob", type: "guest", authVersion: "v1", instances: ["g-1"], quota: {vcpus:4, memoryGiB:8, diskGiB:100}},
         ]});
         return;
     case "/api/health":
@@ -1613,6 +1640,239 @@ checks: try {
     }
     await send("Page.navigate", {url}, sessionId);
     await waitFor("$('#table-body .js-row').length === 3");
+    async function checkNodeInfo() {
+        await click('#node-body tr[data-name=node-a] .js-node-detail');
+        await waitFor("location.hash === '#/cluster/node-a' && $('#node-page-body .node-storage').length");
+        await check("node tabs sit directly inside the page body without a nested card", `
+            document.title.includes('node-a') && $('#node-page-title').text() === 'node-a' &&
+            $('#node-page-body > .card-tab .node-summary').length === 1 &&
+            !$('#node-page-body .card, #node-detail-modal').length && $('#node-page-state').text() === 'Ready' &&
+            $('#node-page-body .node-summary .res-metric').length === 3 &&
+            $('#node-detail-tabs [role=tab]').toArray().map(el => el.textContent.trim()).join('|') === 'Overview|Storage|Configuration' &&
+            $('#node-overview-pane.show.active .node-summary .bi').length === 3 &&
+            !document.querySelector('.node-settings .res-facts').checkVisibility() &&
+            $('#node-page-body .node-reserves').text().includes('20 GiB') &&
+            $('.node-summary').text().includes('aarch64 · 8 cores · 16 threads') &&
+            $('.node-summary').text().includes('28.70%') && $('.node-summary').text().includes('62.50%') &&
+            $('.node-summary').text().includes('6 GiB / 16 GiB') &&
+            $('#node-page-body .node-store-name').length === 2 &&
+            $('.node-store-name:first').text() === 'datastore@01' &&
+            $('.node-store-name:first').next().text() === '200 / 500 GiB' &&
+            $('.node-store-name:last').next().text() === '240 / 300 GiB' &&
+            $('.node-store progress:first')[0].position === 0.4 &&
+            $('#node-detail-page a[href="#/cluster"]').length === 1`);
+        await click(".node-storage .detail-summary-link");
+        await check("storage lists the space left after each datastore reserve", `
+            $('#node-storage-pane.active .node-store-detail:visible').length === 2 &&
+            $('#node-storage-pane').text().includes('180 GiB') && $('#node-storage-pane').text().includes('220 GiB')`);
+        await click("#node-overview-tab");
+        await click(".node-reserves .detail-summary-link");
+        await check("node settings retain labels and registration details", `
+            $('#node-configuration-pane.active .node-settings .res-facts:visible').length === 1 &&
+            $('.node-settings').text().includes('site=lab') && $('.node-settings').text().includes('gpu=a100') &&
+            $('.node-settings').text().includes('Visibility')`);
+        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+            "GET", "/api/v1/nodes/node-a/facts");
+        await click("#refresh");
+        await waitRequests(items => count(items, "GET", "/api/v1/nodes/node-a/facts") > before, "node refresh");
+        await waitFor("$('#node-configuration-pane.active .node-settings .res-facts:visible').length");
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await check("node configuration fits narrow screens and survives refresh", `
+            $('#node-page-body')[0].scrollWidth <= $('#node-page-body')[0].clientWidth &&
+            $('#node-page-body')[0].getBoundingClientRect().right <= innerWidth &&
+            getComputedStyle(document.querySelector('.node-settings .res-facts')).gridTemplateColumns.split(' ').length === 1`);
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+    }
+    if (process.argv.includes("--node-info")) {
+        await evaluate("location.hash = '#/cluster'");
+        await waitFor("$('#node-body .js-node-row').length === 2");
+        await checkNodeInfo();
+        await send("Page.navigate", {url: guestUrl.replace("#/guests", "#/cluster")}, sessionId);
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#node-body .js-node-row').length === 2");
+        await checkNodeInfo();
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
+    if (process.argv.includes("--node-capacity")) {
+        nodeBURL = "https://node-b.example.org";
+        await evaluate("location.hash = '#/cluster'");
+        await waitFor("$('#node-body tr[data-name=node-b] [data-action=edit]').length");
+        await click("#add-node");
+        await waitFor("$('#add-node-modal.show').length && !$('#add-node-modal').data('bs.modal')._isTransitioning");
+        await check("registration defaults to 1 GiB memory and 20 GiB disk",
+            "$('#add-node-memory').val() === '1' && $('#add-node-disk').val() === '20'");
+        await click("#add-node-modal .modal-footer [data-dismiss=modal]");
+        await waitFor("!$('.modal-backdrop').length");
+        const editNode = async () => {
+            await evaluate("$('#node-body tr[data-name=node-b] [data-action=edit]').trigger('click')");
+            await waitFor("$('#edit-node-modal.show').length && !$('#edit-node-modal').data('bs.modal')._isTransitioning");
+        };
+        await editNode();
+        await evaluate("$('#edit-node-memory').val('2'); $('#edit-node-disk').val('19')");
+        await click("#edit-node-submit");
+        await waitFor("$('#edit-node-error:visible').text().includes('20 GiB')");
+        await evaluate("$('#edit-node-disk').val('35')");
+        await click("#edit-node-submit");
+        await waitFor("!$('.modal-backdrop').length && $('#node-body tr[data-name=node-b]').length");
+        assert.deepEqual(nodeBReservation, {memMiB: 2048, diskGiB: 35});
+        await editNode();
+        await check("per-node reserves survive editing",
+            "$('#edit-node-memory').val() === '2' && $('#edit-node-disk').val() === '35'");
+        await click("#edit-node-modal .modal-footer [data-dismiss=modal]");
+        await waitFor("!$('.modal-backdrop').length");
+        await click("#node-body tr[data-name=node-b] .js-node-detail");
+        await waitFor("$('#node-page-body').text().includes('35 GiB')");
+        await evaluate("location.hash = '#/guests'");
+        await waitFor("$('#table-body .js-row').length === 3");
+        await click("#create");
+        await waitFor("$('#create-modal.show #create-guest-template').val() === 'ubuntu-24.04' && !$('#create-modal').data('bs.modal')._isTransitioning");
+        for (const [name, message] of [["low-memory", "Insufficient memory"], ["low-disk", "store-a"]]) {
+            await evaluate(`$('#create-guest-name').val('${name}')`);
+            await click("#create-modal [name=finish-btn]");
+            await waitFor(`$('#create-modal.show [data-create-error]:visible').text().includes('${message}')`);
+            await check(name + " shows the shortfall and keeps the form editable", `
+                $('#create-modal [data-create-error]').text().includes('Short by 1 GiB') &&
+                $('#create-guest-name').val() === '${name}' && $('#create-modal [name=finish-btn]:enabled').length === 1`);
+        }
+        await evaluate("import('/static/js/lib/i18n.js').then(m => m.I18N.promise('zh-CN'))");
+        await click("#create-modal [name=finish-btn]");
+        await waitFor("$('#create-modal [data-create-error]').text().includes('还差 1 GiB')");
+        await check("Chinese resource error names the node and datastore",
+            "$('#create-modal [data-create-error]').text().includes('节点 node-a 的存储 store-a 空间不足')");
+        await evaluate("$('#create-guest-name').val('retry')");
+        await click("#create-modal [name=finish-btn]");
+        await waitFor("!$('#create-modal.show').length");
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
+    async function checkDashboardCapacity() {
+        await waitFor("$('#dashboard-body [data-capacity=vcpu]').attr('title')");
+        await check("CPU and memory follow the datastore percentage and allocation layout", `
+            $('[data-capacity=vcpu] .dash-kpi-value').text() === '33%' &&
+            $('[data-capacity=vcpu] .dash-kpi-meta').text() === '4 / 12' &&
+            $('[data-capacity=memory] .dash-kpi-value').text() === '<1%' &&
+            $('[data-capacity=memory] .dash-kpi-meta').text() === '4.0 MiB / 24.0 GiB' &&
+            !$('.dash-kpi[data-capacity] .dash-kpi-value small').length &&
+            $('#dashboard-body .dash-kpi').eq(4).find('.dash-kpi-value').text() === '37%'`);
+    }
+    if (process.argv.includes("--dashboard-capacity")) {
+        const waitForBorders = (vcpu, memory, storage) => waitFor(`(() => {
+            const expected = {
+                '[data-capacity=vcpu]': '${vcpu}',
+                '[data-capacity=memory]': '${memory}',
+                '[href="#/datastores"]': '${storage}',
+                '[href="#/cluster"]': 'panel-border'
+            };
+            const swatch = $('<span>').appendTo('body');
+            const matches = Object.entries(expected).every(([selector, token]) => {
+                const card = $('#dashboard-body .dash-kpi').filter(selector);
+                const color = swatch.css('color', 'var(--ps-' + token + ')').css('color');
+                return card.css('borderTopColor') === color && card.css('borderTopStyle') === 'solid';
+            });
+            swatch.remove();
+            return matches;
+        })()`);
+        await evaluate("location.hash = '#/dashboard'");
+        await checkDashboardCapacity();
+        await waitForBorders("ok", "ok", "ok");
+        await click("#polarstar-theme");
+        await waitFor("document.documentElement.dataset.theme === 'light'");
+        await waitForBorders("ok", "ok", "ok");
+        guests[2].maxCpu = 18;
+        guests[2].maxMem = 12 * 1024 ** 2;
+        datastores[0].allocation = 900;
+        datastores[1].allocation = 1800;
+        await click("#dashboard-refresh");
+        await waitFor("$('[data-capacity=vcpu] .dash-kpi-value').text() === '150%'");
+        await waitForBorders("danger", "info", "warn");
+        await check("CPU overcommit and memory allocation remain visible after refresh", `
+            $('[data-capacity=vcpu] .dash-kpi-meta').text() === '18 / 12' &&
+            $('[data-capacity=memory] .dash-kpi-value').text() === '50%' &&
+            $('[data-capacity=memory] .dash-kpi-meta').text() === '12.0 GiB / 24.0 GiB'`);
+        capacityUnavailable = true;
+        datastores.length = 0;
+        await click("#dashboard-refresh");
+        await waitFor("$('[data-capacity=vcpu]').attr('title') === 'Statistics unavailable'");
+        await waitForBorders("panel-border", "panel-border", "panel-border");
+        await check("missing facts hide percentages and partial totals", `
+            $('[data-capacity] .dash-kpi-value').text() === '——' &&
+            $('[data-capacity=vcpu] .dash-kpi-meta').text() === '18 / —' &&
+            $('[data-capacity=memory] .dash-kpi-meta').text() === '12.0 GiB / —'`);
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
+    if (process.argv.includes("--user-quota")) {
+        await evaluate("location.hash = '#/users'");
+        await waitFor("$('#display-table .js-user-row').length === 2");
+        await waitFor("$('#display-table .js-user-row:last .user-quota:first').text().includes('2 / 4')");
+        await check("PolarStar displays all three per-user limits and usage", `
+            $('#display-table .js-user-row:first .user-quota').toArray().every(td => td.textContent.trim() === '0 / Unlimited') &&
+            $('#display-table .js-user-row:last td').slice(-3).toArray().map(td => td.textContent.trim()).join() === '2 / 4,1.5 / 8,25 / 100'`);
+        await click('#display-table input[data=bob]');
+        await click('#users-content #edit');
+        await waitFor("$('#editUserModal.show [data-quota=diskGiB]').val() === '100'");
+        await send("Emulation.setDeviceMetricsOverride", {width:375,height:800,deviceScaleFactor:1,mobile:false},sessionId);
+        await check("all quota fields fit the narrow dialog", `(() => {
+            const modal = document.getElementById('editUserModal');
+            return modal.scrollWidth <= modal.clientWidth && [...modal.querySelectorAll('[data-quota]')].every(input =>
+                input.getBoundingClientRect().right <= innerWidth);
+        })()`);
+        await evaluate("$('#editUserModal [data-quota=vcpus]').val('1.5')");
+        await click('#editUserModal [name=finish-btn]');
+        assert.equal(count(requests, "PUT", "/api/user/bob"), 0);
+        await evaluate("$('#editUserModal [data-quota=vcpus]').val('6'); $('#editUserModal [data-quota=diskGiB]').val('')");
+        await click('#editUserModal [name=finish-btn]');
+        await waitFor("!$('#editUserModal:visible,.modal-backdrop').length");
+        const edit = requests.findLast(r => r.method === "PUT" && r.path === "/api/user/bob");
+        assert.deepEqual(JSON.parse(edit.body).quota, {vcpus:6, memoryGiB:8, diskGiB:0});
+        await click('#users-content #create');
+        await waitFor("$('#createUserModal.show [data-quota]').length === 3");
+        await evaluate(`$('#userName').val('alice'); $('#userPassword,#userRepeat').val('test-password');
+            $('#createUserModal [data-quota=memoryGiB]').val('12')`);
+        await click('#createUserModal [name=finish-btn]');
+        await waitFor("!$('#createUserModal:visible,.modal-backdrop').length");
+        const create = requests.findLast(r => r.method === "POST" && r.path === "/api/user");
+        assert.deepEqual(JSON.parse(create.body).quota, {vcpus:0, memoryGiB:12, diskGiB:0});
+        assert.equal(browserErrors, 0);
+        await evaluate("$.cookie('lang', 'zh-CN', {path:'/'})");
+        await send("Page.navigate", {url:guestUrl}, sessionId);
+        await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#table-body .js-row').length === 3");
+        await click("#polarstar-user");
+        await click("#polarstar-my-quota");
+        await waitFor("$('#polarstar-quota.show strong').length === 3");
+        const modalHeight = await evaluate("$('#polarstar-quota .modal-content')[0].offsetHeight");
+        await check("quota title and each resource have an icon", `
+            $('#polarstar-quota-title .bi-pie-chart').length === 1 &&
+            ['bi-cpu', 'bi-stack','bi-hdd'].every(icon =>
+                getComputedStyle(document.querySelector('#polarstar-quota .modal-body .' + icon), '::before').content !== 'none')`);
+        await check("guest sees only own resource usage", `
+            $('#polarstar-quota-title').text() === '我的配额' &&
+            $('#polarstar-quota strong').toArray().map(el => el.textContent).join() === '2 / 4,1.5 / 8,25 / 100' &&
+            $('#polarstar-quota progress').length === 3`);
+        quotaUnavailable = true;
+        await click("#polarstar-quota [data-refresh]");
+        await waitFor("$('#polarstar-quota strong:first').text() === '— / 4'");
+        await check("missing usage keeps limits without showing empty bars", "!$('#polarstar-quota progress').length");
+        assert.equal(await evaluate("$('#polarstar-quota .modal-content')[0].offsetHeight"), modalHeight);
+        quotaUnavailable = false;
+        await click("#polarstar-quota [data-refresh]");
+        await waitFor("$('#polarstar-quota progress').length === 3");
+        await check("refreshed usage fits the mobile dialog", `
+            !$('#polarstar-quota [role=status]').length &&
+            $('#polarstar-quota .modal-body')[0].scrollWidth <= $('#polarstar-quota .modal-body')[0].clientWidth`);
+        assert.equal(await evaluate("$('#polarstar-quota .modal-content')[0].offsetHeight"), modalHeight);
+        await send("Emulation.setDeviceMetricsOverride", {width:375,height:320,deviceScaleFactor:1,mobile:false},sessionId);
+        await check("on short screens only quota content scrolls", `
+            $('#polarstar-quota .modal-content')[0].offsetHeight < innerHeight &&
+            $('#polarstar-quota .modal-body').css('overflow-y') === 'auto' &&
+            $('#polarstar-quota .modal-body')[0].scrollHeight > $('#polarstar-quota .modal-body')[0].clientHeight`);
+        assert.ok(!requests.some(r => r.role === "guest" && r.path.split("?")[0] === "/api/v1/cluster/quotas"));
+        assert.equal(browserErrors, 0);
+        console.log("PASS create, edit, validate and clear per-user quotas");
+        break checks;
+    }
     if (process.argv.includes("--account-menu")) {
         const openAccount = async () => {
             await click("#polarstar-user");
@@ -2211,13 +2471,56 @@ checks: try {
         assert.equal(browserErrors, 0);
         break checks;
     }
+    if (process.argv.includes("--environment-overviews")) {
+        await evaluate("location.hash = '#/environments/shared'");
+        await waitFor("$('#env-parameters [data-summary-size]:first').text().includes('2 vCPU')");
+        await check("parameters preview the inherited disk, explicit opt-out, template and repository", `
+            $('#env-parameters .detail-summary-row').eq(0).text().includes('8 GiB') &&
+            $('#env-parameters .detail-summary-row').eq(1).text().includes('None') &&
+            ['ubuntu-24.04','git@example.org:app.git','app-net','10.16.0.0/24'].every(x => $('#env-parameters').text().includes(x)) &&
+            !$('#env-parameters').text().includes('Deployments')`);
+        for (const tab of ['instances', 'networks', 'project']) {
+            await click('[data-detail-tab=env-' + tab + '-tab]');
+            await waitFor(`$('#env-${tab}-pane.active:visible').length && $('#env-${tab}-tab:focus').length`);
+            await click('#env-overview-tab');
+        }
+        await evaluate("location.hash = '#/deployments/other/run-c'");
+        await waitFor("$('#deployment-status .detail-summary-row').length");
+        await check("the deployment overview shows actual placement, state, networks and expiry", `
+            $('#deployment-status .detail-summary-row .res-state').length === 2 &&
+            ['db-1', 'db-2', 'node-a', 'node-b', '10.77.0.3', 'k8s-net', '10.77.0.0/24'].every(x =>
+                $('#deployment-status .detail-summary-grid').text().includes(x)) &&
+            $('#deployment-status [data-expiry=soon]').length === 1`);
+        await click('#deployment-status [data-detail-tab=env-instances-tab]');
+        await evaluate("$('#deployment-search').val('db-2').trigger('input')");
+        await click('#env-overview-tab');
+        await click('#deployment-status [data-detail-tab=env-instances-tab]');
+        await check("returning from the overview preserves search", "$('#deployment-search').val() === 'db-2'");
+        environments[0].members.push(...Array.from({length: 4}, (_, i) => ({
+            name: 'member-' + i, instance: 'g-' + (i + 10), instanceName:'long'.repeat(40), node:'node-a', state:'ready'
+        })));
+        await click('#env-overview-tab');
+        await click('#refresh');
+        await waitFor("$('#deployment-status .detail-summary-more:visible').length");
+        await send("Emulation.setDeviceMetricsOverride", {width:375, height:800, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("large deployments keep four preview rows and fit a narrow screen", `
+            $('#deployment-status .detail-summary-group:first .detail-summary-row').length === 4 &&
+            $('#deployment-status .detail-summary-row').toArray().every(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth)`);
+        await click('.detail-summary-more');
+        await check("view all opens all six instances", "$('#env-instances-pane.active #deployment-instances tbody tr').length === 6");
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
     if (process.argv.includes("--deployment-search")) {
         environments[0].taskId = "ct-env-1";
         await evaluate("location.hash = '#/deployments/other/run-c'");
         await waitFor("$('#env-task-state').text() === 'Completed · done (100%)'");
-        await check("instance search sits between the heading and the table", `
-            $('.card-header + .deployment-toolbar #deployment-search').length === 1 &&
-            $('.deployment-toolbar').prev()[0].getBoundingClientRect().bottom <= $('#deployment-search')[0].getBoundingClientRect().top &&
+        await check("overview is the default deployment tab", `
+            $('#deployment-status:visible').length === 1 && !$('#deployment-instances:visible').length`);
+        await click("#env-instances-tab");
+        await check("instance search sits between the tabs and the table", `
+            $('#env-instances-pane.active #deployment-search:visible').length === 1 &&
+            $('#env-detail-tabs')[0].getBoundingClientRect().bottom <= $('#deployment-search')[0].getBoundingClientRect().top &&
             $('#deployment-search')[0].getBoundingClientRect().bottom <= $('#deployment-instances table')[0].getBoundingClientRect().top`);
         const search = text => evaluate(`$('#deployment-search').val(${JSON.stringify(text)}).trigger('input')`);
         for (const term of ["DB-2", "node-b", "10.77.0.3", "running", "g-4"]) {
@@ -2264,6 +2567,7 @@ checks: try {
             await waitFor("!$('#catalog-detail-modal, .modal-backdrop').length");
             assert.equal(await evaluate("location.hash"), hash);
         };
+        await click("#env-overview-tab");
         await openTask("#env-task-state", "#/deployments/other/run-c");
         await check("closing the dialog keeps the filter, selection and focus", `
             $('#deployment-search').val() === 'db-2' && $('[data-log-select]:checked').length === 1 &&
@@ -2272,14 +2576,15 @@ checks: try {
         await waitFor("$('#table-body [data-deployment-task]').length === 3");
         await openTask("#table-body [data-deployment-task]", "#/deployments");
         await evaluate("location.hash = '#/environments/shared'");
-        await waitFor("$('[data-deployment=run-a] [data-deployment-task]').length === 1");
-        await openTask("[data-deployment=run-a] [data-deployment-task]", "#/environments/shared");
+        await waitFor("$('#env-parameters').length");
+        await check("parameters omit deployment tasks", "!$('[data-deployment-task]').length");
         await send("Page.navigate", {url: new URL("/guest/#/deployments/other/run-c", url).href}, sessionId);
         await waitFor("$('#polarstar-user-name').text() === 'guest' && $('#env-task-state').text().includes('100%')");
         await openTask("#env-task-state", "#/deployments/other/run-c");
         await evaluate("location.hash = '#/deployments/shared/run-a'");
         await waitFor("$('#env-title').text() === 'run-a' && $('#env-task-state').length");
         await check("guest cannot open another owner's task", "!$('[data-deployment-task]').length");
+        await click("#env-instances-tab");
         environments[0].members = [];
         await click("#refresh");
         await waitFor("$('[data-member-empty]:visible').length && !$('#deployment-instances tbody tr').length");
@@ -2299,6 +2604,7 @@ checks: try {
         const power = () => requests.filter(r => r.path.endsWith("/run-c/power") && r.method === "POST");
         await evaluate("location.hash = '#/deployments/other/run-c'");
         await waitFor("$('[data-log-select]').length === 2");
+        await click("#env-instances-tab");
         await click("[data-log-select]");
         await check("all three power actions appear alongside log download above the table", `
             $('.deployment-toolbar:has([data-log-batch]:visible) + #deployment-instances').length === 1 &&
@@ -2347,6 +2653,7 @@ checks: try {
             $('[data-member-power]:disabled').length === 2 && $('[data-download-logs]').is(':enabled')`);
         await send("Page.navigate", {url:new URL("/reader#/deployments/shared/run-a",url).href},sessionId);
         await waitFor("$('#env-title').text() === 'run-a' && $('[data-log-select]').length");
+        await click("#env-instances-tab");
         await click("[data-log-select]");
         await check("read-only users may download logs without power controls", `
             !$('[data-member-power]').length && $('[data-download-logs]').is(':visible')`);
@@ -2358,11 +2665,14 @@ checks: try {
         environments[0].members.push({name:"gone", instance:"g-7", state:"deleted"});
         await evaluate("location.hash = '#/deployments/other/run-c'");
         await waitFor("$('#deployment-instances [data-member-log]').length === 2");
-        await check("one project card contains deployment and automation fields with the inherited key", `
+        await click("#env-project-tab");
+        await check("the project tab combines deployment and automation fields with the inherited key", `
+            $('#env-project:visible').length === 1 &&
             $('#env-project dl').length === 2 && $('#env-project h4').text() === 'Automation repository' &&
             $('#env-project dl:first').text().includes('/srv/app') &&
             ['https://example.org/automation.git','qa','ops','ci-key'].every(s => $('#env-project dl:last').text().includes(s)) &&
             !$('#env-body > .card > .card-header:contains("Automation repository")').length`);
+        await click("#env-instances-tab");
         await check("only accessible instances can be selected and the batch bar starts hidden", `
             $('[data-log-select]').length === 2 && !$('#deployment-instances tr:last input').length &&
             !$('[data-log-batch]').is(':visible') && $('[data-download-logs]').is(':disabled')`);
@@ -3142,6 +3452,26 @@ checks: try {
                 })()`);
             }
         }
+        for (const [route, id] of [
+            ["cluster/node-a", "node-storage"],
+            ["guests/node-a/g-9", "guest-disks"],
+            ["deployments/other/run-c", "env-instances"],
+            ["environments/shared", "env-networks"],
+        ]) {
+            const tab = "#" + id + "-tab";
+            await evaluate(`location.hash = '#/${route}'`);
+            await waitFor(`$('${tab}:visible').length`);
+            await click(tab);
+            const active = `$('${tab}.active[aria-selected=true]').length &&
+                document.getElementById($('${tab}').attr('aria-controls')).classList.contains('active')`;
+            await waitFor(active);
+            await send("Page.reload", {}, sessionId);
+            await new Promise(done => setTimeout(done, 250));
+            await waitFor(active);
+            await check(route + " restores its selected tab and pane after reload", `
+                location.hash === '#/${route}' &&
+                document.getElementById($('${tab}').attr('aria-controls')).getClientRects().length > 0`);
+        }
         const listFrame = selector => evaluate(`(() => {
             const frame = document.querySelector('${selector} > .card-body-tbl');
             const card = frame.closest('.card');
@@ -3335,8 +3665,10 @@ checks: try {
         await evaluate("$('#filter').val('').trigger('input')");
         await click("#environment-tabs [data-tab=environments]");
         await waitFor("$('#table-body tr[data-name=shared]').length === 1");
-        await check("parameters list has a visibility column", `
-            $('#page-card thead th').length === 11 && $('#page-card thead').text().includes('Visibility') &&
+        await check("parameters list shows visibility and omits deployment counts", `
+            $('#page-card thead th').length === 10 && $('#page-card thead').text().includes('Visibility') &&
+            !$('#page-card thead').text().includes('Deployments') &&
+            $('#table-body [data-name=shared] td').length === 10 &&
             $('#table-body [data-name=shared] .badge').text() === 'Private'`);
         const shareRow = "#table-body [data-name=shared] [data-action=visibility]";
         await click(shareRow);
@@ -3541,9 +3873,10 @@ checks: try {
         await waitFor(`$('#table-body a[href="#/environments/shared"]').length === 1`);
         await click('#table-body a[href="#/environments/shared"]');
         await waitFor("$('#env-actions [data-action=deploy]').length");
-        await check("public parameters keep each deployment's own visibility", `
+        assert.equal(count(requests, "GET", "/envs/shared/deployments"), 0);
+        await check("public parameters show their own visibility without deployments", `
             $('#env-parameters .badge').text() === 'Public' && $('#env-actions [data-action=visibility]').length &&
-            $('[data-deployment=run-a] .badge').text() === 'Private' && $('[data-deployment=run-b] .badge').text() === 'Public'`);
+            $('#env-parameters .res-metric').length === 3 && !$('#env-body').text().includes('Deployments')`);
         await check("dark Deploy and Clone are neutral and Delete stays distinct", `
             ['deploy', 'clone'].every(action => $('#env-actions [data-action='+action+']').css('background-color') ===
                 $('#refresh').css('background-color')) &&
@@ -3551,11 +3884,14 @@ checks: try {
         await waitFor("$('#env-parameter-instances [data-instance-size]').first().text().includes('2 vCPU')");
         await check("template resources show memory, image and minimum disk", `
             ['2 GiB','ubuntu','10GiB'].every(x => $('#env-parameter-instances [data-instance-size]').first().text().includes(x))`);
-        await check("environment detail cards group each heading with its content", `
-            $('#env-body > section.env-detail-card > h3.card-header').toArray().map(el => el.textContent).join('|') ===
-                'Overview|Instances|Environment networks|Project|Deployments' &&
-            $('#env-body > section.env-detail-card').toArray().every(el =>
-                el.querySelector(':scope > .card-body') && parseFloat(getComputedStyle(el).borderTopWidth) > 0)`);
+        await check("parameter details have only the relevant guest-style tabs", `
+            $('#env-detail-tabs [role=tab]').toArray().map(el => el.textContent.trim()).join('|') ===
+                'Overview|Instances|Networks|Project' &&
+            $('#env-overview-pane.active #env-parameters:visible').length && !$('#env-detail-content .card').length`);
+        await click("#env-networks-tab");
+        await click("#refresh");
+        await waitFor("$('#env-networks-tab[aria-selected=true]').length && $('#env-parameter-networks:visible').length");
+        await check("only the selected parameter pane is visible", "$('#env-detail-content [role=tabpanel]:visible').length === 1");
         await check("configuration details show lifetime, disk inheritance and networks without a runtime task", `
             $('#env-subtitle').text() === 'Environment Parameters' &&
             $('#env-parameters').text().includes('4h') && !$('#env-task-state').length &&
@@ -3575,6 +3911,7 @@ checks: try {
             return JSON.parse(requests.findLast(r => r.method === "POST" && r.path.endsWith("/deployments")).body);
         };
         await openPlacement();
+        assert.equal(count(requests, "GET", "/envs/shared/deployments"), 1);
         await check("a deployment from public parameters defaults to private with no reader", `
             $('#deploy-visibility').val() === 'private' && !$('#deploy-shared-to').val() &&
             $('#deploy-shared-to option[value=bob]').length === 1`);
@@ -3722,9 +4059,10 @@ checks: try {
         await check("deployment details lead with runtime data and identify the source revision", `
             $('#env-subtitle').text() === 'Deployment · other · v3' &&
             !$('#env-parameters,#env-body [data-deployment]').length &&
-            $('#env-body > section.env-detail-card > h3.card-header, #env-body > section.env-detail-card > .card-header > h3').toArray().map(el => el.textContent).join('|') ===
-                'Deployment status|Deployed instances|Allocated networks|Deployed project' &&
+            $('#env-detail-tabs [role=tab]').toArray().map(el => el.textContent.trim()).join('|') ===
+                'Overview|Instances|Networks|Project' && $('#deployment-status:visible').length &&
             ['t-1','2 / 2','node-a, node-b'].every(v => $('#deployment-status').text().includes(v))`);
+        await click("#env-instances-tab");
         await check("deployment rows expose actual placement, IP, state and bootstrap logs", `
             $('#deployment-instances a[href="#/guests/node-b/g-4"]').text() === 'db-2' &&
             $('#deployment-instances [data-member-log]').length === 2 &&
@@ -3892,10 +4230,10 @@ checks: try {
         await check("cancel keeps the deployment and the configuration", `
             $('#env-title').text() === 'run-c' && $('#env-subtitle a').text() === 'other'`);
         await click("#env-subtitle a");
-        await waitFor("$('#env-title').text() === 'other' && $('#env-body [data-deployment]').length === 1");
-        await check("configuration links back to its deployment", `
+        await waitFor("$('#env-title').text() === 'other' && $('#env-parameters').length");
+        await check("the source link opens parameters without deployment history", `
             $('[data-tab=environments]').attr('aria-current') === 'page' &&
-            $('#env-body a[href="#/deployments/other/run-c"]').length === 1`);
+            !$('#env-body a[href^="#/deployments/"]').length`);
         await click("#env-actions [data-action=clone]");
         await waitFor("$('#environment-clone-modal.show').is(':visible')");
         await check("cloning a manifest-backed environment uses the server copy", `
@@ -3905,9 +4243,10 @@ checks: try {
         assert.equal(count(requests, "POST", "/cluster/envs/other/clone"), 1);
         await send("Emulation.setDeviceMetricsOverride",
             {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
-        await check("detail cards fit the viewport while wide tables scroll inside them", `
-            $('#env-body > .env-detail-card').length === 3 &&
-            $('#env-body > .env-detail-card').toArray().every(el => el.getBoundingClientRect().right <= innerWidth) &&
+        await click("#env-instances-tab");
+        await check("detail tabs fit the viewport while wide tables scroll inside them", `
+            $('#env-detail-tabs [role=tab]').length === 2 &&
+            $('#env-detail-tabs [role=tab], #env-detail-content').toArray().every(el => el.getBoundingClientRect().right <= innerWidth) &&
             $('#env-parameter-instances').css('overflow-x') === 'auto' &&
             $('#env-parameter-instances')[0].scrollWidth > $('#env-parameter-instances')[0].clientWidth`);
         await openPlacement();
@@ -3958,7 +4297,7 @@ checks: try {
         await check("a read-only deep link selects Environments without write actions", `
             $('#polarstar-tabs [data-tab=environments]').attr('aria-current') === 'page' &&
             $('#env-subtitle').text() === 'Deployment · shared · v1' &&
-            !$('#env-actions, [data-deployment-action], [data-member-ssh]').length`);
+            !$('#env-actions, [data-member-ssh]').length`);
         await click("#deployment-instances [data-member-log]");
         await waitFor("$('#envLogModal.show').length");
         await check("read-only logs omit SSH access", "!$('#envLogModal [data-member-view=ssh], #envLogModal [data-member-ssh]').length");
@@ -3970,7 +4309,7 @@ checks: try {
         await waitFor("$('#table-body tr[data-name=shared]').length");
         await check("read-only users cannot import parameters or change visibility", `
             !$('#env-import, #table-body [data-action=visibility]').length &&
-            $('#page-card thead th').length === 10 && $('#table-body [data-name=shared] .badge').text() === 'Public'`);
+            $('#page-card thead th').length === 9 && $('#table-body [data-name=shared] .badge').text() === 'Public'`);
         await send("Page.navigate", {url: new URL("/reader#/environments/shared", url).href}, sessionId);
         await waitFor("$('#env-title').text() === 'shared' && $('#env-parameter-instances').length");
         await check("read-only users cannot deploy public parameters", "!$('#env-actions').length");
@@ -4656,11 +4995,10 @@ checks: try {
         $('#polarstar-tabs .polarstar-tab').first().attr('data-tab') === 'dashboard' &&
         $('#polarstar-tabs .polarstar-tab[data-tab=dashboard]').hasClass('active') &&
         $('#dashboard-body .dash-kpi').length === 8`);
+    await checkDashboardCapacity();
     await check("Dashboard KPIs aggregate nodes, guests, CPU, memory, storage and catalog", `
         $('#dashboard-body .dash-kpi').eq(0).find('.dash-kpi-value').text().trim() === '2/2' &&
         $('#dashboard-body .dash-kpi').eq(1).find('.dash-kpi-value').text().trim() === '1/3' &&
-        $('#dashboard-body .dash-kpi').eq(2).find('.dash-kpi-value').text().trim() === '8' &&
-        $('#dashboard-body .dash-kpi').eq(3).find('.dash-kpi-value').text().trim() === '7.0 MiB' &&
         $('#dashboard-body .dash-kpi').eq(4).find('.dash-kpi-value').text().trim() === '37%' &&
         $('#dashboard-body .dash-kpi').eq(5).find('.dash-kpi-value').text().trim() === '1/2' &&
         $('#dashboard-body .dash-kpi').eq(6).find('.dash-kpi-value').text().trim() === '3' &&
@@ -4742,62 +5080,7 @@ checks: try {
         $('#node-body tr[data-name=node-a] .node-labels').text().includes('gpu=a100') &&
         $('#node-body tr[data-name=node-b] .node-labels').text().trim() === '—'`);
 
-    // A node name opens the dedicated detail page with the same overview +
-    // metric-card + fact-card layout as env detail.
-    await click('#node-body tr[data-name=node-a] .js-node-detail');
-    await waitFor("location.hash === '#/cluster/node-a' && " +
-        "$('#node-page-title').text() === 'node-a' && " +
-        "$('#node-page-body').text().includes('site=lab')");
-    await check("node detail page reuses the env-detail overview and cards", `
-        document.title.includes('node-a') &&
-        $('#node-detail-modal').length === 0 &&
-        $('#node-detail-page').length === 1 &&
-        $('#node-page-body .res-overview').length === 5 &&
-        $('#node-page-body .res-facts').length === 4 &&
-        $('#node-page-body > section.card > h3.card-header').toArray()
-            .map(el => $(el).clone().children().remove().end().text().trim()).join('|') ===
-            'Overview|Registration|Runtime|Labels & capabilities|Storage' &&
-        $('#node-page-body .res-metrics .res-metric').length === 4 &&
-        getComputedStyle(document.querySelector('#node-detail-page .card-body')).maxHeight === 'none' &&
-        getComputedStyle(document.querySelector('#node-detail-page .res-facts')).display === 'grid' &&
-        getComputedStyle(document.querySelector('#node-detail-page .res-facts')).gridTemplateColumns.split(' ').length >= 2 &&
-        $('#node-page-body > .card').toArray().every(el =>
-            parseFloat(getComputedStyle(el).borderTopWidth) > 0 && el.querySelector(':scope > .card-body')) &&
-        $('#node-page-body .res-fact').length >= 15 &&
-        $('#node-page-title').text() === 'node-a' &&
-        $('#node-page-body').text().includes('site=lab') &&
-        $('#node-page-body').text().includes('gpu=a100') &&
-        $('#node-page-body').text().includes('aarch64') &&
-        $('#node-page-body').text().includes('8 cores') &&
-        $('#node-page-body').text().includes('16 threads') &&
-        $('#node-page-body').text().includes('28.70%') &&
-        $('#node-page-body').text().includes('62.50%') &&
-        $('#node-page-body .node-store-name').length === 2 &&
-        $('#node-page-body .node-store-name').css('text-transform') === 'none' &&
-        $('#node-page-body .node-store-name:first').text() === 'datastore@01' &&
-        $('#node-page-body .node-store-name').first().next().text() === '200 / 500 GiB' &&
-        $('#node-page-body .node-store-name').last().next().text() === '240 / 300 GiB' &&
-        $('#refresh').length === 1 &&
-        $('#node-detail-page a[href="#/cluster"]').length === 1`);
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "GET", "/api/v1/nodes/node-a/facts");
-        await click("#refresh");
-        await waitRequests((items) => count(items, "GET", "/api/v1/nodes/node-a/facts") > before,
-            "node detail refresh");
-        await waitFor("location.hash === '#/cluster/node-a' && " +
-            "$('#node-page-body').text().includes('site=lab') && " +
-            "$('#node-page-body .res-facts').length === 4");
-    }
-    await send("Emulation.setDeviceMetricsOverride",
-        {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
-    await check("node detail cards fit narrow screens after refresh", `
-        $('#node-page-body > .card').length === 5 &&
-        $('#node-page-body > .card').toArray().every(card =>
-            card.getBoundingClientRect().right <= innerWidth && card.scrollWidth <= card.clientWidth) &&
-        getComputedStyle(document.querySelector('#node-page-body .res-facts')).gridTemplateColumns.split(' ').length === 1`);
-    await send("Emulation.setDeviceMetricsOverride",
-        {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+    await checkNodeInfo();
     await evaluate("location.hash = '#/cluster'");
     await waitFor("$('#node-body .js-node-row').length === 2");
 
@@ -4894,18 +5177,18 @@ checks: try {
         $('#create-guest-node').val() === 'node-a' &&
         $('#create-guest-template').val() === 'ubuntu-24.04' &&
         $('#create-guest-cpu').val() === '2' &&
-        $('#create-guest-memory').val() === '2048' &&
+        $('#create-guest-memory').val() === '2' &&
         $('#create-guest-start').prop('checked') === true &&
         $('#create-modal [name=finish-btn]').prop('disabled') === false`);
     await evaluate("$('#create-guest-node').val('node-b').trigger('change')");
     await waitFor("$('#create-guest-template').val() === 'rocky-9' && " +
-        "$('#create-guest-cpu').val() === '4' && $('#create-guest-memory').val() === '4096'");
+        "$('#create-guest-cpu').val() === '4' && $('#create-guest-memory').val() === '4'");
     await check("switching the node reloads that node's template and defaults", `
         $('#create-guest-template option').length === 1`);
     await evaluate(`$('#create-guest-name').val('web-2');
         $('#create-guest-owner').val('alice');
         $('#create-guest-cpu').val('4');
-        $('#create-guest-memory').val('4096');
+        $('#create-guest-memory').val('4');
         $('#create-guest-start').prop('checked', true)`);
     {
         const listBefore = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
@@ -5602,7 +5885,7 @@ checks: try {
         getComputedStyle(document.querySelector('#env-body .res-facts .res-fact')).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
         $('#env-body .res-fact').length >= 9 &&
         $('#env-body').text().includes('/srv/app') &&
-        $('#env-body h3').map((i, el) => $(el).text()).get().includes('Instances') &&
+        $('#env-instances-tab').text().trim() === 'Instances' &&
         $('#env-body table thead th').map((i, el) => $(el).text()).get().join('|') ===
             'Name|Node|Template|Clone mode|State|Networks|Instance' &&
         $('#env-body table a[href="#/guests/node-a/g-1"]').text().trim() === 'db-1' &&
@@ -8257,28 +8540,7 @@ checks: try {
         $('#node-body').text().includes('4 / 8') &&
         $('#node-filter').length === 1 &&
         $('#node-body tr[data-name=node-a] .js-node-detail').length === 1`);
-    await click('#node-body tr[data-name=node-a] .js-node-detail');
-    await waitFor("location.hash === '#/cluster/node-a' && " +
-        "$('#node-page-title').text() === 'node-a' && " +
-        "$('#node-page-body').text().includes('site=lab')");
-    await check("guest can open the env-style node detail page with labels and facts", `
-        $('#node-detail-page').length === 1 &&
-        $('#node-detail-modal').length === 0 &&
-        $('#node-page-body .res-overview').length === 5 &&
-        $('#node-page-body .res-facts').length === 4 &&
-        $('#node-page-body h3').map((i, el) => $(el).text()).get().includes('Registration') &&
-        $('#node-page-body > .card > .card-header').length === 5 &&
-        $('#node-page-body .card-header:last').text().includes('Storage') &&
-        getComputedStyle(document.querySelector('#node-detail-page .res-facts')).display === 'grid' &&
-        $('#node-page-body .res-fact').length >= 15 &&
-        $('#node-page-title').text() === 'node-a' &&
-        $('#node-page-body').text().includes('site=lab') &&
-        $('#node-page-body').text().includes('gpu=a100') &&
-        $('#node-page-body').text().includes('aarch64') &&
-        $('#node-page-body').text().includes('28.70%') &&
-        $('#node-page-body').text().includes('62.50%') &&
-        $('#refresh').length === 1 &&
-        $('#node-detail-page a[href="#/cluster"]').length === 1`);
+    await checkNodeInfo();
     await evaluate("location.hash = '#/cluster'");
     await waitFor("$('#node-body .js-node-row').length === 2");
     await evaluate("$('#node-filter').val('gpu=a100').trigger('input')");

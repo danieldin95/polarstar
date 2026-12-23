@@ -31,9 +31,11 @@ func imageGuardStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
+const defaultGuestStore = "datastore@01"
+
 func datastoreForGuest(id string) (*storage.Pool, error) {
 	if id == "" {
-		id = "datastore@01"
+		id = defaultGuestStore
 	}
 	pool, err := storage.LookupPoolByUUIDOrName(id)
 	if err != nil {

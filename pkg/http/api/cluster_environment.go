@@ -100,6 +100,14 @@ func (Cluster) createClusterDeployment(w http.ResponseWriter, r *http.Request, u
 	record.EnvRevision = definition.Revision
 	record.Source = source
 	record.Public, record.SharedTo = public, sharedTo
+	release, ok := admitMembers(w, r, record.Owner, record.Members)
+	if !ok {
+		if record.SharedNetwork != "" {
+			_ = releaseClusterEnvironmentIPs(record)
+		}
+		return
+	}
+	defer release()
 	created := task.CreatePrefix("ct-", "cluster.environment.create", user.Name)
 	task.Update(created.Id, func(item *task.Task) { item.Target = record.Name })
 	record.TaskID = created.Id
@@ -1057,6 +1065,11 @@ func (Cluster) RetryClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		networks[i].VNI = vni
 		reserved = append(reserved, vni)
 	}
+	release, ok := admitMembers(w, r, current.Owner, members)
+	if !ok {
+		return
+	}
+	defer release()
 	// A shared VXLAN network releases the member addresses together with the
 	// failed members, so reserve them again before the create task starts.
 	if current.SharedNetwork != "" {

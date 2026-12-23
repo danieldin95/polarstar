@@ -719,6 +719,22 @@ func applyTemplate(conf *schema.Instance) (int, string, error) {
 	return applyGuestImage(conf, image, template)
 }
 
+// Keep PolarStar quota admission and node creation on the same sizing defaults.
+func applyGuestSizing(conf *schema.Instance, template schema.Template) {
+	if conf.MaxCpu == 0 {
+		conf.MaxCpu = template.DefaultCpu
+	}
+	if conf.MaxCpu == 0 {
+		conf.MaxCpu = 2
+	}
+	if conf.MaxMem == 0 {
+		conf.MaxMem = uint64(template.DefaultMem) * 1024
+	}
+	if conf.MaxMem == 0 {
+		conf.MaxMem = 2 * 1024 * 1024
+	}
+}
+
 func applyGuestImage(conf *schema.Instance, image schema.Image, template schema.Template) (int, string, error) {
 	arch, code, err := checkImageArch(conf.Arch, image)
 	if err != nil {
@@ -738,18 +754,7 @@ func applyGuestImage(conf *schema.Instance, image schema.Image, template schema.
 	if conf.Family == "" {
 		conf.Family = template.OsFamily
 	}
-	if conf.MaxCpu == 0 {
-		conf.MaxCpu = template.DefaultCpu
-	}
-	if conf.MaxCpu == 0 {
-		conf.MaxCpu = 2
-	}
-	if conf.MaxMem == 0 {
-		conf.MaxMem = uint64(template.DefaultMem) * 1024
-	}
-	if conf.MaxMem == 0 {
-		conf.MaxMem = 2 * 1024 * 1024
-	}
+	applyGuestSizing(conf, template)
 	if template.ConsolePasswordHash != "" && conf.CloudInit == nil {
 		conf.CloudInit = &schema.CloudInit{}
 	}

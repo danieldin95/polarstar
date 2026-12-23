@@ -48,7 +48,7 @@ function nodeStateLabel(state) {
     return label === key ? (state || "—") : label;
 }
 
-// Utilization cells: under 50% green, 50-70% blue, 70-90% yellow, above 90% red.
+// Utilization cells and card borders share the same thresholds.
 function utilizationTone(value) {
     if (!Number.isFinite(value)) {
         return "";
@@ -154,7 +154,9 @@ export class Dashboard extends Container {
         $(this.id("#dashboard-updated")).text(I18N.i("loading") + "...");
         Promise.all([
             this.request((done, fail) => this.api.nodes(done, fail)),
-            Permission.canReadGuests() ? this.request((done, fail) => this.api.instances(done, fail)) : {},
+            // A normal list may return an over-age snapshot while refreshing
+            // in the background. Pair current running allocations with node facts.
+            Permission.canReadGuests() ? this.request((done, fail) => this.api.instances(done, fail, {fresh: true})) : {},
             Permission.canReadNetworks() ? this.request((done, fail) => this.api.networks(done, fail)) : {},
             this.request((done, fail) => this.api.datastores(done, fail)),
             Permission.canReadCatalog() ? this.request((done, fail) => this.api.templates({limit: 1000}, done, fail)) : {},
@@ -168,7 +170,7 @@ export class Dashboard extends Container {
                 nodes, instances, networks, datastores, templates, images, deployments,
             });
             this.renderView(view);
-            this.loadNodeUtilization(seq);
+            this.loadNodeUtilization(seq, view);
             this.loadRunningGuestUsage(seq, view.runningGuests, view.guestUsagePartial);
             $(this.id("#dashboard-updated")).text(`${I18N.i("updated")} ${formatClock(new Date())}`);
             this.schedule();
@@ -185,30 +187,48 @@ export class Dashboard extends Container {
         });
     }
 
-    loadNodeUtilization(seq) {
-        $(this.id("#dashboard-nodes tr[data-node]")).each((_, element) => {
-            const row = $(element);
-            if (["disabled", "legacy"].includes(row.attr("data-state"))) {
-                return;
+    async loadNodeUtilization(seq, view) {
+        const rows = $(this.id("#dashboard-nodes tr[data-node]")).toArray()
+            .filter(row => !["disabled", "legacy"].includes(row.dataset.state));
+        const snapshots = await Promise.all(rows.map(async element => {
+            const facts = await this.request((done, fail) => this.api.nodeFacts(element.dataset.node, done, fail));
+            if (!this.alive || seq !== this.seq || !facts) {
+                return null;
             }
-            this.api.nodeFacts(row.attr("data-node"), (facts) => {
-                if (!this.alive || seq !== this.seq || !facts) {
-                    return;
-                }
-                const cpu = facts.cpu || {};
-                const cpuUsage = cpu.utilSampledAt || cpu.utilPercent > 0 ? cpu.utilPercent : null;
-                const memoryUsage = memoryUtilization(facts.memory || {});
-                const diskUsage = diskUtilization(facts.storage);
-                const setCell = (selector, value) => {
-                    row.find(selector).text(utilizationText(value))
-                        .removeClass("is-ok is-warn is-crit")
-                        .addClass(utilizationTone(value));
-                };
-                setCell("[data-utilization=cpu]", cpuUsage);
-                setCell("[data-utilization=memory]", memoryUsage);
-                setCell("[data-utilization=disk]", diskUsage);
-            }, () => {});
-        });
+            const cpu = facts.cpu || {};
+            const setCell = (key, value) => {
+                $(element).find(`[data-utilization=${key}]`).text(utilizationText(value))
+                    .removeClass("is-ok is-info is-warn is-crit")
+                    .addClass(utilizationTone(value));
+            };
+            setCell("cpu", cpu.utilSampledAt || cpu.utilPercent > 0 ? cpu.utilPercent : null);
+            setCell("memory", memoryUtilization(facts.memory || {}));
+            setCell("disk", diskUtilization(facts.storage));
+            return facts;
+        }));
+        if (!this.alive || seq !== this.seq) {
+            return;
+        }
+        // Reuse the node health reads. Missing capacity must not inflate the
+        // percentage by dropping a node from only the denominator.
+        const total = get => {
+            const values = snapshots.map(get);
+            return view.nodesComplete && values.length && values.every(value => Number.isFinite(value) && value > 0)
+                ? values.reduce((sum, value) => sum + value, 0) : null;
+        };
+        const update = (key, running, capacity, format) => {
+            const card = $(this.id(`[data-capacity=${key}]`));
+            const complete = running != null && capacity != null;
+            // Unlike datastore utilization, running allocations can exceed capacity.
+            const pct = complete ? 100 * running / capacity : null;
+            const rounded = complete ? Math.round(pct) : null;
+            card.removeClass("is-ok is-info is-warn is-crit").addClass(utilizationTone(rounded));
+            card.find(".dash-kpi-value").text(pct == null ? "—" : `${pct > 0 && pct < 1 ? "<1" : rounded}%`);
+            card.find(".dash-kpi-meta").text(`${running == null ? "—" : format(running)} / ${capacity == null ? "—" : format(capacity)}`);
+            card.attr("title", I18N.i(complete ? "running vs node total" : "statistics unavailable"));
+        };
+        update("vcpu", view.cpuRunning, total(f => Number(f?.cpu?.cores) || Number(f?.cpu?.threads)), String);
+        update("memory", view.memoryRunning, total(f => Number(f?.memory?.totalMiB) * 1024 * 1024), sizeText);
     }
 
     async loadRunningGuestUsage(seq, guests, partial) {
@@ -272,11 +292,22 @@ export class Dashboard extends Container {
         }
         const running = instances.filter((guest) =>
             String((guest && guest.state) || "").toLowerCase() === "running");
-        const allocated = instances.reduce((sum, guest) => sum + (Number(guest && guest.maxCpu) || 0), 0);
-        const allocatedRunning = running.reduce((sum, guest) => sum + (Number(guest && guest.maxCpu) || 0), 0);
-        // The instance API reports memory in KiB; sizeText works on bytes.
-        const memory = instances.reduce((sum, guest) => sum + (Number(guest && guest.maxMem) || 0), 0) * 1024;
-        const memoryRunning = running.reduce((sum, guest) => sum + (Number(guest && guest.maxMem) || 0), 0) * 1024;
+        const eligible = new Set(nodeItems.filter(node =>
+            !["disabled", "legacy"].includes(String(node.status?.state).toLowerCase())).map(node => node.name));
+        const active = running.filter(guest => eligible.has(guest.node));
+        const nodesComplete = !!data.nodes && totalOf(data.nodes) === nodeItems.length &&
+            !data.nodes.metadata?.partial && !data.nodes.metadata?.stale;
+        const guestUsagePartial = !data.instances || !!data.instances.metadata?.partial || !!data.instances.metadata?.stale ||
+            totalOf(data.instances) > instances.length;
+        const runningTotal = (field, unit) => {
+            if (!nodesComplete || guestUsagePartial || !Permission.canReadGuests() || !eligible.size ||
+                active.some(guest => !(Number(guest[field]) > 0))) {
+                return null;
+            }
+            return active.reduce((sum, guest) => sum + Number(guest[field]) * unit, 0);
+        };
+        const cpuRunning = runningTotal("maxCpu", 1);
+        const memoryRunning = runningTotal("maxMem", 1024); // KiB to bytes
 
         const nodes = nodeItems.map((node) => {
             const status = (node && node.status) || {};
@@ -294,8 +325,7 @@ export class Dashboard extends Container {
             };
         });
         const ready = nodes.filter((node) => node.state === "ready").length;
-        const allNodesReady = ready > 0 && ready === nodes.length && ready === totalOf(data.nodes) &&
-            !data.nodes.metadata?.partial && !data.nodes.metadata?.stale;
+        const allNodesReady = nodesComplete && ready > 0 && ready === nodes.length;
 
         let capacity = 0;
         let used = 0;
@@ -334,17 +364,16 @@ export class Dashboard extends Container {
             },
             {
                 label: "vcpu", icon: "bi-cpu", href: "#/guests",
-                value: String(allocated), suffix: "",
-                meta: `${allocatedRunning} ${I18N.i("running")} · ${percent(allocatedRunning, allocated)}%`,
+                capacity: "vcpu", value: "—", meta: `${cpuRunning ?? "—"} / —`,
             },
             {
                 label: "memory", icon: "bi-stack", href: "#/guests",
-                value: sizeText(memory), suffix: "",
-                meta: `${sizeText(memoryRunning)} ${I18N.i("running")} · ${percent(memoryRunning, memory)}%`,
+                capacity: "memory", value: "—", meta: `${memoryRunning == null ? "—" : sizeText(memoryRunning)} / —`,
             },
             {
                 label: "tab datastores", icon: "bi-hdd-stack", href: "#/datastores",
                 value: `${datastorePct}%`, suffix: "",
+                tone: capacity > 0 ? utilizationTone(datastorePct) : "",
                 meta: `${sizeText(used)} / ${sizeText(capacity)}`,
             },
             {
@@ -364,8 +393,6 @@ export class Dashboard extends Container {
             },
         ];
 
-        const guestUsagePartial = !data.instances || Boolean(data.instances.metadata?.partial) ||
-            totalOf(data.instances) > instances.length;
         const runningGuests = running.map((guest) => ({
             name: guest.name || guest.uuid || "—",
             node: guest.node || "",
@@ -386,7 +413,8 @@ export class Dashboard extends Container {
             available: !!data.deployments, total: runs.length,
             states: Object.entries(counts).map(([label, count]) => ({label, count})),
         };
-        return {cards, nodes, allNodesReady, runningGuests, guestUsagePartial, datastores, deployments};
+        return {cards, nodes, nodesComplete, allNodesReady, runningGuests, guestUsagePartial,
+            cpuRunning, memoryRunning, datastores, deployments};
     }
 
     renderView(view) {
@@ -397,7 +425,7 @@ export class Dashboard extends Container {
         return `
         <section class="dash-kpis" aria-label="{{'resources' | i}}">
             {{each cards card}}
-            <a class="dash-kpi{{if card.healthy}} is-healthy{{/if}}" href="{{card.href}}">
+            <a class="dash-kpi{{if card.healthy}} is-healthy{{/if}}{{if card.tone}} {{card.tone}}{{/if}}" href="{{card.href}}" {{if card.capacity}}data-capacity="{{card.capacity}}"{{/if}}>
                 <div class="dash-kpi-top">
                     <span class="dash-kpi-icon"><i class="bi {{card.icon}}" aria-hidden="true"></i></span>
                     <span class="dash-kpi-label">{{card.label | i}}</span>

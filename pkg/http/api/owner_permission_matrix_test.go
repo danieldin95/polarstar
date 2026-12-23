@@ -112,6 +112,10 @@ func TestOwnerAdminPermissionMatrix(t *testing.T) {
 	}
 	node := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/facts":
+			writeTestJSON(t, w, schema.NodeFacts{Memory: schema.NodeMemory{AvailableMiB: 8192}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/datastores/datastore@01":
+			writeTestJSON(t, w, schema.DataStore{Available: 100 << 30})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/node/instances":
 			writeTestJSON(t, w, instances)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/node/instances/"):

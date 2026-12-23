@@ -58,6 +58,7 @@ export class UserCreateWid extends UserFormWid {
         return {
             name: (form.name || "").trim(),
             type: this.typeValue(),
+            quota: this.quota(),
             password: form.password || "",
             instances: this.instances(),
         };
@@ -103,6 +104,7 @@ export class UserCreateWid extends UserFormWid {
                                name="repeat" value="" autocomplete="new-password"/>
                     </div>
                 </div>
+                ${this.quotaFields()}
                 <div class="form-group js-assign-section">
                     <label class="col-form-label-sm">{{'instance assignment' | i}}</label>
                     <div class="js-instance-assign"></div>

@@ -79,3 +79,49 @@ func guestAttachmentAllowed(w http.ResponseWriter, r *http.Request, node schema.
 	ErrorJson(w, http.StatusForbidden, "forbidden", "guest attachment is not allowed")
 	return false
 }
+
+// Resolve the destination owner even when an administrator attaches a disk
+// by guest name. Keep the UUID reserved against concurrent owner changes.
+func admitGuestDisk(w http.ResponseWriter, r *http.Request, node schema.ClusterNode, id string, user schema.User) (func(), bool) {
+	if clusterOwnerFor(node.Name, id) == "" {
+		inst, err := readNodeInstance(r.Context(), node, id, clusterReadTimeout)
+		if err != nil {
+			writeInstanceLookupError(w, err)
+			return nil, false
+		}
+		id = inst.UUID
+	}
+	key := managedResource{clusterResourceInstance, node.Name, id}
+	if !beginManagedGuest(w, user, key) {
+		return nil, false
+	}
+	unlock := func() { managerOps.release(key) }
+	owner := clusterResourceOwner(key.kind, key.node, key.id, "")
+	if userQuota(owner).DiskGiB == 0 {
+		return unlock, true
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	var disk schema.Disk
+	if err != nil || json.Unmarshal(body, &disk) != nil {
+		unlock()
+		ErrorJson(w, http.StatusBadRequest, "invalid_body", "invalid disk request")
+		return nil, false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	// Disk2XML only accepts ISO attachments when a source is set.
+	if disk.Source != "" {
+		return unlock, true
+	}
+	release, ok := admitQuota(w, r, owner, func(q *quotaCheck) error {
+		q.limit.VCPUs, q.limit.MemoryGiB = 0, 0
+		return q.disk(diskSizeBytes(&disk))
+	})
+	if !ok {
+		unlock()
+		return nil, false
+	}
+	return func() {
+		release()
+		unlock()
+	}, true
+}

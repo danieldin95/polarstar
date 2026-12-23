@@ -6,7 +6,7 @@ import {Role} from "../lib/role.js";
 import {Permission} from "../lib/permission.js";
 import {DiagnosticsWid} from "../widget/instance/diagnostics.js";
 import {GuestDevices} from "../widget/instance/guestdevices.js";
-import {bindGuestTabs} from "../widget/instance/guesttabs.js";
+import {bindDetailTabs} from "../widget/common/detailtabs.js";
 import {ImageExportWid} from "../widget/instance/imageexport.js";
 import {ClusterGuestFactsApi, ClusterBundleApi} from "../api/clusterapi.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
@@ -252,7 +252,7 @@ export class GuestDetail extends PolarStarPage {
         $(this.id("#guest-state")).attr("class", `res-state ${view.stateClass}`)
             .attr("data-state", state).text(view.stateLabel);
         $(this.id("#guest-body")).html(this.compile(this.detailTemplate, view));
-        bindGuestTabs($(this.id("#guest-detail-tabs")), this.uuid, this.node);
+        bindDetailTabs($(this.id("#guest-detail-tabs")));
         if (this.diagnosticsWid) {
             this.diagnosticsWid.setTarget({uuid: this.uuid, name});
         }

@@ -827,6 +827,11 @@
                     <span data-i18n="audit">Audit</span>
                 </a>
                 <div class="dropdown-divider" data-account-divider></div>
+                <button id="polarstar-my-quota" class="dropdown-item" type="button"
+                        aria-haspopup="dialog" aria-controls="polarstar-quota">
+                    <i class="bi bi-pie-chart" aria-hidden="true"></i>
+                    <span data-i18n="my quota">My quota</span>
+                </button>
                 <button id="polarstar-language" class="dropdown-item" type="button">
                     <i class="bi bi-translate" aria-hidden="true"></i>
                     <span data-language-name></span>
@@ -864,6 +869,25 @@
 <div id="polarstar-password" class="modal fade" tabindex="-1" role="dialog" aria-modal="true"
      aria-hidden="true" data-i18n="[aria-label]change password"></div>
 {{ end }}
+<div id="polarstar-quota" class="modal fade" tabindex="-1" role="dialog" aria-modal="true"
+     aria-hidden="true" aria-labelledby="polarstar-quota-title">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="polarstar-quota-title"><i class="bi bi-pie-chart mr-2" aria-hidden="true"></i><span data-i18n="my quota">My quota</span></h5>
+                <button type="button" class="close" data-dismiss="modal" data-i18n="[aria-label]close">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+            </div>
+            <div class="modal-body" aria-live="polite"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-dark btn-sm" data-refresh>
+                    <i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span data-i18n="refresh">Refresh</span>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
 <div id="polarstar-about" class="modal" tabindex="-1" role="dialog" aria-modal="true"
      aria-hidden="true" data-i18n="[aria-label]about polarstar">
     <div class="modal-dialog modal-dialog-centered" role="document">

@@ -101,6 +101,10 @@ func (u User) Post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "role must be admin or guest", http.StatusBadRequest)
 		return
 	}
+	if !u.Manager && data.Quota != (schema.UserQuota{}) {
+		http.Error(w, "resource quotas require PolarStar", http.StatusBadRequest)
+		return
+	}
 	if err := RequestService(r).Users.Add(data); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -114,9 +118,10 @@ func (u User) Edit(w http.ResponseWriter, r *http.Request) {
 	}
 	name, _ := GetArg(r, "name")
 	var data struct {
-		Type      string    `json:"type"`
-		Instances *[]string `json:"instances"`
-		Password  string    `json:"password"`
+		Type      string            `json:"type"`
+		Instances *[]string         `json:"instances"`
+		Password  string            `json:"password"`
+		Quota     *schema.UserQuota `json:"quota"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 65536)
 	if err := GetData(r, &data); err != nil {
@@ -132,7 +137,11 @@ func (u User) Edit(w http.ResponseWriter, r *http.Request) {
 	if data.Instances != nil {
 		instances = *data.Instances
 	}
-	if err := RequestService(r).Users.Update(name, data.Type, instances, data.Password); err != nil {
+	if !u.Manager && data.Quota != nil {
+		http.Error(w, "resource quotas require PolarStar", http.StatusBadRequest)
+		return
+	}
+	if err := RequestService(r).Users.UpdateWithQuota(name, data.Type, instances, data.Password, data.Quota); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
