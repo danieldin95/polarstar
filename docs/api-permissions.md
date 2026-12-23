@@ -243,9 +243,9 @@ Dashboard 将编辑后的完整 `defaults` 作为 `parameters` 提交，携带�
 - `PUT /api/v1/cluster/envs/{name}/deployments/{deployment}/visibility` 修改指定部署的可见性。来源参数删除后仍使用原路径。
 
 Guest 密码会话和仅具有 `env:rw` 的令牌可读取自己的记录、公开记录和共享给自己的记录，只能修改本账号的记录。
-Guest 密码会话和 `env:rw` 令牌可对自己的参数或他人的 Public 参数调用 `POST .../placement` 和 `POST .../deployments`。
-新部署归调用者，默认私有。模板、镜像和部署密钥仍按调用者校验。公开参数不授予克隆、修改或删除原参数的权限。
-仅通过 Shared to 获得读取权限的账号不能调用上述两个接口。关联部署列表和计数按当前账号过滤。
+Guest 密码会话和 `env:rw` 令牌可对自己的参数或他人的 Public 参数调用 `POST .../clone`、`POST .../placement` 和 `POST .../deployments`。
+参数副本和新部署归调用者，默认私有。模板、镜像和部署密钥仍按调用者校验。公开参数不授予修改或删除原参数的权限。
+仅通过 Shared to 获得读取权限的账号不能调用上述三个接口。关联部署列表和计数按当前账号过滤。
 公开部署包含该次配置快照，来源参数、客户机及引导日志独立鉴权。
 `cluster:r` 保留跨账号读取权限，管理员和 `cluster:rw` 可跨账号修改可见性。
 
@@ -257,7 +257,7 @@ Guest 密码会话和 `env:rw` 令牌可对自己的参数或他人的 Public �
 - **审计**：manager guest 密码会话可读取自己的审计记录（`/api/audit`、`/api/audit/meta`、`/api/audit/export`）；`user` 过滤被强制为自己，`meta` 只返回自己的筛选维度，CSV 只导出自己的记录（§5.7）。guest-owned token 仍不可读。
 - **节点可见性**：guest 密码会话可读取节点信息（`GET /api/v1/nodes`、`/api/v1/nodes/{node}`、`/api/v1/nodes/{node}/facts` 与 `/api/v1/cluster/health` 的节点摘要；名称/状态/标签/容量/事实概要，即使节点是 admin-owned/private），用于展示与选择环境/目录目标；**节点 service-token 元数据**（`/api/v1/nodes/{node}/token`）仍对 guest 密码会话返回 404，节点写操作仍拒绝。模板/镜像/密钥/网络/存储/客户机资源仍按 owner/public 过滤，默认 admin-owned 私有资源不会因节点可见而暴露。
 - **仍拒绝**：节点/网络/存储写、创建客户机、其他 owner 客户机的写/导出/诊断、`node/instances` 与 `node/facts` 等节点管理代理、`/api/v1/bundle` 集合、任务记录删除、管理用户/其他账号 token/Codex 认证、`?user=<其他账号>`；`POST /api/v1/nodes` 等管理员接口仍 403。manager middleware 放行环境创建/克隆/删除、catalog copy、catalog 资源 owner 端点、catalog 节点代理路径、环境预检、自己客户机的 action/delete/owner 与实例/证据包代理；handler 再按对象归属校验，节点 listener 不挂载这些 manager 路由。
-- **Dashboard**：guest 密码会话的环境页出现 **Create environment**（只对自己环境显示克隆/删除/批量选择）；Catalog 页出现各资源页签的 Add 按钮，且只对自己拥有的 catalog 行显示 Distribute / Set owner / Download / Delete 操作；模板/镜像/密钥创建/访问走同一 manager 节点代理。客户机列表/详情显示全部 VM 操作，自己名下的 start/shutdown/reset/force off/delete/set owner/export image/diagnostics/console/SSH 按状态启用，其他人的按钮可见但禁用。原来的「只读」侧栏徽章不再显示（其他页面仍保持只读），节点壳不变。
+- **Dashboard**：guest 密码会话的环境页出现 **Create environment**（可复制自己或公开的环境参数，仅自己的环境支持删除和批量选择）；Catalog 页出现各资源页签的 Add 按钮，且只对自己拥有的 catalog 行显示 Distribute / Set owner / Download / Delete 操作；模板/镜像/密钥创建/访问走同一 manager 节点代理。客户机列表/详情显示全部 VM 操作，自己名下的 start/shutdown/reset/force off/delete/set owner/export image/diagnostics/console/SSH 按状态启用，其他人的按钮可见但禁用。原来的「只读」侧栏徽章不再显示（其他页面仍保持只读），节点壳不变。
 - **验证**：Go 测试覆盖 manager guest 密码会话的环境创建/克隆/删除、catalog 代理创建/下载/删除、owner/visibility、catalog copy 校验、自己客户机的 action/delete/owner/export/diagnostics 与非 owner 拒绝、middleware allow-list；浏览器覆盖 guest 创建环境、创建模板、分发/设置 owner/删除自己的资源、自己客户机操作、他人操作禁用、任务页只读；live 权限套件覆盖 guest 密码会话的 deploy key 创建/公钥下载/设置 owner/删除、环境/目录授权校验、自己客户机电源操作/owner/诊断与 admin-owned 资源拒绝。节点 listener 的 guest 密码拒绝仍由 Go 测试覆盖。
 
 ## 4. LightStar 节点 API

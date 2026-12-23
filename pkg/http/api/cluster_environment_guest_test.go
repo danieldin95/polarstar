@@ -124,6 +124,9 @@ func TestDeploymentLiveIP(t *testing.T) {
 		Labels: map[string]string{EnvironmentLabel: "lab-worker"}, Bootstrap: &schema.BootstrapStatus{Stage: "clone", State: "done"}}
 	addr := instanceAddressView{UUID: guest.UUID, Name: guest.Name, Labels: guest.Labels, IP: "192.0.2.15"}
 	node, calls := fakeFederationNode(t, map[string]http.HandlerFunc{
+		"GET /api/v1/node/instances": jsonReply(schema.ListInstance{Items: []schema.Instance{{
+			UUID: guest.UUID, Name: guest.Name, Labels: guest.Labels, State: "running",
+		}}}),
 		"GET /api/v1/instance/uuid-1": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("view") == "address" {
 				jsonReply(addr)(w, r)
@@ -138,12 +141,13 @@ func TestDeploymentLiveIP(t *testing.T) {
 		resp := serveAPI(router, bearerTokenRequest("GET", "/api/v1/cluster/envs/app/deployments/lab", token, ""))
 		var env schema.ClusterEnvironment
 		if err := json.Unmarshal(resp.Body.Bytes(), &env); err != nil || resp.Code != 200 ||
-			env.State != "ready" || len(env.Members) != 1 || env.Members[0].IP != want {
-			t.Fatalf("want ready with IP %q, got %d %s", want, resp.Code, resp.Body)
+			env.State != "running" || len(env.Members) != 1 || env.Members[0].State != "running" ||
+			env.Bootstrap == nil || env.Bootstrap.State != "done" || env.Members[0].IP != want {
+			t.Fatalf("want running with IP %q, got %d %s", want, resp.Code, resp.Body)
 		}
 	}
 	check(reader, "")
-	if nextCapturedRequest(t, calls).RawQuery != "view=bootstrap" {
+	if nextCapturedRequest(t, calls).RawQuery != "view=bootstrap" || nextCapturedRequest(t, calls).Path != "/api/v1/node/instances" {
 		t.Fatal("unexpected public guest request")
 	}
 	expectNoCapturedRequest(t, calls)

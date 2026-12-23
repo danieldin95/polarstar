@@ -324,7 +324,7 @@ export class Permission {
             ((this.has("env:rw") || this.isManagerGuestSession()) && own);
     }
 
-    static canDeployEnvironment(parameters) {
+    static canUseEnvironmentParameters(parameters) {
         return parameters.public === true
             ? this.canWriteEnvironments()
             : this.canWriteEnvironments(parameters.owner || "");

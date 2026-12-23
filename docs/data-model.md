@@ -281,7 +281,7 @@ Alice 和目标 UUID，再用各目标节点的 Admin Token 执行。节点审�
 
 **工作区中的共享功能**将 `public` 和单个 `sharedTo` 作为两种互斥的附加可见性。
 定义和部署各自持有访问设置，单独改变可见性不会递增参数版本。公开参数允许具备
-部署权限的其他用户创建自己的部署，定向共享只增加读权限。共享部署不会连带授权
+部署权限的其他用户复制参数或创建自己的部署，定向共享只增加读权限。共享部署不会连带授权
 来源参数、成员控制台或引导日志。细则见[资源可见性](visibility.md)。
 
 部署参数和快照可能暴露仓库地址、启动命令等内容。凭据应使用引用，避免把私钥或
@@ -357,13 +357,14 @@ sequenceDiagram
 | --- | --- | --- |
 | 管理面或节点任务 | `pending` → `running` → `done` / `failed` | 后台操作是否完成。管理面查询 `/api/v1/cluster/tasks/{id}`，节点查询 `/api/v1/task/{id}` |
 | 部署持久化记录 | `creating`、`ready`、`failed`、`partial`、`degraded` | 资源是否创建完成，是否存在清理失败或成员被删除。经管理面单独删除已就绪成员，可使该成员变为 `deleted`、部署变为 `degraded` |
-| 部署详情的引导视图 | `bootstrapping`、`bootstrap_unknown`、`bootstrap_failed`、`ready` | 在响应副本上汇总成员引导阶段。读取失败或阶段不完整不能推断成功 |
+| 部署列表和详情的 `state` | `running`、`shutoff`、`paused`、`mixed`、`unknown` 等 | 创建完成后按节点读取实例状态。已知状态不一致时为 `mixed`，任一成员无法核实时为 `unknown`。创建中、失败、降级等状态优先保留 |
+| 部署详情的 `bootstrap.state` | `pending`、`running`、`unknown`、`failed`、`done` | 在响应副本上汇总成员引导阶段。读取失败或阶段不完整不能推断成功 |
 | [实例状态](../pkg/http/api/v1_status.go) | `ready=true` | 域运行中、发现 IP 且 SSH TCP 可达。登录凭据和业务服务仍需验证 |
 | 业务结果 | 由 CI 或测试框架记录 | 测试是否通过、是否发布 |
 
-以 `run-42` 为例，`GET /api/v1/cluster/deployments` 可能显示 `ready`，
-而[部署详情](../pkg/http/api/cluster_environment_bootstrap.go)显示 `bootstrap_failed`。
-前者读取创建记录，后者发现某成员的客户机脚本失败。此时先查
+以 `run-42` 为例，`GET /api/v1/cluster/deployments` 和部署详情都可能显示 `running`，
+同时[引导状态](../pkg/http/api/cluster_environment_bootstrap.go)显示 `failed`。
+这表示虚拟机都在运行，但某个成员的客户机脚本失败。此时先查
 `GET /api/v1/cluster/envs/lab/deployments/run-42/log?member=db`。
 多成员部署必须指定成员。引导失败保留客户机，并且不触发重新创建。
 

@@ -28,6 +28,8 @@ import {OwnerDialog} from "../widget/common/ownerdialog.js";
 function environmentStateClass(state) {
     const value = String(state || "").toLowerCase();
     switch (value) {
+    case "mixed":
+        return "st-degraded";
     case "configured":
     case "ready":
         return "st-active";
@@ -234,6 +236,7 @@ function normalizeEnvironment(item) {
     const managed = item.managed === true;
     const owner = item.owner ? String(item.owner) : "";
     const writable = Permission.canWriteEnvironments(owner);
+    const canUseParameters = item.definition === true && Permission.canUseEnvironmentParameters(item);
     const visibility = item.public === true ? "public" : "private";
     const visibilityText = formatVisibility(item);
     // Public deployment access alone grants no guest, log or evidence access.
@@ -319,7 +322,8 @@ function normalizeEnvironment(item) {
         revision: Number(item.revision || item.envRevision) || 0,
         source: item.source || null,
         writable,
-        canDeploy: item.definition === true && Permission.canDeployEnvironment(item),
+        canUseParameters,
+        canClone: item.definition ? canUseParameters : managed && writable && !item.deployment,
         public: item.public === true, sharedTo: item.sharedTo || "", version: item.version,
         visibilityText,
         visibilityClass: item.public ? "badge badge-success" : item.sharedTo ? "badge badge-info" : "badge badge-secondary",
@@ -357,6 +361,8 @@ function normalizeEnvironment(item) {
         stateClass: environmentStateClass(state),
         stateLabel: state ? environmentStateLabel(state) : "—",
         bootstrapText: bootstrapProgress(item.bootstrap),
+        bootstrapFailed: item.bootstrap?.state === "failed",
+        bootstrapUnknown: item.bootstrap?.state === "unknown",
         taskID,
         canOpenTask: !!taskID && (Permission.has("admin") || owner === $("hyper").attr("user")),
         error,
@@ -595,6 +601,11 @@ const DEPLOYMENT_STATUS = `
             {{/if}}
         </div>
         {{if error}}<div class="alert alert-danger mb-0 text-break" role="alert">{{error}}</div>{{/if}}
+        {{if bootstrapFailed}}
+        <div class="alert alert-danger mb-0 text-break" role="alert">{{'bootstrap_failed' | i}} · {{bootstrapText}}</div>
+        {{else if bootstrapUnknown}}
+        <div class="small text-muted">{{'bootstrap_unknown' | i}}</div>
+        {{/if}}
         ${ENVIRONMENT_SUMMARY}
         <dl class="res-facts detail-summary-meta">
             ${OWNER_FACTS}
@@ -780,6 +791,27 @@ class EnvironmentPage extends PolarStarPage {
         this.canCreate = this.writer;
     }
 
+    // Poll only the active route, with at most one background read at a time.
+    // Leave forms, selections and in-flight power or log actions undisturbed.
+    trackDeploymentState(seq, read, update) {
+        const current = () => this.alive && seq === this.seq;
+        const busy = () => document.hidden || $(".modal.show").length || this.deploymentActions?.busy ||
+            this.selection?.size || $(this.id("#deployment-search")).is(":focus");
+        const schedule = () => {
+            if (current()) this.stateTimer = window.setTimeout(poll, 5000);
+        };
+        const poll = () => {
+            if (!current()) return;
+            if (busy()) return schedule();
+            read(value => {
+                if (current() && !busy()) update(value);
+                schedule();
+            }, schedule);
+        };
+        window.clearTimeout(this.stateTimer);
+        schedule();
+    }
+
     bindTaskDialog() {
         $(this.id()).on("click", "[data-deployment-task]", event => {
             const trigger = event.currentTarget;
@@ -794,6 +826,7 @@ class EnvironmentPage extends PolarStarPage {
     }
 
     destroy() {
+        window.clearTimeout(this.stateTimer);
         super.destroy();
         OwnerDialog.close();
         hideModal(this.formModal("#catalog-detail-modal"));
@@ -1252,7 +1285,7 @@ class EnvironmentPage extends PolarStarPage {
     // Server-side cloning retains the entire definition, including any Git
     // manifest source that the create wizard cannot represent.
     openClone(item) {
-        if (!item || !item.writable || !item.managed) {
+        if (!item?.canClone) {
             return;
         }
         const modal = this.formModal("#environment-clone-modal");
@@ -1534,7 +1567,7 @@ export class Environments extends EnvironmentPage {
     // copied field (name, template, members, project, deploy keys and
     // post-create commands) stays editable before the copy is submitted.
     openClone(item) {
-        if (!item || !item.writable || !item.managed) {
+        if (!item?.canClone) {
             return;
         }
         if (this.canCreate && !item.source && item.template && item.template !== "—") {
@@ -1551,8 +1584,7 @@ export class Environments extends EnvironmentPage {
         }
         const state = {item, trigger, seq: 0, refreshing: false};
         const canDelete = item.writable && item.managed;
-        const canClone = item.writable && item.managed;
-        host.html(this.detailModalHTML(item, canDelete, canClone));
+        host.html(this.detailModalHTML(item, canDelete));
         const modal = host.children();
         modal.one("hidden.bs.modal", () => {
             modal.remove();
@@ -1623,8 +1655,7 @@ export class Environments extends EnvironmentPage {
             }
             state.item = fresh;
             const canDelete = fresh.writable && fresh.managed;
-            const canClone = fresh.writable && fresh.managed;
-            modal.find(".modal-dialog").html(this.detailContentHTML(fresh, canDelete, canClone));
+            modal.find(".modal-dialog").html(this.detailContentHTML(fresh, canDelete));
             this.bindFormDismiss(modal);
             this.bindMemberLogs(modal, fresh.name);
             this.loadTask(fresh.taskID, modal.find("[data-environment-task-state]"));
@@ -1656,17 +1687,17 @@ export class Environments extends EnvironmentPage {
         }, fail);
     }
 
-    detailModalHTML(item, canDelete, canClone) {
+    detailModalHTML(item, canDelete) {
         return `
         <div id="environment-detail-modal" class="modal fade" tabindex="-1" role="dialog"
              aria-hidden="true" aria-labelledby="environment-detail-title">
             <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
-                ${this.detailContentHTML(item, canDelete, canClone)}
+                ${this.detailContentHTML(item, canDelete)}
             </div>
         </div>`;
     }
 
-    detailContentHTML(item, canDelete, canClone) {
+    detailContentHTML(item, canDelete) {
         const facts = [
             {label: "node", value: item.node},
             {label: "name", value: item.name},
@@ -1771,7 +1802,7 @@ export class Environments extends EnvironmentPage {
                         <button id="environment-detail-close" type="button" class="btn btn-outline-dark btn-sm"
                                 data-dismiss="modal">{{'close' | i}}</button>
                     </div>
-                </div>`, {...item, canDelete, canClone, facts});
+                </div>`, {...item, canDelete, facts});
     }
 
     openGitImport() {
@@ -3005,7 +3036,7 @@ export class Deployments extends EnvironmentPage {
         this.openModal(modal);
         this.api.environments(resp => {
             if (!this.alive || !modal[0].isConnected) return;
-            const items = (resp.items || []).filter(item => Permission.canDeployEnvironment(item));
+            const items = (resp.items || []).filter(item => Permission.canUseEnvironmentParameters(item));
             modal.find("[data-select-hint]").prop("hidden", !items.length);
             modal.find("[data-select-empty]").prop("hidden", !!items.length);
             select.empty().append(new Option(I18N.i(items.length ? "select environment parameters" : "no cluster environments"), ""));
@@ -3019,7 +3050,20 @@ export class Deployments extends EnvironmentPage {
     }
 
     fetch(done, fail) {
-        this.api.deployments(done, fail);
+        const seq = this.seq;
+        this.api.deployments(resp => {
+            done(resp);
+            if (!this.alive || seq !== this.seq) return;
+            let previous = JSON.stringify(resp.items);
+            this.trackDeploymentState(seq, (ok, error) => this.api.deployments(ok, error), next => {
+                const snapshot = JSON.stringify(next.items);
+                if (snapshot === previous) return;
+                previous = snapshot;
+                this.items = this.normalize(next);
+                this.renderPage();
+                this.renderSummary(this.items);
+            });
+        }, fail);
     }
 
     normalize(resp) {
@@ -3100,7 +3144,7 @@ export class EnvironmentDetail extends EnvironmentPage {
     // The detail route has no create wizard; hand the source definition to the
     // Environments route so the copy opens in the same editable wizard.
     openClone(item) {
-        if (!item || !item.writable || !item.managed) {
+        if (!item?.canClone) {
             return;
         }
         if (this.canCreate && !item.source && item.template && item.template !== "—") {
@@ -3155,29 +3199,8 @@ export class EnvironmentDetail extends EnvironmentPage {
     }
 
     destroy() {
-        window.clearTimeout(this.bootstrapTimer);
         super.destroy();
         hideModal(this.formModal("#env-renew-modal"));
-    }
-
-    // Follow provisioning and guest initialization without replacing an open
-    // renewal form or the button that will regain focus after a log dialog.
-    trackBootstrap(seq) {
-        if (!this.alive || seq !== this.seq || !this.view?.managed) return;
-        if (!["creating", "bootstrapping", "bootstrap_unknown"].includes(this.view.state) &&
-            !this.view.members.some((m) => m.state === "bootstrapping")) return;
-        const busy = () => document.hidden || $(".modal.show").length || $(this.id("#deployment-search")).is(":focus");
-        this.bootstrapTimer = window.setTimeout(() => {
-            if (busy()) return this.trackBootstrap(seq);
-            this.readDeployment((view) => {
-                if (!this.alive || seq !== this.seq) return;
-                if (!busy()) {
-                    this.view = view;
-                    this.apply(this.view);
-                }
-                this.trackBootstrap(seq);
-            }, () => this.trackBootstrap(seq));
-        }, 5000);
     }
 
     readDeployment(done, fail) {
@@ -3186,7 +3209,6 @@ export class EnvironmentDetail extends EnvironmentPage {
     }
 
     refresh() {
-        window.clearTimeout(this.bootstrapTimer);
         const seq = ++this.seq;
         this.view = null;
         $(this.id("#env-state")).attr("class", "res-state st-unknown").text("—");
@@ -3198,7 +3220,11 @@ export class EnvironmentDetail extends EnvironmentPage {
                 if (!this.alive || seq !== this.seq) return;
                 this.view = view;
                 this.apply(view);
-                this.trackBootstrap(seq);
+                this.trackDeploymentState(seq, (ok, fail) => this.readDeployment(ok, fail), next => {
+                    if (JSON.stringify(next) === JSON.stringify(this.view)) return;
+                    this.view = next;
+                    this.apply(next);
+                });
             }, (err) => {
                 if (this.alive && seq === this.seq) this.renderError(err);
             });
@@ -3288,8 +3314,8 @@ export class EnvironmentDetail extends EnvironmentPage {
 
     detailTemplate(view) {
         return `
-        {{if writable || canDeploy || canReadBundles}}
-        <div class="card-body-hdl" {{if writable || canDeploy}}id="env-actions"{{/if}}>
+        {{if writable || canUseParameters || canReadBundles}}
+        <div class="card-body-hdl" {{if writable || canUseParameters}}id="env-actions"{{/if}}>
             {{if deployment && writable}}
             <span class="text-nowrap">
                 <button data-action="renew" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
@@ -3312,17 +3338,16 @@ export class EnvironmentDetail extends EnvironmentPage {
                     <i class="bi bi-eye" aria-hidden="true"></i>{{'set visibility' | i}}
                 </button>
             {{/if}}
-            {{if canDeploy}}
+            {{if canUseParameters}}
                 <button data-action="deploy" type="button" class="btn btn-outline-success btn-sm">
                     <i class="bi bi-play-fill" aria-hidden="true"></i>{{'deploy' | i}}
                 </button>
-            {{/if}}
-            {{if writable}}
-                {{if definition}}
                 <button data-action="clone" type="button" class="btn btn-outline-info btn-sm">
                     <i class="bi bi-files" aria-hidden="true"></i>{{'clone environment' | i}}
                 </button>
-                {{else if deployment && state === 'failed'}}
+            {{/if}}
+            {{if writable}}
+                {{if deployment && state === 'failed'}}
                 <button data-action="retry" type="button" class="btn btn-outline-warning btn-sm">
                     <i class="bi bi-arrow-repeat" aria-hidden="true"></i>{{'retry' | i}}
                 </button>

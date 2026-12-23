@@ -283,13 +283,21 @@ func TestEnvironmentVisibility(t *testing.T) {
 		call(actor, "GET", run, "", 404)
 		call(actor, "PUT", env+"/visibility", hide, 404)
 		call(actor, "PUT", env, `{"parameters":{}}`, 404)
-		call(actor, "POST", env+"/clone", `{"name":"other"}`, 404)
+		call(actor, "POST", env+"/clone", `{"name":"other"}`, 201)
+		clone, ok := definitions.Get("other")
+		if !ok || clone.Owner != "bob" || clone.Public || clone.SharedTo != "" || clone.Revision != 1 ||
+			!strings.Contains(string(clone.Parameters), `"template":"ubuntu"`) {
+			t.Fatalf("unexpected clone of public parameters: %+v", clone)
+		}
+		call(owner, "GET", "/envs/other", "", 404)
+		call(actor, "DELETE", "/envs/other", "", 200)
 		if body := call(actor, "POST", env+"/placement", "{}", 200); !strings.Contains(body, `"template":"ubuntu"`) {
 			t.Fatal(body)
 		}
 		call(actor, "DELETE", env, "", 404)
 	}
 
+	call(reader, "POST", env+"/clone", `{"name":"readonly"}`, 403)
 	call(reader, "POST", env+"/placement", "{}", 403)
 	call(reader, "POST", runs, `{"name":"readonly"}`, 403)
 	// Public parameters do not grant access to the parameter owner's template.
@@ -313,6 +321,7 @@ func TestEnvironmentVisibility(t *testing.T) {
 		t.Fatalf("source parameters changed: %+v", def)
 	}
 	call(owner, "PUT", env+"/visibility", hide, 200)
+	call(guest, "POST", env+"/clone", `{"name":"revoked"}`, 404)
 	call(guest, "POST", env+"/placement", "{}", 404)
 	call(guest, "POST", runs, `{"name":"revoked"}`, 404)
 	call(guest, "GET", runs+"/guest-run", "", 200)
@@ -373,6 +382,7 @@ func TestEnvironmentVisibility(t *testing.T) {
 	call(guest, "PUT", "/envs/mine", `{"parameters":{"ttl":"2h"}}`, 200)
 	call(owner, "GET", "/envs/mine", "", 200)
 	call(guest, "PUT", "/envs/mine/visibility", hide, 200)
+	call(guest, "POST", "/envs/mine/clone", `{"name":"mine-copy"}`, 201)
 	call(guest, "POST", "/envs/mine/placement", "{}", 200)
 	call(owner, "GET", "/envs/mine", "", 404)
 }

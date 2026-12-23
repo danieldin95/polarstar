@@ -185,14 +185,14 @@ func requestedEnvironmentDefinition(w http.ResponseWriter, r *http.Request) (sch
 	return lookupEnvironmentDefinition(w, r, false)
 }
 
-// Placement and creation use a public definition as input to the caller's own
-// deployment. A private share only permits reading the saved definition.
-func requestedDeploymentSource(w http.ResponseWriter, r *http.Request) (schema.User,
+// Cloning, placement and deployment can use a public definition without
+// granting write access to it. A private share only permits reading it.
+func requestedEnvironmentSource(w http.ResponseWriter, r *http.Request) (schema.User,
 	schema.ClusterEnvironmentDefinition, bool) {
 	return lookupEnvironmentDefinition(w, r, true)
 }
 
-func lookupEnvironmentDefinition(w http.ResponseWriter, r *http.Request, forDeployment bool) (schema.User,
+func lookupEnvironmentDefinition(w http.ResponseWriter, r *http.Request, allowPublicSource bool) (schema.User,
 	schema.ClusterEnvironmentDefinition, bool) {
 	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
 	if !ok {
@@ -200,7 +200,7 @@ func lookupEnvironmentDefinition(w http.ResponseWriter, r *http.Request, forDepl
 	}
 	name, _ := GetArg(r, "name")
 	record, found := clusterEnvironmentDefinitionStore().Get(name)
-	allowed := (forDeployment && record.Public) ||
+	allowed := (allowPublicSource && record.Public) ||
 		environmentAccessible(user, record.Owner, record.Public, record.SharedTo, r.Method)
 	if !found || !allowed {
 		ErrorJson(w, http.StatusNotFound, "not_found", "environment not found")
@@ -265,17 +265,23 @@ func (Cluster) Deployments(w http.ResponseWriter, r *http.Request) {
 		Members     []schema.ClusterEnvironmentMember `json:"members,omitempty"`
 		UpdatedAt   string                            `json:"updatedAt,omitempty"`
 	}
-	items := make([]summary, 0)
-	for _, record := range clusterEnvironmentStore().List("") {
+	records := clusterEnvironmentStore().List("")
+	runs := records[:0]
+	for _, record := range records {
 		if record.EnvRevision > 0 && environmentAccessible(user, record.Owner, record.Public, record.SharedTo, http.MethodGet) {
-			id, found := visible[record.Environment]
-			items = append(items, summary{
-				Version: record.Version, Detached: !found || id != record.EnvID,
-				Name: record.Name, Environment: record.Environment, EnvRevision: record.EnvRevision,
-				State: record.State, Owner: record.Owner, Public: record.Public, SharedTo: record.SharedTo, TaskID: record.TaskID,
-				Members: record.Members, UpdatedAt: record.UpdatedAt,
-			})
+			runs = append(runs, record)
 		}
+	}
+	refreshDeploymentStates(r, runs)
+	items := make([]summary, 0, len(runs))
+	for _, record := range runs {
+		id, found := visible[record.Environment]
+		items = append(items, summary{
+			Version: record.Version, Detached: !found || id != record.EnvID,
+			Name: record.Name, Environment: record.Environment, EnvRevision: record.EnvRevision,
+			State: record.State, Owner: record.Owner, Public: record.Public, SharedTo: record.SharedTo, TaskID: record.TaskID,
+			Members: record.Members, UpdatedAt: record.UpdatedAt,
+		})
 	}
 	ResponseJson(w, map[string]interface{}{"items": items, "total": len(items)})
 }
@@ -542,7 +548,7 @@ func (Cluster) DeleteEnvironmentDefinition(w http.ResponseWriter, r *http.Reques
 }
 
 func (Cluster) CloneEnvironmentDefinition(w http.ResponseWriter, r *http.Request) {
-	user, source, ok := requestedEnvironmentDefinition(w, r)
+	user, source, ok := requestedEnvironmentSource(w, r)
 	if !ok {
 		return
 	}
@@ -753,7 +759,7 @@ type deploymentMemberDefaults struct {
 // EnvironmentPlacement returns editable defaults from the resolved manifest.
 // It neither allocates resources nor reads any private key from the catalog.
 func (Cluster) EnvironmentPlacement(w http.ResponseWriter, r *http.Request) {
-	user, definition, ok := requestedDeploymentSource(w, r)
+	user, definition, ok := requestedEnvironmentSource(w, r)
 	if !ok {
 		return
 	}
@@ -794,7 +800,7 @@ func (Cluster) EnvironmentPlacement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (Cluster) CreateEnvironmentDeployment(w http.ResponseWriter, r *http.Request) {
-	user, definition, ok := requestedDeploymentSource(w, r)
+	user, definition, ok := requestedEnvironmentSource(w, r)
 	if !ok {
 		return
 	}
@@ -844,6 +850,7 @@ func (Cluster) EnvironmentDeployments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := environmentDeployments(user, definition)
+	refreshDeploymentStates(r, items)
 	ResponseJson(w, map[string]interface{}{"items": items, "total": len(items)})
 }
 

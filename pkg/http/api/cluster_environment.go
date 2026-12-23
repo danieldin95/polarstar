@@ -820,6 +820,16 @@ func (Cluster) ClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 	// Sharing deployment status alone does not grant live guest access.
 	includeIP := environmentAccessible(user, record.Owner, false, "", http.MethodGet)
 	enrichEnvironmentBootstrap(r.Context(), items, clusterReadTimeout, includeIP)
+	// Deployment endpoints report VM state separately from bootstrap progress.
+	// Keep the legacy environments API's readiness contract for automation.
+	if _, nested := GetArg(r, "deployment"); nested && (record.State == "ready" || record.State == "degraded") {
+		runs := []schema.ClusterEnvironmentRecord{record}
+		refreshDeploymentStates(r, runs)
+		items[0].State = runs[0].State
+		for i, member := range runs[0].Members {
+			items[0].Members[i].State = member.State
+		}
+	}
 	ResponseJson(w, items[0])
 }
 

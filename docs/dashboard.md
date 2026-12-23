@@ -1086,10 +1086,11 @@ Use **Shared to** under **Private** for one read-only viewer. A deployment has i
 Choose visibility during creation, click the pencil in the **Visibility** column,
 or choose **Set visibility** on the detail page. Search either list for **Public**
 or **Private**. Guests and tokens with `env:rw` can select public parameters in
-**Add Deployment** or click **Deploy** on the parameter detail page. The caller
-owns the new deployment, which defaults to private. Edits in the wizard apply
-only to this run. Templates, images and deploy keys require the caller's own
-access. A private **Shared to** grant only allows viewing the parameters.
+**Add Deployment** or click **Clone environment** or **Deploy** on the parameter
+detail page. Copies and new deployments belong to the caller and default to
+private. Edits in the deployment wizard apply only to this run. Templates,
+images and deploy keys require the caller's own access. A private **Shared to**
+grant only allows viewing the parameters.
 **Project Deployments** shows only runs the viewer can access. A public
 deployment shows its configuration snapshot. The source parameters,
 guests and logs retain their own permissions. Check repository URLs and startup
@@ -1134,7 +1135,10 @@ login public keys separately under **Guest configuration · SSH**.
 **Project Deployments** lists all runs you can access. Search by deployment,
 environment, node or instance. Open a deployment to see the source environment
 and revision, task progress, instance placement and expiration. The instance
-table shows each guest's node, IP addresses and state. **Bootstrap logs** opens
+table shows each guest's node, IP addresses and state. After provisioning, the
+list and detail pages check VM states every five seconds. They show the common
+state, **Mixed** if states differ, or **Unknown** if a VM cannot be verified.
+The detail page shows bootstrap progress separately. **Bootstrap logs** opens
 the selected guest's **Console log** by default. Switch to **Bootstrap log**
 for just the checkout and setup output. **AI report** displays the contents of
 the selected guest's `.star/ai-report.md` inline. Select **Markdown source** to

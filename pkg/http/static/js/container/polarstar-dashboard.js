@@ -402,10 +402,11 @@ export class Dashboard extends Container {
                 : "",
         }));
         const runs = itemsOf(data.deployments);
-        const counts = {ready: 0, creating: 0, deleting: 0, failed: 0};
+        const counts = {running: 0, shutoff: 0, creating: 0, deleting: 0, failed: 0};
         let other = 0;
         for (const run of runs) {
             if (Object.hasOwn(counts, run.state)) counts[run.state]++;
+            else if (["mixed", "unknown", "paused", "crashed", "degraded", "ready"].includes(run.state)) counts[run.state] = 1;
             else other++;
         }
         if (other) counts["other states"] = other;
@@ -442,7 +443,7 @@ export class Dashboard extends Container {
             {{if deployments.available}}
             {{each deployments.states state}}
             <span class="text-muted" data-deployment-state="{{state.label}}">{{state.label | i}}
-                <strong class="ml-2 {{if state.label === 'failed' && state.count}}text-danger{{else if state.label === 'ready' && state.count}}text-success{{/if}}">{{state.count}}</strong>
+                <strong class="ml-2 {{if state.label === 'failed' && state.count}}text-danger{{else if state.label === 'running' && state.count}}text-success{{/if}}">{{state.count}}</strong>
             </span>
             {{/each}}
             {{else}}<span class="text-muted">{{'statistics unavailable' | i}}</span>{{/if}}

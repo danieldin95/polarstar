@@ -1031,7 +1031,7 @@ const server = createServer(async (req, res) => {
         if (resource === "deployments") {
             const items = runs.map(({name, environment, envRevision, owner, public: visible, members, taskId, state}) =>
                 ({name, environment, envRevision, owner, public: visible, members, taskId,
-                    state: name === "run-b" ? "failed" : name === "run-c" ? "creating" : state}));
+                    state: name === "run-b" ? "failed" : name === "run-c" ? "creating" : state === "ready" ? "running" : state}));
             return reply(res, {items, total: items.length});
         }
         if (!env) return reply(res, {items: envs, total: envs.length});
@@ -2599,7 +2599,14 @@ checks: try {
         break checks;
     }
     if (process.argv.includes("--deployment-power")) {
-        environments[0].members.forEach(m => m.state = "ready");
+        environments[0].state = "running";
+        environments[0].members.forEach(m => m.state = "running");
+        await evaluate("location.hash = '#/deployments'");
+        await waitFor("$('#table-body [data-name=run-a] [data-state=running]').length");
+        environments[0].state = "shutoff";
+        environments[0].members.forEach(m => m.state = "shutoff");
+        await waitFor("$('#table-body [data-name=run-a] [data-state=shutoff]').length");
+        console.log("PASS deployment list follows VM shutdown without manual refresh");
         environments[0].members.push({name:"gone", instance:"g-7", state:"deleted"});
         const power = () => requests.filter(r => r.path.endsWith("/run-c/power") && r.method === "POST");
         await evaluate("location.hash = '#/deployments/other/run-c'");
@@ -2646,6 +2653,12 @@ checks: try {
         assert.equal(power().length, 3);
         await check("skip results keep the original selection", `
             $('[data-log-summary]').text().includes('1 skipped') && $('[data-log-select]:checked').length === 2`);
+        environments[0].state = "mixed";
+        environments[0].members[0].state = "running";
+        await waitFor("$('#env-state[data-state=mixed]').length");
+        await check("power changes update member states while keeping the tab and selection", `
+            $('#deployment-instances:visible [data-state=running]').length === 1 &&
+            $('#deployment-instances [data-state=shutoff]').length === 1 && $('[data-log-select]:checked').length === 2`);
         environments[0].expiresAt = new Date(Date.now() - 60000).toISOString();
         await click("#refresh");
         await waitFor("$('[data-member-power=shutdown]:enabled').length");
@@ -2982,6 +2995,10 @@ checks: try {
         await check("environment selection excludes other accounts", `
             $('#table-body .js-select:checked').length === 1 &&
             !$('#table-body tr[data-name=shared] .js-select').length`);
+        await click('#table-body a[href="#/environments/other"]');
+        await waitFor("$('#env-title').text() === 'other' && $('#env-parameters').length");
+        await check("guests can clone their own private parameters", `
+            $('#env-parameters .badge').text() === 'Private' && $('#env-actions [data-action=clone]').is(':visible')`);
 
         await evaluate("location.hash = '#/catalog'");
         await waitFor("$('#catalog-tabs [data-tab=templates]').length");
@@ -3623,8 +3640,8 @@ checks: try {
         await waitFor("$('#dashboard-deployments').is(':visible')");
         await check("Dashboard counts visible project deployments by state", `
             $('#dashboard-deployments .dash-card-title strong').text() === '3' &&
-            ['ready','failed','creating','deleting'].map(key =>
-                $('#dashboard-deployments [data-deployment-state='+key+'] strong').text()).join(',') === '1,1,1,0'`);
+            ['running','shutoff','failed','creating','deleting'].map(key =>
+                $('#dashboard-deployments [data-deployment-state='+key+'] strong').text()).join(',') === '1,0,1,1,0'`);
         await click("#dashboard-deployments");
         await waitFor("$('#table-body tr[data-environment=shared]').length === 2");
         const environmentHeader = await evaluate("$('#page-card .page-head').first().text().trim()");
@@ -4312,7 +4329,7 @@ checks: try {
             $('#page-card thead th').length === 9 && $('#table-body [data-name=shared] .badge').text() === 'Public'`);
         await send("Page.navigate", {url: new URL("/reader#/environments/shared", url).href}, sessionId);
         await waitFor("$('#env-title').text() === 'shared' && $('#env-parameter-instances').length");
-        await check("read-only users cannot deploy public parameters", "!$('#env-actions').length");
+        await check("read-only users cannot clone or deploy public parameters", "!$('#env-actions').length");
         await send("Page.navigate", {url: new URL("/guest#/deployments/other/run-c", url).href}, sessionId);
         await waitFor("$('#deployment-status .badge').text() === 'Public'");
         await check("a public run grants no guest access or write controls", `
@@ -4320,16 +4337,41 @@ checks: try {
         sharedEnvironments.set("other", "guest");
         await send("Page.navigate", {url: new URL("/guest#/environments/other", url).href}, sessionId);
         await waitFor("$('#env-title').text() === 'other' && $('#env-parameter-instances').length");
-        await check("a private share grants no deployment or edit actions", "!$('#env-actions').length");
+        await check("a private share grants no clone, deployment or edit actions", "!$('#env-actions').length");
+        sharedEnvironments.delete("other");
+        publicEnvironments.add("other");
+        await click("#refresh");
+        await waitFor("$('#env-actions [data-action=clone]').is(':visible')");
+        await click("#env-actions [data-action=clone]");
+        await waitFor("$('#environment-clone-modal.show').is(':visible')");
+        await click("#environment-clone-submit");
+        await waitFor("!$('#environment-clone-modal:visible,.modal-backdrop').length");
+        const manifestClone = requests.findLast(r => r.role === "guest" && r.method === "POST" && r.path.endsWith("/envs/other/clone"));
+        assert.deepEqual(JSON.parse(manifestClone.body), {name: "other-copy"});
+        publicEnvironments.delete("other");
+        sharedEnvironments.set("other", "guest");
         await send("Page.navigate", {url: new URL("/guest#/environments/shared", url).href}, sessionId);
         await waitFor("$('#env-title').text() === 'shared' && $('#env-parameter-instances').length");
-        await check("guests can only deploy from another owner's public parameters", `
-            $('#env-actions [data-action]').length === 1 && $('#env-actions [data-action=deploy]').is(':visible')`);
+        await check("guests can deploy and clone another owner's public parameters without managing them", `
+            $('#env-actions [data-action]').length === 2 && $('#env-actions [data-action=deploy]').is(':visible') &&
+            $('#env-actions [data-action=clone]').is(':visible')`);
         await openPlacement();
         await check("guest deployment from public parameters starts private", `
             $('#deploy-visibility').val() === 'private' && !$('#deploy-shared-to').val()`);
         await click("#environment-deploy-modal .modal-footer [data-dismiss=modal]");
         await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");
+        await click("#env-actions [data-action=clone]");
+        await waitFor("$('#create-modal.show #create-env-template:enabled').val() === 'ubuntu-24.04'");
+        await check("cloning public parameters opens a private copy for the guest", `
+            $('#create-env-name').val() === 'shared-copy' && $('#create-env-visibility').val() === 'private' &&
+            !$('#create-env-shared-to').val() && $('#create-env-project').val() === 'git@example.org:app.git'`);
+        await click('#create-env-steps [data-step="3"]');
+        await click("#env-wizard-submit");
+        await waitFor("!$('#create-modal:visible,.modal-backdrop').length");
+        const guestCopy = JSON.parse(requests.findLast(r => r.role === "guest" && r.method === "POST" && r.path.endsWith("/cluster/envs")).body);
+        assert.equal(guestCopy.name, "shared-copy");
+        assert.equal(guestCopy.public, false);
+        assert.equal(guestCopy.parameters.members.length, 2);
         await send("Page.navigate", {url: new URL("/guest#/deployments", url).href}, sessionId);
         await waitFor("$('#add-deployment').is(':visible')");
         await click("#add-deployment");
