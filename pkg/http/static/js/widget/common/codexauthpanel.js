@@ -291,7 +291,7 @@ export class CodexAuthPanel {
                               placeholder='{"OPENAI_API_KEY":"..."}'></textarea>
                 </div>
                 <div class="form-group mb-2 d-flex flex-wrap align-items-center">
-                    <button type="button" class="btn btn-sm btn-outline-info mr-2" data-auth-browse
+                    <button type="button" class="btn btn-sm btn-file-picker mr-2" data-auth-browse
                             aria-describedby="codex-auth-path codex-session-note">
                         <i class="bi bi-folder2-open" aria-hidden="true"></i> ${I18N.i("select file")}
                     </button>

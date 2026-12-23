@@ -6284,45 +6284,69 @@ select {
     background: transparent;
 }
 
-/* Image library upload: the native file picker needs dark-theme colours too.
-   ::file-selector-button is the standard hook, ::-webkit-file-upload-button
-   keeps older Chromium/WebKit builds in sync. */
+/* Use the same palette for native file inputs and custom file pickers. */
+input[type="file"],
+.btn-file-picker {
+    --file-button-bg: #1e4779;
+}
+
+input[type="file"]:enabled:hover,
+.btn-file-picker:enabled:hover {
+    --file-button-bg: #285b95;
+}
+
+input[type="file"]:enabled:active,
+.btn-file-picker:enabled:is(:active, [aria-expanded="true"]) {
+    --file-button-bg: #15355d;
+}
+
+input[type="file"]:disabled,
+.btn-file-picker:disabled {
+    --file-button-bg: #53677f;
+    cursor: not-allowed;
+}
+
+.btn.btn-file-picker {
+    background: var(--file-button-bg);
+    border-color: var(--file-button-bg);
+    color: #fff;
+}
+
+/* Keep the WebKit fallback separate for engines without ::file-selector-button. */
+input[type="file"]::-webkit-file-upload-button {
+    margin-right: .6rem;
+    padding: .25rem .65rem;
+    border: 1px solid var(--file-button-bg);
+    border-radius: 6px;
+    background: var(--file-button-bg);
+    color: #fff;
+    cursor: pointer;
+}
+
+input[type="file"]::file-selector-button {
+    margin-right: .6rem;
+    padding: .25rem .65rem;
+    border: 1px solid var(--file-button-bg);
+    border-radius: 6px;
+    background: var(--file-button-bg);
+    color: #fff;
+    cursor: pointer;
+}
+
+input[type="file"]:disabled::-webkit-file-upload-button {
+    cursor: not-allowed;
+}
+
+input[type="file"]:disabled::file-selector-button {
+    cursor: not-allowed;
+}
+
 .automation-page input[type="file"] {
-    color: #e3e3e3;
+    color: var(--ps-text, #e3e3e3);
 }
 
-.automation-page input[type="file"]::-webkit-file-upload-button {
-    margin-right: .6rem;
-    padding: .25rem .65rem;
-    border: 1px solid rgba(156, 156, 156, .45);
-    border-radius: 6px;
-    background: rgba(156, 156, 156, .12);
-    color: #f0f0f0;
-    cursor: pointer;
-}
-
-.automation-page input[type="file"]::file-selector-button {
-    margin-right: .6rem;
-    padding: .25rem .65rem;
-    border: 1px solid rgba(156, 156, 156, .45);
-    border-radius: 6px;
-    background: rgba(156, 156, 156, .12);
-    color: #f0f0f0;
-    cursor: pointer;
-}
-
-.automation-page input[type="file"]::-webkit-file-upload-button:hover {
-    background: rgba(56, 189, 248, .18);
-    border-color: rgba(56, 189, 248, .55);
-}
-
-.automation-page input[type="file"]::file-selector-button:hover {
-    background: rgba(56, 189, 248, .18);
-    border-color: rgba(56, 189, 248, .55);
-}
-
-.automation-page input[type="file"]:focus {
-    outline: 2px solid var(--accent, #38bdf8);
+input[type="file"]:focus-visible {
+    outline: 2px solid var(--ps-link, #38bdf8);
     outline-offset: 2px;
 }
 

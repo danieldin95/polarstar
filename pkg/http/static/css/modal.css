@@ -763,6 +763,116 @@
     display: block;
 }
 
+/* Template creation and cloning share the same expandable defaults. */
+#catalog-add-template-modal .modal-dialog {
+    width: min(94vw, 760px);
+    margin: 5vh auto;
+}
+#catalog-add-template-modal .modal-content {
+    max-height: 90vh;
+    max-height: 90dvh;
+}
+#catalog-add-template-modal .modal-header,
+#catalog-add-template-modal .modal-footer {
+    flex-shrink: 0;
+    padding-block: .8rem;
+}
+#catalog-add-template-modal .modal-footer {
+    flex-wrap: wrap;
+    gap: .4rem;
+}
+#catalog-add-template-error {
+    flex: 1 1 16rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+#catalog-add-template-modal .modal-body {
+    min-height: 0;
+    overflow-y: auto;
+}
+.template-section {
+    border: 1px solid var(--ps-panel-border);
+    border-radius: .5rem;
+    min-width: 0;
+}
+.template-section + .template-section {
+    margin-top: .75rem;
+}
+.template-section-title,
+.template-section-title h6 {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin: 0;
+    color: var(--ps-heading);
+    font-size: .85rem;
+    font-weight: 600;
+}
+.template-section-title {
+    padding: .65rem .875rem;
+    background: var(--ps-row);
+    border-radius: .45rem;
+}
+.template-section-title > .bi,
+.template-section-title h6 > .bi {
+    color: var(--ps-link);
+}
+.template-section > .form-row {
+    margin: 0;
+    padding: .75rem .6rem;
+    row-gap: .625rem;
+}
+.template-section .form-group,
+.template-section [data-template-network-row],
+.template-section #template-password-hint {
+    margin-bottom: 0 !important;
+}
+.template-section label {
+    margin-bottom: .25rem;
+}
+.template-section [data-template-network-row]:only-child {
+    flex-basis: 100%;
+    max-width: 100%;
+}
+.template-section summary {
+    cursor: pointer;
+    list-style: none;
+}
+.template-section summary::-webkit-details-marker {
+    display: none;
+}
+.template-section summary:hover {
+    background: var(--ps-hover);
+}
+.template-section[open] .bi-chevron-down {
+    transform: rotate(180deg);
+}
+.template-summary {
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    font-size: .78rem;
+    font-weight: 400;
+    color: var(--ps-muted);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+@media (max-width: 575px) {
+    .template-section-title {
+        flex-wrap: wrap;
+    }
+    .template-summary {
+        order: 1;
+        flex-basis: 100%;
+        text-align: left;
+        padding-left: 1.35rem;
+    }
+    .template-section .bi-chevron-down {
+        margin-left: auto;
+    }
+}
+
 /* Bootstrap 4 sets display: block on every dialog, even when closed. */
 #scheduleDelete:not([open]) {
     display: none;

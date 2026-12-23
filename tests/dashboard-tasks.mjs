@@ -1144,6 +1144,9 @@ try {
         await waitFor("!$('#deployKeyRevealModal').hasClass('show') && !$('#deployKeyRevealModal').data('bs.modal')._isTransitioning");
         await click('[data-import-public-key]');
         await waitFor("$('#importSSHKeyModal').hasClass('show') && !$('#importSSHKeyModal').data('bs.modal')._isTransitioning");
+        await check('public key picker uses a dark blue file button', `
+            getComputedStyle(document.querySelector('[data-key-file]'), '::file-selector-button')
+                .backgroundColor === 'rgb(30, 71, 121)'`);
         await evaluate(`$('#importSSHKeyModal [name=name]').val('workstation');
             const upload = new DataTransfer();
             upload.items.add(new File([${JSON.stringify(loginPublicKey)}], 'id_ed25519.pub', {type: 'text/plain'}));
@@ -1467,8 +1470,8 @@ try {
             const style = getComputedStyle(input);
             const button = getComputedStyle(input, '::file-selector-button');
             return style.color === 'rgb(227, 227, 227)' &&
-                button.color === 'rgb(240, 240, 240)' &&
-                button.backgroundColor === 'rgba(156, 156, 156, 0.12)';
+                button.color === 'rgb(255, 255, 255)' &&
+                button.backgroundColor === 'rgb(30, 71, 121)';
         })()`);
         await check('image upload dialog offers local and URL sources', `
             $('#uploadArch option').map((_, el) => el.value).get().join(',') === ',x86_64,aarch64' &&

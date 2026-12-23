@@ -1671,6 +1671,14 @@ checks: try {
         assert.ok((Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 4.5,
             `${selector} has low contrast: ${ink} on ${fill}`);
     };
+    async function checkFilePicker(selector) {
+        await settle();
+        await check(selector + " uses a dark blue file button with white text", `(() => {
+            const el = document.querySelector('${selector}');
+            const button = getComputedStyle(el, el.type === 'file' ? '::file-selector-button' : null);
+            return button.backgroundColor === 'rgb(30, 71, 121)' && button.color === 'rgb(255, 255, 255)';
+        })()`);
+    }
     async function checkImageLibrary() {
         await evaluate("$('#catalog-tabs .devices-tab[data-tab=images]').click()");
         await waitFor("$('#catalog-body').text().includes('ubuntu.img')");
@@ -1686,6 +1694,7 @@ checks: try {
             $('#catalog-add-image-upload-pane').hasClass('d-none') === false &&
             $('#catalog-add-image-register-pane').hasClass('d-none') === true &&
             $('#catalog-add-image-submit').prop('disabled') === false`);
+        await checkFilePicker("#catalog-add-image-file");
         // The datastore dropdown is node-local; node-b exposes one active pool, so
         // the upload target follows the node selection.
         await evaluate("$('#catalog-add-image-node').val('node-b').trigger('change')");
@@ -1738,6 +1747,7 @@ checks: try {
             $('#catalog-add-image-register-pane').hasClass('d-none') === false &&
             $('#catalog-add-image-browse').text().includes('Select file') &&
             $('#catalog-add-image-submit').prop('disabled')`);
+        await checkFilePicker("#catalog-add-image-browse");
         await click("#catalog-add-image-browse");
         await waitFor("$('#catalog-add-image-browser [data-file-type=dir]').text() === 'images'");
         await click("#catalog-add-image-browser [data-file-type=file]");
@@ -1792,6 +1802,161 @@ checks: try {
         }
         await waitFor("$('#catalog-add-image-modal').hasClass('show') === false");
         console.log("PASS add image registers an existing datastore file with JSON");
+    }
+
+    if (process.argv.includes("--template-form")) {
+        await evaluate("location.hash = '#/catalog?tab=templates'");
+        await waitFor("$('#catalog-body').text().includes('ubuntu-24.04')");
+        await checkTemplateForm();
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
+
+    async function checkTemplateForm() {
+        await check("templates tab shows Add template", `
+            $('#catalog-add-button').length === 1 &&
+            $('#catalog-add-button').text().includes('Add template')`);
+        // The create entry sits on the toolbar row, next to the search box and
+        // Refresh, instead of under the page title.
+        await check("the Add action shares the row with search and refresh", `
+            $('#catalog-add').closest('.card-body-hdl').length === 1 &&
+            $('#catalog-add').parent().find('#catalog-refresh').length === 1 &&
+            $('#catalog-add').parent().find('#catalog-filter').length === 1 &&
+            $('#catalog-page-card .card-header #catalog-add').length === 0 &&
+            $('#catalog-add').prev().attr('id') === 'catalog-refresh'`);
+        await click("#catalog-add-button");
+        await waitFor("$('#catalog-add-template-modal').hasClass('show') && " +
+            "$('#catalog-add-template-node option').length === 2 && " +
+            "$('#catalog-add-template-image option').length === 2");
+        await waitFor("$('#catalog-add-template-networks option[value=virbr0]').length && !$('#catalog-add-template-modal').data('bs.modal')._isTransitioning");
+        await check("only basics and network interfaces start expanded", `
+            $('#catalog-add-template-modal .template-section').length === 4 &&
+            $('#catalog-add-template-name, #catalog-add-template-networks select').filter(':visible').length === 2 &&
+            !$('#catalog-add-template-modal details[open]').length &&
+            $('[data-resource-summary]').text() === '2 vCPU · 2 GiB' &&
+            $('[data-login-summary]').text().includes('root')`);
+        await check("Add network has a transparent background", `
+            $('#catalog-add-template-add-network').text().trim() === 'Add network' &&
+            $('#catalog-add-template-add-network').css('background-color') === 'rgba(0, 0, 0, 0)'`);
+        await check("nodes without a private network require a choice", `
+            !$('#catalog-add-template-networks select').val() && $('#catalog-add-template-submit').is(':disabled')`);
+        await evaluate("$('#catalog-add-template-networks select').val('virbr0').trigger('change')");
+        await check("Add template dialog loads nodes, images and defaults", `
+            $('#catalog-add-template-node').val() === 'node-a' &&
+            $('#catalog-add-template-image option').map((i, el) => el.value).get().join(',') === 'ubuntu,rocky' &&
+            $('#catalog-add-template-version').val() === 'v1' &&
+            $('#catalog-add-template-user').val() === 'root' &&
+            $('#template-console-password[type=password][autocomplete=new-password]').val() === '' &&
+            $('#catalog-add-template-cpu').val() === '2' &&
+            $('#catalog-add-template-mem').val() === '2' &&
+            $('#catalog-add-template-mindisk-unit').val() === 'GiB' &&
+            $('#catalog-add-template-networks [data-template-network-row]').length === 1 &&
+            $('#catalog-add-template-networks select[name=network]').val() === 'virbr0' &&
+            $('#catalog-add-template-networks [data-remove-template-network]').prop('disabled') === true &&
+            $('#catalog-add-template-submit').prop('disabled') === false`);
+        // The image dropdown is node-local: a node without images cannot be used
+        // as a template target until an image is registered there.
+        await evaluate("$('#catalog-add-template-node').val('node-b').trigger('change')");
+        await waitFor("$('#catalog-add-template-image').text().includes('Add an image to this node first')");
+        await check("template image list follows the selected node", `
+            $('#catalog-add-template-image').text().includes('Add an image to this node first') &&
+            $('#catalog-add-template-submit').prop('disabled') === true`);
+        await evaluate("$('#catalog-add-template-node').val('node-a').trigger('change')");
+        await waitFor("$('#catalog-add-template-image option').length === 2 && " +
+            "$('#catalog-add-template-image').val() === 'ubuntu'");
+        await waitFor("$('#catalog-add-template-networks option[value=virbr0]').length");
+        await click("#catalog-add-template-add-network");
+        await evaluate(`$('#catalog-add-template-name').val('tpl-new');
+            $('#catalog-add-template-networks select').eq(0).val('virbr0').trigger('change');
+            $('#catalog-add-template-networks select').eq(1).val('vr-10000').trigger('change')`);
+        await click("[data-template-resources] summary");
+        await click('[data-template-resources] [data-presets=disk] [data-gib="10"]');
+        await evaluate("$('#catalog-add-template-mem').val('-1').trigger('input')");
+        await click("[data-template-resources] summary");
+        await click("#catalog-add-template-submit");
+        await check("invalid memory reopens the resource section", `
+            $('[data-template-resources]').prop('open') && $('#catalog-add-template-mem').is(':focus')`);
+        await click('[data-template-resources] [data-presets=memory] [data-gib="2"]');
+        await click("[data-template-resources] summary");
+        await check("collapsed resources show the edited presets", `
+            $('[data-resource-summary]').text() === '2 vCPU · 2 GiB · Min disk 10 GiB'`);
+        await click("[data-template-login] summary");
+        await evaluate("$('#catalog-add-template-os').val('linux').trigger('change')");
+        await send("Emulation.setDeviceMetricsOverride", {width:320,height:640,deviceScaleFactor:1,mobile:false},sessionId);
+        await check("expanded template settings scroll with actions in view on mobile", `(() => {
+            const modal = $('#catalog-add-template-modal');
+            const body = modal.find('.modal-body')[0];
+            const footer = modal.find('.modal-footer')[0].getBoundingClientRect();
+            return body.scrollHeight > body.clientHeight && body.scrollWidth <= body.clientWidth + 1 &&
+                footer.bottom <= innerHeight && footer.right <= innerWidth;
+        })()`);
+        await send("Emulation.setDeviceMetricsOverride", {width:1440,height:1000,deviceScaleFactor:1,mobile:false},sessionId);
+        await check("Add template accepts multiple network interfaces", `
+            $('#catalog-add-template-networks [data-template-network-row]').length === 2 &&
+            $('#catalog-add-template-networks [data-remove-template-network]').prop('disabled') === false`);
+        await evaluate("$('#template-console-password').val(' temporary test ')");
+        await click("[data-template-login] summary");
+        await check("login summary shows only the OS and account", "$('[data-login-summary]').text() === 'Linux · root'");
+        await click("#catalog-add-template-submit");
+        await check("password validation reveals the login fields", "$('#template-console-password').is(':focus')");
+        await check("a mismatched password keeps the dialog open",
+            "$('#catalog-add-template-modal.show').text().includes('The passwords do not match.')");
+        await evaluate("$('#template-console-confirm').val(' temporary test ')");
+        await click("#catalog-add-template-submit");
+        {
+            const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
+                item.path === "/api/v1/nodes/node-a/proxy/api/v1/template"), "template create");
+            const post = tally.find((item) => item.method === "POST" &&
+                item.path === "/api/v1/nodes/node-a/proxy/api/v1/template");
+            assert.deepEqual(JSON.parse(post.body), {
+                name: "tpl-new", version: "v1", image: "ubuntu", osFamily: "linux", consolePassword: " temporary test ",
+                defaultUser: "root", defaultCpu: 2, defaultMem: 2048, minDisk: "10GiB",
+                interfaces: [
+                    {network: "net-a", source: "virbr0", model: "virtio"},
+                    {network: "lab", source: "vr-10000", model: "virtio"},
+                ],
+            });
+        }
+        await waitFor("$('#catalog-add-template-modal').hasClass('show') === false");
+        await waitFor(`${toastText}.includes('Template created')`);
+        console.log("PASS add template posts the node-local template payload");
+
+        await click("#catalog-body tr:first-child .table-row-more");
+        await click("#catalog-body tr:first-child [data-action=clone]");
+        await waitFor("$('#catalog-add-template-modal').hasClass('show') && !$('#catalog-add-template-submit').prop('disabled')");
+        await check("clone keeps the source image, settings and ordered virtual networks", `
+            $('#catalog-add-template-title').text() === 'Clone template' &&
+            !$('#catalog-add-template-modal details[open]').length &&
+            $('[data-login-summary]').text() === 'Ubuntu · ubuntu' &&
+            $('[data-resource-summary]').text() === '2 vCPU · 2 GiB · Min disk 10 GiB' &&
+            $('#template-console-password').val() === '' && $('#template-console-confirm').val() === '' &&
+            $('#catalog-add-template-name').val() === 'ubuntu-24.04-copy' &&
+            $('#catalog-add-template-user').val() === 'ubuntu' &&
+            $('#catalog-add-template-mindisk').val() === '10' &&
+            $('#catalog-add-template-image').val() === 'ubuntu' &&
+            $('#catalog-add-template-networks select').map((_, el) => el.value).get().join(',') === 'virbr0,vr-10000'`);
+        await evaluate("$('#catalog-add-template-node').val('node-b').trigger('change')");
+        await waitFor("$('#catalog-add-template-networks select').first().text().includes('net-b')");
+        await check("clone does not substitute networks when switching nodes", `
+            $('#catalog-add-template-submit').prop('disabled') &&
+            $('#catalog-add-template-networks select').first().val() === ''`);
+        await evaluate("$('#catalog-add-template-node').val('node-a').trigger('change')");
+        await waitFor("!$('#catalog-add-template-submit').prop('disabled')");
+        await click("[data-template-resources] summary");
+        await evaluate("$('#catalog-add-template-cpu').val(6).trigger('input')");
+        await click("#catalog-add-template-submit");
+        {
+            const cloned = (item) => item.method === "POST" && item.path.endsWith("/proxy/api/v1/template") &&
+                JSON.parse(item.body).name === "ubuntu-24.04-copy";
+            const tally = await waitRequests((items) => items.some(cloned), "template clone");
+            assert.deepEqual(JSON.parse(tally.find(cloned).body), {
+                name: "ubuntu-24.04-copy", version: "v1", image: "ubuntu", osFamily: "ubuntu",
+                defaultUser: "ubuntu", defaultCpu: 6, defaultMem: 2048, minDisk: "10GiB",
+                interfaces: [{network: "net-a", source: "virbr0", model: "virtio"}, {network: "lab", source: "vr-10000", model: "virtio"}],
+            });
+        }
+        await waitFor("!$('#catalog-add-template-modal').hasClass('show')");
+        console.log("PASS clone submits edited defaults as an independent template");
     }
 
     async function checkGuestTemplateImages() {
@@ -2748,6 +2913,7 @@ checks: try {
         catalogAuthOwners.admin.codex.authMode = "authjson";
         await evaluate("$('#codex-auth-owner').val('admin').trigger('change')");
         await waitFor("$('#codex-auth-mode-authjson:checked').length");
+        await checkFilePicker("[data-auth-browse]");
         await check("ChatGPT session copies explain refresh failures", `
             $('#codex-session-note:visible').text().includes('401') &&
             $('#codex-session-note').text().includes('refresh token')`);
@@ -7205,108 +7371,7 @@ checks: try {
 
     await evaluate("$('#catalog-tabs .devices-tab[data-tab=templates]').click()");
     await waitFor("$('#catalog-body').text().includes('ubuntu-24.04')");
-    await check("templates tab shows Add template", `
-        $('#catalog-add-button').length === 1 &&
-        $('#catalog-add-button').text().includes('Add template')`);
-    // The create entry sits on the toolbar row, next to the search box and
-    // Refresh, instead of under the page title.
-    await check("the Add action shares the row with search and refresh", `
-        $('#catalog-add').closest('.card-body-hdl').length === 1 &&
-        $('#catalog-add').parent().find('#catalog-refresh').length === 1 &&
-        $('#catalog-add').parent().find('#catalog-filter').length === 1 &&
-        $('#catalog-page-card .card-header #catalog-add').length === 0 &&
-        $('#catalog-add').prev().attr('id') === 'catalog-refresh'`);
-    await click("#catalog-add-button");
-    await waitFor("$('#catalog-add-template-modal').hasClass('show') && " +
-        "$('#catalog-add-template-node option').length === 2 && " +
-        "$('#catalog-add-template-image option').length === 2");
-    await check("Add template dialog loads nodes, images and defaults", `
-        $('#catalog-add-template-node').val() === 'node-a' &&
-        $('#catalog-add-template-image option').map((i, el) => el.value).get().join(',') === 'ubuntu,rocky' &&
-        $('#catalog-add-template-version').val() === 'v1' &&
-        $('#catalog-add-template-user').val() === 'root' &&
-        $('#template-console-password[type=password][autocomplete=new-password]').val() === '' &&
-        $('#catalog-add-template-cpu').val() === '2' &&
-        $('#catalog-add-template-mem').val() === '2048' &&
-        $('#catalog-add-template-mindisk-unit').val() === 'GiB' &&
-        $('#catalog-add-template-networks [data-template-network-row]').length === 1 &&
-        $('#catalog-add-template-networks select[name=network]').val() === 'virbr0' &&
-        $('#catalog-add-template-networks [data-remove-template-network]').prop('disabled') === true &&
-        $('#catalog-add-template-submit').prop('disabled') === false`);
-    // The image dropdown is node-local: a node without images cannot be used
-    // as a template target until an image is registered there.
-    await evaluate("$('#catalog-add-template-node').val('node-b').trigger('change')");
-    await waitFor("$('#catalog-add-template-image').text().includes('Add an image to this node first')");
-    await check("template image list follows the selected node", `
-        $('#catalog-add-template-image').text().includes('Add an image to this node first') &&
-        $('#catalog-add-template-submit').prop('disabled') === true`);
-    await evaluate("$('#catalog-add-template-node').val('node-a').trigger('change')");
-    await waitFor("$('#catalog-add-template-image option').length === 2 && " +
-        "$('#catalog-add-template-image').val() === 'ubuntu'");
-    await click("#catalog-add-template-add-network");
-    await evaluate(`$('#catalog-add-template-name').val('tpl-new');
-        $('#catalog-add-template-os').val('linux');
-        $('#catalog-add-template-mindisk').val('10');
-        $('#catalog-add-template-networks [data-template-network-row]').eq(1).find('select').val('vr-10000')`);
-    await check("Add template accepts multiple network interfaces", `
-        $('#catalog-add-template-networks [data-template-network-row]').length === 2 &&
-        $('#catalog-add-template-networks [data-remove-template-network]').prop('disabled') === false`);
-    await evaluate("$('#template-console-password').val(' temporary test ')");
-    await click("#catalog-add-template-submit");
-    await check("a mismatched password keeps the dialog open",
-        "$('#catalog-add-template-modal.show').text().includes('The passwords do not match.')");
-    await evaluate("$('#template-console-confirm').val(' temporary test ')");
-    await click("#catalog-add-template-submit");
-    {
-        const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
-            item.path === "/api/v1/nodes/node-a/proxy/api/v1/template"), "template create");
-        const post = tally.find((item) => item.method === "POST" &&
-            item.path === "/api/v1/nodes/node-a/proxy/api/v1/template");
-        assert.deepEqual(JSON.parse(post.body), {
-            name: "tpl-new", version: "v1", image: "ubuntu", osFamily: "linux", consolePassword: " temporary test ",
-            defaultUser: "root", defaultCpu: 2, defaultMem: 2048, minDisk: "10GiB",
-            interfaces: [
-                {network: "net-a", source: "virbr0", model: "virtio"},
-                {network: "lab", source: "vr-10000", model: "virtio"},
-            ],
-        });
-    }
-    await waitFor("$('#catalog-add-template-modal').hasClass('show') === false");
-    await waitFor(`${toastText}.includes('Template created')`);
-    console.log("PASS add template posts the node-local template payload");
-
-    await click("#catalog-body tr:first-child .table-row-more");
-    await click("#catalog-body tr:first-child [data-action=clone]");
-    await waitFor("$('#catalog-add-template-modal').hasClass('show') && !$('#catalog-add-template-submit').prop('disabled')");
-    await check("clone keeps the source image, settings and ordered virtual networks", `
-        $('#catalog-add-template-title').text() === 'Clone template' &&
-        $('#template-console-password').val() === '' && $('#template-console-confirm').val() === '' &&
-        $('#catalog-add-template-name').val() === 'ubuntu-24.04-copy' &&
-        $('#catalog-add-template-user').val() === 'ubuntu' &&
-        $('#catalog-add-template-mindisk').val() === '10' &&
-        $('#catalog-add-template-image').val() === 'ubuntu' &&
-        $('#catalog-add-template-networks select').map((_, el) => el.value).get().join(',') === 'virbr0,vr-10000'`);
-    await evaluate("$('#catalog-add-template-node').val('node-b').trigger('change')");
-    await waitFor("$('#catalog-add-template-networks select').first().text().includes('net-b')");
-    await check("clone does not substitute networks when switching nodes", `
-        $('#catalog-add-template-submit').prop('disabled') &&
-        $('#catalog-add-template-networks select').first().val() === ''`);
-    await evaluate("$('#catalog-add-template-node').val('node-a').trigger('change')");
-    await waitFor("!$('#catalog-add-template-submit').prop('disabled')");
-    await evaluate("$('#catalog-add-template-cpu').val(6)");
-    await click("#catalog-add-template-submit");
-    {
-        const cloned = (item) => item.method === "POST" && item.path.endsWith("/proxy/api/v1/template") &&
-            JSON.parse(item.body).name === "ubuntu-24.04-copy";
-        const tally = await waitRequests((items) => items.some(cloned), "template clone");
-        assert.deepEqual(JSON.parse(tally.find(cloned).body), {
-            name: "ubuntu-24.04-copy", version: "v1", image: "ubuntu", osFamily: "ubuntu",
-            defaultUser: "ubuntu", defaultCpu: 6, defaultMem: 2048, minDisk: "10GiB",
-            interfaces: [{network: "net-a", source: "virbr0", model: "virtio"}, {network: "lab", source: "vr-10000", model: "virtio"}],
-        });
-    }
-    await waitFor("!$('#catalog-add-template-modal').hasClass('show')");
-    console.log("PASS clone submits edited defaults as an independent template");
+    await checkTemplateForm();
 
     await checkImageLibrary();
 

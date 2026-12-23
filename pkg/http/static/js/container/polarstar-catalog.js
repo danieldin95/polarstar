@@ -2257,6 +2257,11 @@ export class Catalog extends Container {
         const modal = $(this.id("#catalog-add-template-modal"));
         bindSizePresets(modal.find("#catalog-add-template-mem"), "memory");
         bindSizePresets(modal.find("#catalog-add-template-mindisk"), "disk", modal.find("#catalog-add-template-mindisk-unit"));
+        modal.find("details").off("toggle.polarstar").on("toggle.polarstar", function () {
+            if (this.open) this.scrollIntoView({block: "nearest"});
+        });
+        modal.off(".templateSummary").on("input.templateSummary change.templateSummary",
+            "details input:not([type=password]), details select", () => this.updateTemplateSummary());
         modal.off("hidden.bs.modal.password").on("hidden.bs.modal.password", () => clearTemplatePassword(modal));
         $(this.id("#catalog-add-template-image")).off("change.polarstar")
             .on("change.polarstar", () => {
@@ -2402,9 +2407,28 @@ export class Catalog extends Container {
         rows.find("[data-remove-template-network]").prop("disabled", rows.length <= 1);
     }
 
+    updateTemplateSummary() {
+        const modal = $(this.id("#catalog-add-template-modal"));
+        const field = key => modal.find("#catalog-add-template-" + key);
+        const cpu = field("cpu").val();
+        const memory = field("mem").val();
+        const disk = field("mindisk").val();
+        modal.find("[data-resource-summary]").text([
+            cpu && cpu + " vCPU", memory && memory + " GiB",
+            disk && I18N.i("min disk") + " " + disk + " " + field("mindisk-unit").val(),
+        ].filter(Boolean).join(" · "));
+        modal.find("[data-login-summary]").text([
+            field("os").val() === "unknown" ? I18N.i("unknown") : field("os").find(":selected").text(),
+            field("user").val().trim(),
+        ].filter(Boolean).join(" · "));
+    }
+
     openAddTemplate(original = null) {
         if (original && (this.tab !== "templates" || !this.manage || !this.ownedByViewer(original))) return;
-        clearTemplatePassword($(this.id("#catalog-add-template-modal")));
+        const modal = $(this.id("#catalog-add-template-modal"));
+        clearTemplatePassword(modal);
+        modal.find("details").prop("open", false);
+        modal.find(".modal-body").scrollTop(0);
         this.cloneSource = original;
         ++this.templateImageSeq;
         this.addBusy = false;
@@ -2441,6 +2465,7 @@ export class Catalog extends Container {
         if (this.templateFamilyEdited) return;
         const option = $(this.id("#catalog-add-template-image")).find("option:selected");
         selectOSFamily($(this.id("#catalog-add-template-os")), option.data("osFamily"));
+        this.updateTemplateSummary();
     }
 
     // Only the manager's catalog filters images by owner and visibility.
@@ -2512,12 +2537,21 @@ export class Catalog extends Container {
             return;
         }
         if (!name) {
-            this.addError("template", I18N.i("name"));
+            this.addError("template", I18N.i("template name required"));
+            $(this.id("#catalog-add-template-name")).trigger("focus");
             return;
         }
-        const memory = $(this.id("#catalog-add-template-mem"))[0];
-        const disk = $(this.id("#catalog-add-template-mindisk"))[0];
-        if (!memory.reportValidity() || !disk.reportValidity()) return;
+        const modal = $(this.id("#catalog-add-template-modal"));
+        const cpu = modal.find("#catalog-add-template-cpu")[0];
+        const memory = modal.find("#catalog-add-template-mem")[0];
+        const disk = modal.find("#catalog-add-template-mindisk")[0];
+        for (const field of [cpu, memory, disk]) {
+            if (!field.validity.valid) {
+                field.closest("details").open = true;
+                field.reportValidity();
+                return;
+            }
+        }
         this.addError("template", "");
         const body = {
             name: name,
@@ -2525,12 +2559,14 @@ export class Catalog extends Container {
             image: image,
             osFamily: String($(this.id("#catalog-add-template-os")).val() || "").trim(),
             defaultUser: String($(this.id("#catalog-add-template-user")).val() || "").trim(),
-            defaultCpu: Number($(this.id("#catalog-add-template-cpu")).val()) || 0,
+            defaultCpu: Number(cpu.value) || 0,
             defaultMem: Number(memory.value) * 1024,
         };
-        const passwordError = readTemplatePassword($(this.id("#catalog-add-template-modal")), body);
+        const passwordError = readTemplatePassword(modal, body);
         if (passwordError) {
+            modal.find("[data-template-login]").prop("open", true);
             this.addError("template", passwordError);
+            modal.find("#template-console-password").trigger("focus");
             return;
         }
         const minDisk = String($(this.id("#catalog-add-template-mindisk")).val() || "").trim();
@@ -3184,7 +3220,7 @@ export class Catalog extends Container {
                                 <input id="catalog-add-image-path" type="text"
                                        class="form-control" autocomplete="off" placeholder="images/base.qcow2">
                                 <div class="input-group-append">
-                                    <button id="catalog-add-image-browse" type="button" class="btn btn-outline-info"
+                                    <button id="catalog-add-image-browse" type="button" class="btn btn-file-picker"
                                             aria-controls="catalog-add-image-browser" aria-expanded="false" disabled>
                                         <i class="bi bi-folder2-open" aria-hidden="true"></i> {{'select file' | i}}
                                     </button>
@@ -3213,86 +3249,101 @@ export class Catalog extends Container {
                                 aria-label="{{'close' | i}}"><span aria-hidden="true">&times;</span></button>
                     </div>
                     <div class="modal-body">
-                        <div id="catalog-add-template-error" class="alert alert-danger d-none py-2" role="alert"></div>
-                        <div class="form-row">
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-node">{{'node' | i}}</label>
-                                <select id="catalog-add-template-node" class="form-control form-control-sm"></select>
-                            </div>
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-image">{{'image' | i}}</label>
-                                <select id="catalog-add-template-image" class="form-control form-control-sm"></select>
-                            </div>
-                        </div>
-                        <div class="form-row">
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-name">{{'name' | i}}</label>
-                                <input id="catalog-add-template-name" type="text"
-                                       class="form-control form-control-sm" autocomplete="off">
-                            </div>
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-version">{{'version' | i}}</label>
-                                <input id="catalog-add-template-version" type="text"
-                                       class="form-control form-control-sm" autocomplete="off" placeholder="v1">
-                            </div>
-                        </div>
-                        <div class="form-row">
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-os">{{'os family' | i}}</label>
-                                <select id="catalog-add-template-os" class="form-control form-control-sm">${osFamilyOptions}</select>
-                            </div>
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-user">{{'default user' | i}}</label>
-                                <input id="catalog-add-template-user" type="text"
-                                       class="form-control form-control-sm" autocomplete="off" placeholder="root">
-                            </div>
-                        </div>
-                        <div class="form-row">
-                            ${templatePasswordFields}
-                        </div>
-                        <div class="form-row">
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-cpu">{{'cpu' | i}}</label>
-                                <input id="catalog-add-template-cpu" type="number" min="1" step="1"
-                                       class="form-control form-control-sm">
-                            </div>
-                            <div class="form-group col-md-6">
-                                <label for="catalog-add-template-mem">{{'memory gib' | i}}</label>
-                                <input id="catalog-add-template-mem" type="number" min="0.0625" step="0.0625"
-                                       class="form-control form-control-sm">
-                            </div>
-                        </div>
-                        <div class="form-row">
-                            <div class="form-group col-12">
-                                <label for="catalog-add-template-mindisk">{{'min disk' | i}}</label>
-                                <div class="input-group">
-                                    <input id="catalog-add-template-mindisk" type="number" min="0" step="any"
-                                           class="form-control form-control-sm" autocomplete="off"
-                                           placeholder="10">
-                                    <select id="catalog-add-template-mindisk-unit" class="select-twice-md"
-                                            name="minDiskUnit" aria-label="{{'disk unit' | i}}">
-                                        <option value="GiB" selected>GiB</option>
-                                        <option value="MiB">MiB</option>
-                                        <option value="TiB">TiB</option>
-                                        <option value="KiB">KiB</option>
-                                        <option value="B">B</option>
-                                    </select>
+                        <section class="template-section" aria-labelledby="template-basics-title">
+                            <h6 id="template-basics-title" class="template-section-title">
+                                <i class="bi bi-file-earmark-text" aria-hidden="true"></i>{{'template basics' | i}}
+                            </h6>
+                            <div class="form-row">
+                                <div class="form-group col-8">
+                                    <label for="catalog-add-template-name">{{'name' | i}}</label>
+                                    <input id="catalog-add-template-name" type="text"
+                                           class="form-control form-control-sm" autocomplete="off">
+                                </div>
+                                <div class="form-group col-4">
+                                    <label for="catalog-add-template-version">{{'version' | i}}</label>
+                                    <input id="catalog-add-template-version" type="text"
+                                           class="form-control form-control-sm" autocomplete="off" placeholder="v1">
+                                </div>
+                                <div class="form-group col-sm-6">
+                                    <label for="catalog-add-template-node">{{'node' | i}}</label>
+                                    <select id="catalog-add-template-node" class="form-control form-control-sm"></select>
+                                </div>
+                                <div class="form-group col-sm-6">
+                                    <label for="catalog-add-template-image">{{'image' | i}}</label>
+                                    <select id="catalog-add-template-image" class="form-control form-control-sm"></select>
                                 </div>
                             </div>
-                        </div>
-                        <div class="form-group">
-                            <div class="d-flex align-items-center justify-content-between mb-1">
-                                <label class="mb-0">{{'network interfaces' | i}}</label>
+                        </section>
+                        <section class="template-section" aria-labelledby="template-networks-title">
+                            <div class="template-section-title">
+                                <h6 id="template-networks-title">
+                                    <i class="bi bi-hdd-network" aria-hidden="true"></i>{{'network interfaces' | i}}
+                                </h6>
                                 <button id="catalog-add-template-add-network" type="button"
-                                        class="btn btn-outline-info btn-sm">
-                                    <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add network interface' | i}}
+                                        class="btn btn-link btn-sm ml-auto px-0">
+                                    <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add environment network' | i}}
                                 </button>
                             </div>
                             <div id="catalog-add-template-networks" class="form-row"
-                                 role="group" aria-label="{{'network interfaces' | i}}"></div>
-                        </div>
+                                 role="group" aria-labelledby="template-networks-title"></div>
+                        </section>
+                        <details class="template-section" data-template-resources>
+                            <summary class="template-section-title">
+                                <i class="bi bi-cpu" aria-hidden="true"></i>{{'default resources' | i}}
+                                <span class="template-summary" data-resource-summary></span>
+                                <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                            </summary>
+                            <div class="form-row">
+                                <div class="form-group col-sm-2">
+                                    <label for="catalog-add-template-cpu">{{'cpu' | i}}</label>
+                                    <input id="catalog-add-template-cpu" type="number" min="1" step="1"
+                                           class="form-control form-control-sm">
+                                </div>
+                                <div class="form-group col-sm-5">
+                                    <label for="catalog-add-template-mem">{{'memory gib' | i}}</label>
+                                    <input id="catalog-add-template-mem" type="number" min="0.0625" step="0.0625"
+                                           class="form-control form-control-sm">
+                                </div>
+                                <div class="form-group col-sm-5">
+                                    <label for="catalog-add-template-mindisk">{{'min disk' | i}}</label>
+                                    <div class="input-group">
+                                        <input id="catalog-add-template-mindisk" type="number" min="0" step="any"
+                                               class="form-control form-control-sm" autocomplete="off"
+                                               placeholder="10">
+                                        <select id="catalog-add-template-mindisk-unit" class="select-twice-md"
+                                                name="minDiskUnit" aria-label="{{'disk unit' | i}}">
+                                            <option value="GiB" selected>GiB</option>
+                                            <option value="MiB">MiB</option>
+                                            <option value="TiB">TiB</option>
+                                            <option value="KiB">KiB</option>
+                                            <option value="B">B</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+                        </details>
+                        <details class="template-section" data-template-login>
+                            <summary class="template-section-title">
+                                <i class="bi bi-shield-lock" aria-hidden="true"></i>{{'template system and login' | i}}
+                                <span class="template-summary" data-login-summary></span>
+                                <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                            </summary>
+                            <div class="form-row">
+                                <div class="form-group col-sm-6">
+                                    <label for="catalog-add-template-os">{{'os family' | i}}</label>
+                                    <select id="catalog-add-template-os" class="form-control form-control-sm">${osFamilyOptions}</select>
+                                </div>
+                                <div class="form-group col-sm-6">
+                                    <label for="catalog-add-template-user">{{'default user' | i}}</label>
+                                    <input id="catalog-add-template-user" type="text"
+                                           class="form-control form-control-sm" autocomplete="off" placeholder="root">
+                                </div>
+                                ${templatePasswordFields}
+                            </div>
+                        </details>
                     </div>
                     <div class="modal-footer">
+                        <div id="catalog-add-template-error" class="text-danger text-break mr-auto d-none" role="alert"></div>
                         <button id="catalog-add-template-cancel" type="button"
                                 class="btn btn-outline-dark btn-sm">{{'cancel' | i}}</button>
                         <button id="catalog-add-template-submit" type="button"

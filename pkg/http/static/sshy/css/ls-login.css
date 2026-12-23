@@ -124,15 +124,10 @@
     position: relative;
     display: inline-block;
     padding: 6px 10px;
-    border: 1px solid #455a64;
+    border: 1px solid transparent;
     border-radius: 4px;
-    color: #cfd8dc;
     font-size: 12px;
     cursor: pointer;
-}
-
-.ls-file:hover {
-    border-color: #4fc3f7;
 }
 
 .ls-file input {

@@ -232,6 +232,7 @@ Node.js 22+ 和 Chrome/Chromium：
 make test-polarstar
 node tests/dashboard-polarstar.mjs --language
 node tests/dashboard-polarstar.mjs --guest-selection
+node tests/dashboard-polarstar.mjs --template-form
 node tests/dashboard-polarstar.mjs --guest-template-images
 LIGHTSTAR_TEST_CHROME=/path/to/chromium node tests/dashboard-polarstar.mjs
 LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 make test-polarstar

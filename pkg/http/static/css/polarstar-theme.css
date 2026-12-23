@@ -419,8 +419,6 @@
     outline: 2px solid var(--ps-link);
     outline-offset: 2px;
 }
-[data-theme="light"] .automation-page input[type="file"],
-[data-theme="light"] .automation-page input[type="file"]::file-selector-button { color: var(--ps-text); }
 /* Detail headers have no column padding to offset Bootstrap's negative row
    margins. Match the card body's inset and keep wrapped actions on the right. */
 .card-header:has(> .row :is(#refresh, #ol-refresh)) {

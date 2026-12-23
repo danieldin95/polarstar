@@ -1493,6 +1493,12 @@ network name from the source bridge. Missing or ambiguous mappings fail the
 template copy. A standalone bridge requires a matching standalone bridge on
 the target. Existing templates with the same name are skipped.
 
+**Add template** and **Clone template** show **Template basics** and
+**Network interfaces** first. Expand **Default resources** to change CPU,
+memory or minimum disk size. Expand **System and login** to set the OS
+family, default user or console password. Both sections show a summary
+when collapsed and reopen if a field fails validation.
+
 When adding or cloning a template, set an optional **Console password** for
 recovery. New guests using the template's default account share this password.
 Use a trusted template, keep the password private and store it separately.
@@ -1528,7 +1534,7 @@ remain available to a writer from the row menu (and the owning node's
 **Automation Center**). **Add template** accepts one or more network interfaces:
 each row is a drop-down of the networks available on the selected node (local
 libvirt networks plus manager-owned VXLAN networks that include that node) and
-submits an interface with model `virtio`; use **Add network interface** to add
+submits an interface with model `virtio`. Use **Add network** to add
 rows (up to 8) and the row's remove button to drop one.
 
 ### Audit page

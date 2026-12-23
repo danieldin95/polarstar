@@ -317,15 +317,28 @@ a:hover, a:focus {
 }
 
 .context {
+    --page-gutter: 1.25rem;
+    --page-bottom: 1.5rem;
+    --page-gap: .6rem;
     width: auto;
     min-height: 100vh;
     height: auto;
     margin-top: 0;
     /* Page gutter: panels read as cards instead of full-bleed strips. */
-    padding: 1rem 1.25rem 1.5rem;
+    padding: 1rem var(--page-gutter) 0;
     display: flex;
     flex-direction: column;
-    gap: .6rem;
+    gap: var(--page-gap);
+}
+
+/* Fill unused space below the cards, retaining just the bottom gutter on long pages. */
+.context::after {
+    content: "";
+    flex: 1 0 var(--page-bottom);
+    margin: calc(-1 * var(--page-gap)) calc(-1 * var(--page-gutter)) 0;
+    background: url("../images/page-water.svg") center bottom /
+        100% min(100%, clamp(4rem, 10vw, 9rem)) no-repeat;
+    pointer-events: none;
 }
 
 .container {
@@ -783,9 +796,11 @@ ol, ul, dl {
     }
 
     .context {
+        --page-gutter: .9rem;
+        --page-bottom: 1.25rem;
         margin-left: 0;
         margin-top: 0;
-        padding: .9rem .9rem 1.25rem;
+        padding-top: .9rem;
     }
 
     #navigation #navs .brand-name {
