@@ -10,6 +10,27 @@ import (
 	"time"
 )
 
+func TestScheduledSocketPaths(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	cmd, err := TestCommand(Config{User: "tester", RepoURL: "file:///repo"}, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := "/opt/psr/" + id[:24] + "/work/project"
+	if !strings.Contains(cmd, project) {
+		t.Fatalf("missing short checkout %s", project)
+	}
+	for _, socket := range []string{
+		"013/reject.sock", "015/workaround.sock",
+		"017/dpdkvhostclient0", "019/dpdkvhostuser0",
+	} {
+		p := project + "/tests/system-dpdk-testsuite.dir/" + socket
+		if len(p) >= 108 { // Linux sockaddr_un.sun_path includes the NUL.
+			t.Errorf("socket path too long (%d bytes): %s", len(p), p)
+		}
+	}
+}
+
 func TestFreshTestCommand(t *testing.T) {
 	// Use real local clones and the actual post-create runner. Replace privileged
 	// guest setup and paths, so this test also works without libvirt or root.
@@ -30,10 +51,16 @@ func TestFreshTestCommand(t *testing.T) {
 		"timeout": `if [ "$1" = "-k" ]; then shift 2; fi
 shift; exec "$@"`,
 		"install": `while [ "$#" -gt 1 ]; do shift; done; mkdir -p "$1"`,
-		"chgrp":   "exit 0", "flock": "exit 0", "chown": "exit 0", "find": "exit 0",
+		"chgrp":   "exit 0", "flock": "exit 0", "chown": "exit 0",
 		"su": `while [ "$#" -gt 1 ]; do shift; done; exec /bin/bash -c "$1"`,
 	} {
 		write(bin+"/"+name, "#!/bin/sh\n"+script+"\n")
+	}
+	// The guest uses GNU find.  Exercise retention when available.
+	findVersion, _ := exec.Command("find", "--version").Output()
+	gnuFind := strings.Contains(string(findVersion), "GNU findutils")
+	if !gnuFind {
+		write(bin+"/find", "#!/bin/sh\nexit 0\n")
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("HOME", dir)
@@ -76,7 +103,7 @@ shift; exec "$@"`,
 			git(repo, "add", ".")
 			git(repo, "-c", "user.name=ci", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "fixture")
 		}
-		id := fmt.Sprintf("%032x", n)
+		id := fmt.Sprintf("%024x%08x", n, n)
 		cmd, err := TestCommand(cfg, id)
 		if err != nil {
 			t.Fatal(err)
@@ -84,13 +111,18 @@ shift; exec "$@"`,
 		if strings.Contains(cmd, cfg.RepoPath) || strings.Contains(cmd, cfg.Auto.Path) || strings.Contains(cmd, "reusing the existing") {
 			t.Fatal("existing checkout referenced")
 		}
-		cmd = strings.NewReplacer(runRoot, dir+"/runs", "/home/tester", dir+"/home", "/run/lightstar-rerun.lock", dir+"/lock").Replace(cmd)
+		cmd = strings.NewReplacer(runRoot, dir+"/runs", shortRunRoot, dir+"/psr",
+			"/home/tester", dir+"/home", "/run/lightstar-rerun.lock", dir+"/lock").Replace(cmd)
 		proc := exec.Command("/bin/sh", "-c", cmd)
 		proc.Dir = dir
 		if out, err := proc.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 		work := filepath.Join(dir, "runs", id)
+		target, err := os.Readlink(work)
+		if err != nil || target != dir+"/psr/"+id[:24] {
+			t.Fatalf("run alias %s -> %s: %v", work, target, err)
+		}
 		read := func(name string) string {
 			data, _ := os.ReadFile(filepath.Join(work, name))
 			return strings.TrimSpace(string(data))
@@ -99,13 +131,40 @@ shift; exec "$@"`,
 		for read("exit.rc") == "" && time.Now().Before(until) {
 			time.Sleep(20 * time.Millisecond)
 		}
+		if !strings.Contains(read("env"), "BOOT_REPO="+target+"/work/project\n") ||
+			!strings.Contains(read("env"), "BOOT_AUTO="+target+"/work/automation\n") {
+			t.Fatalf("runner used a long path: %s", read("env"))
+		}
 		if n == 1 {
+			if out, err := exec.Command("/bin/sh", "-c", cmd).CombinedOutput(); err != nil {
+				t.Fatalf("duplicate dispatch: %v: %s", err, out)
+			}
+			otherID := id[:24] + "ffffffff"
+			collision := strings.ReplaceAll(cmd, id, otherID)
+			if err := exec.Command("/bin/sh", "-c", collision).Run(); err == nil {
+				t.Fatal("different full ID reused a checkout with the same prefix")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "runs", otherID)); !os.IsNotExist(err) {
+				t.Fatal("prefix collision exposed another run's files")
+			}
+			if gnuFind {
+				old := time.Now().Add(-4 * 24 * time.Hour)
+				if err := os.Chtimes(target, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := os.Stat(work + "/work"); !os.IsNotExist(err) {
 				t.Fatal("successful run retained its temporary checkout")
 			}
 		} else if read("work/project/version") != fmt.Sprintf("project-%d", n) ||
 			!strings.Contains(read("work/automation/30-case.sh"), fmt.Sprintf("script-%d", n)) {
 			t.Fatalf("run %d lost its failed checkout: %s", n, read("bootstrap.log"))
+		}
+		if n == 2 && gnuFind {
+			first := filepath.Join(dir, "runs", fmt.Sprintf("%024x%08x", 1, 1))
+			if _, err := os.Lstat(first); !os.IsNotExist(err) {
+				t.Fatal("expired run or its alias was retained")
+			}
 		}
 		if n == 4 {
 			if read("exit.rc") != "9" || read("case.rc") != "" {
@@ -121,12 +180,12 @@ shift; exec "$@"`,
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := exec.Command("/bin/sh", "-c", strings.ReplaceAll(readCmd, runRoot, dir+"/runs")).Output()
+		out, err := exec.Command("/bin/sh", "-c", strings.NewReplacer(runRoot, dir+"/runs", shortRunRoot, dir+"/psr").Replace(readCmd)).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
 		chunk, err := ParseChunk(string(out))
-		if err != nil || chunk.Case == nil || *chunk.Case != 7*(n-1) || chunk.Exit == nil || *chunk.Exit != 0 || chunk.Truncated || strings.TrimSpace(string(chunk.Automation)) != read("star-auto.log") {
+		if err != nil || !chunk.ShortWorkDir || chunk.Case == nil || *chunk.Case != 7*(n-1) || chunk.Exit == nil || *chunk.Exit != 0 || chunk.Truncated || strings.TrimSpace(string(chunk.Automation)) != read("star-auto.log") {
 			t.Fatal("guest log chunk", err, string(out))
 		}
 		report := string(chunk.Report)
@@ -184,7 +243,7 @@ func TestRunLogOffsetsAndLimit(t *testing.T) {
 		return part
 	}
 	partial := fetch(MaxLogBytes - 100)
-	if !partial.Truncated || len(partial.Bootstrap) != 100 || string(partial.Automation) != "line2\n" || partial.Case == nil || *partial.Case != 17 {
+	if !partial.Truncated || partial.ShortWorkDir || len(partial.Bootstrap) != 100 || string(partial.Automation) != "line2\n" || partial.Case == nil || *partial.Case != 17 {
 		t.Fatal(partial)
 	}
 	if c := fetch(MaxLogBytes); len(c.Bootstrap) != 0 || !c.Truncated || c.Exit == nil {

@@ -26,7 +26,15 @@ func TestClusterDashboard(t *testing.T) {
 	store, _, _, _ := clusterEnvironmentFixture(t)
 	run := environmentTestRecord()
 	run.Environment, run.EnvID, run.EnvRevision = "app", "id", 1
+	run.ExpiresAt = time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	if err := store.Add(run); err != nil {
+		t.Fatal(err)
+	}
+	private := environmentTestRecord()
+	private.Name, private.Owner, private.Environment, private.EnvRevision = "private-lab", "alice", "private", 1
+	private.Members = nil
+	private.ExpiresAt, private.ExpiryStopped = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), true
+	if err := store.Add(private); err != nil {
 		t.Fatal(err)
 	}
 	old := localNodeEnabled
@@ -115,6 +123,10 @@ func TestClusterDashboard(t *testing.T) {
 	if !cold.Metadata.Refreshing || !cold.Metadata.Partial["instances"] || cold.Metadata.CapturedAt != "" || len(cold.Instances) != 0 {
 		t.Fatalf("cold dashboard: %+v", cold.Metadata)
 	}
+	if len(cold.ExpiryWarnings) != 2 || cold.ExpiryWarnings[0].Deployment != private.Name ||
+		cold.ExpiryWarnings[0].Level != "expired" || cold.ExpiryWarnings[1].Level != "critical" {
+		t.Fatalf("expiry warnings independent of node inventory: %+v", cold.ExpiryWarnings)
+	}
 	release <- struct{}{}
 	view := wait()
 	if len(view.Metadata.Partial) != 0 || view.Metadata.CapturedAt == "" || len(view.Nodes) != 2 || view.Nodes[0].CPU.Cores != 8 ||
@@ -138,9 +150,31 @@ func TestClusterDashboard(t *testing.T) {
 	if len(scoped.AutomationFailures) != 1 || len(scoped.Instances) != 1 || scoped.Deployments["running"] != 1 || scoped.AttachedDeployments != 1 || scoped.Environments != 1 {
 		t.Fatal("env:rw includes access to the owner's guests and deployments")
 	}
+	if len(scoped.ExpiryWarnings) != 1 || scoped.ExpiryWarnings[0].Deployment != run.Name ||
+		scoped.ExpiryWarnings[0].Owner != "bob" || scoped.ExpiryWarnings[0].Environment != run.Environment {
+		t.Fatalf("owner expiry warnings: %+v", scoped.ExpiryWarnings)
+	}
+	checkMenu := func(want int) {
+		t.Helper()
+		w := serveAPI(router, bearerTokenRequest("GET", "/api/v1/cluster/envs", token, ""))
+		var list schema.ListClusterEnvironmentDefinition
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil || list.ExpiryWarningCount != want {
+			t.Fatalf("menu warning count: want %d, got %s", want, w.Body.String())
+		}
+	}
+	checkMenu(1)
+	if err := store.Update(run.Name, func(rec *schema.ClusterEnvironmentRecord) {
+		rec.ExpiresAt = time.Now().Add(8 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkMenu(0)
+	if len(bob().ExpiryWarnings) != 0 {
+		t.Fatal("renewed deployment still warns")
+	}
 	catalog := createTokenAsAdmin(t, router, password, `{"name":"catalog","user":"bob","scopes":["catalog:rw"]}`).Token
 	limited := read(bearerTokenRequest("GET", path, catalog, ""))
-	if len(limited.AutomationFailures) != 0 || len(limited.Instances) != 0 || limited.Deployments != nil {
+	if len(limited.ExpiryWarnings) != 0 || len(limited.AutomationFailures) != 0 || len(limited.Instances) != 0 || limited.Deployments != nil {
 		t.Fatal("catalog scope exposed guests or deployments")
 	}
 	if err := owners.Set("a", "uuid-1", "lab-worker", "alice", "admin"); err != nil {
@@ -231,7 +265,7 @@ func TestDashboardAutomationInventory(t *testing.T) {
 	}
 }
 
-func TestDashboardLatestFailures(t *testing.T) {
+func TestDashboardFailureHistory(t *testing.T) {
 	clusterOwnersFixture(t)
 	store, err := testrun.Open(t.TempDir())
 	if err != nil {
@@ -263,11 +297,20 @@ func TestDashboardLatestFailures(t *testing.T) {
 		failures, _ := dashboardAutomation(u, []schema.ClusterEnvironmentRecord{rec}, console, store)
 		return failures
 	}
-	record("error", "manual")
-	last := record("failed", "scheduled")
+	first := record("error", "manual")
+	second := record("failed", "scheduled")
+	third := record("failed", "manual")
+	last := record("timeout", "manual")
 	record("skipped", "scheduled")
-	if got := rows(owner); len(got) != 2 || got[0].RunID != last || got[0].Trigger != "scheduled" || got[1].Member != "db" {
-		t.Fatalf("latest per member: %+v", got)
+	record("unknown", "manual")
+	got := rows(owner)
+	if len(got) != 5 || got[4].Member != "db" || got[2].Trigger != "scheduled" {
+		t.Fatalf("failure history: %+v", got)
+	}
+	for i, id := range []string{last, third, second, first} {
+		if got[i].RunID != id || !got[i].At.After(got[i+1].At) {
+			t.Fatalf("failure %d: want %s, got %+v", i, id, got[i])
+		}
 	}
 	for _, u := range []schema.User{{Name: "alice", Type: "guest"}, {Name: "bob", Type: "guest", Token: "read", Scopes: []string{"cluster:r"}}} {
 		if len(rows(u)) != 0 {
@@ -283,8 +326,8 @@ func TestDashboardLatestFailures(t *testing.T) {
 	if got := rows(owner); len(got) != 1 || got[0].Member != "db" {
 		t.Fatal("pass did not clear the previous failure")
 	}
-	record("timeout", "scheduled")
-	if got := rows(owner); len(got) != 2 || got[0].State != "timeout" {
+	afterPass := record("timeout", "scheduled")
+	if got := rows(owner); len(got) != 2 || got[0].State != "timeout" || got[0].RunID != afterPass {
 		t.Fatal("missing timeout")
 	}
 	console[dashboardMember{"a", "uuid-1", "lab-worker", "lab-worker"}] = automationResult{State: "passed", At: now.Add(time.Minute)}
@@ -347,5 +390,27 @@ func TestDashboardRunningAutomation(t *testing.T) {
 	}
 	if failed, active := rows(owner); len(failed)+len(active) != 0 {
 		t.Fatal("successful run did not clear progress and failure")
+	}
+}
+
+func TestDashboardExpiryWindows(t *testing.T) {
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		after time.Duration
+		level string
+	}{
+		{-time.Second, "expired"}, {0, "expired"}, {time.Second, "critical"}, {48 * time.Hour, "critical"},
+		{48*time.Hour + time.Second, "soon"}, {7 * 24 * time.Hour, "soon"}, {7*24*time.Hour + time.Second, ""},
+	} {
+		at := now.Add(tc.after)
+		when, level := deploymentWarning(at.Format(time.RFC3339), now)
+		if level != tc.level || !when.Equal(at) {
+			t.Fatalf("remaining %v: got %s %v", tc.after, level, when)
+		}
+	}
+	for _, invalid := range []string{"", "invalid"} {
+		if _, level := deploymentWarning(invalid, now); level != "" {
+			t.Fatal("invalid expiry classified as", level)
+		}
 	}
 }

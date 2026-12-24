@@ -57,7 +57,7 @@ func TestScheduledBootstrap(t *testing.T) {
 			}
 			return "", 0, nil
 		}
-		return "0\n7\npost-create\n" + strings.Repeat("a", 40) + "\n\nYm9vdAo=\nY2FzZQo=\n" + base64.StdEncoding.EncodeToString([]byte(report)) + "\n0\n", 0, nil
+		return "0\n7\npost-create\n" + strings.Repeat("a", 40) + "\n\nYm9vdAo=\nY2FzZQo=\n" + base64.StdEncoding.EncodeToString([]byte(report)) + "\n0\nshort\n", 0, nil
 	}
 	s, err := testrun.Open(t.TempDir())
 	if err != nil {
@@ -94,7 +94,7 @@ func TestScheduledBootstrap(t *testing.T) {
 	}
 	executeTest(s, due[0], true)
 	r, _ := s.Get(due[0].ID)
-	if r.State != "failed" || r.Case == nil || *r.Case != 7 || len(r.Files) != 3 || r.Project != strings.Repeat("a", 40) {
+	if r.State != "failed" || !r.ShortWorkDir || r.Case == nil || *r.Case != 7 || len(r.Files) != 3 || r.Project != strings.Repeat("a", 40) {
 		t.Fatalf("run = %+v", r)
 	}
 	logURL := "/api/v1/cluster/bootstrap/runs/" + r.ID + "/logs/star-auto.log"
@@ -161,7 +161,7 @@ func TestScheduledBootstrap(t *testing.T) {
 	if scheduleAllowed(schema.User{Type: "guest", Name: "other"}, "bob") {
 		t.Fatal("shared logs")
 	}
-	if _, ok := currentTarget(r); ok {
+	if _, reason := currentTarget(&r); reason != "target_changed" {
 		t.Fatal("changed owner should pause plan")
 	}
 }
@@ -289,13 +289,14 @@ func TestBootstrapLivePreview(t *testing.T) {
 		t.Helper()
 		w := get(path)
 		var p struct {
-			State string
-			Exit  *int
-			Text  string
-			Files []testrun.File
+			State        string
+			Exit         *int
+			Text         string
+			Files        []testrun.File
+			ShortWorkDir bool
 		}
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
-			json.Unmarshal(w.Body.Bytes(), &p) != nil || p.State != state || p.Text != text || len(p.Files) != files || strings.Contains(w.Body.String(), "hidden") {
+			json.Unmarshal(w.Body.Bytes(), &p) != nil || p.State != state || p.ShortWorkDir != run.ShortWorkDir || p.Text != text || len(p.Files) != files || strings.Contains(w.Body.String(), "hidden") {
 			t.Fatalf("preview %d %s", w.Code, w.Body.String())
 		}
 		if (p.Exit == nil) != (run.Exit == nil) || p.Exit != nil && *p.Exit != *run.Exit {
@@ -303,6 +304,10 @@ func TestBootstrapLivePreview(t *testing.T) {
 		}
 	}
 	check("running", "", 0)
+	run.ShortWorkDir = true
+	if err := s.Update(run, false); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Append(run.ID, testrun.Automation, []byte("test\npassword=hidden\nincomplete")); err != nil {
 		t.Fatal(err)
 	}
@@ -322,5 +327,72 @@ func TestBootstrapLivePreview(t *testing.T) {
 	check("passed", "", 2)
 	if w := get("star-auto.log?download=1"); w.Code != 200 || w.Body.String() != "test\n[redacted]\nincomplete" {
 		t.Fatal("sealed log", w.Code, w.Body.String())
+	}
+}
+
+func TestScheduledBootstrapUnconfirmed(t *testing.T) {
+	automationFixture(t)
+	clusterApiFixture(t)
+	records, _, _, _ := clusterEnvironmentFixture(t)
+	rec := environmentTestRecord()
+	rec.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if err := records.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	s, err := testrun.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Manual(scheduleTarget(rec, rec.Members[0]), testrun.Actor{Name: "bob"}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Stage = "post-create"
+	executeTest(s, r, false)
+	if err := records.Update(rec.Name, func(e *schema.ClusterEnvironmentRecord) {
+		e.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = testrun.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := s.Get(r.ID)
+	if !ok || got.State != "unknown" || got.Reason != "deployment_expired" || got.ExpiredAt != rec.ExpiresAt ||
+		got.Stage != r.Stage || got.Ended.IsZero() || got.Archive != "partial" {
+		t.Fatalf("expired run after renewal: %+v", got)
+	}
+	mgr := tokenRoleRouter(true)
+	Cluster{}.Router(mgr)
+	old := bootstrapStore
+	bootstrapStore = s
+	defer func() { bootstrapStore = old }()
+	url := "http://lightstar/api/v1/cluster/bootstrap/runs/" + r.ID + "/logs/bootstrap.log?preview=1"
+	w := serveAPI(mgr, basicRequest("GET", url, "bob", "bob-secret", ""))
+	var preview testrun.Run
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Reason != got.Reason ||
+		preview.ExpiredAt != got.ExpiredAt || !preview.Ended.Equal(got.Ended) || preview.Stage != r.Stage {
+		t.Fatalf("unconfirmed preview %d %s", w.Code, w.Body.String())
+	}
+	for _, tc := range []struct{ state, member, expiry, want string }{
+		{"ready", "ready", "", ""},
+		{"ready", "ready", "invalid", "invalid_expiry"},
+		{"deleting", "ready", "", "deployment_not_ready"},
+		{"ready", "failed", "", "member_not_ready"},
+	} {
+		if err := records.Update(rec.Name, func(e *schema.ClusterEnvironmentRecord) {
+			e.State, e.Members[0].State, e.ExpiresAt = tc.state, tc.member, tc.expiry
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, reason := currentTarget(&r); reason != tc.want || r.ExpiredAt != "" {
+			t.Fatalf("target %+v: got %q, deadline %q", tc, reason, r.ExpiredAt)
+		}
+	}
+	r.Environment = "absent"
+	if _, reason := currentTarget(&r); reason != "deployment_missing" {
+		t.Fatalf("missing deployment: %s", reason)
 	}
 }

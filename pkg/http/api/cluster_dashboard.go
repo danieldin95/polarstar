@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/metrics"
@@ -64,6 +66,36 @@ type dashboardStore struct {
 	Available  uint64 `json:"available"`
 }
 
+type dashboardExpiry struct {
+	Environment string    `json:"environment"`
+	Deployment  string    `json:"deployment"`
+	Owner       string    `json:"owner"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	Level       string    `json:"level"`
+}
+
+// Match the deployment page's rolling windows. An expired deployment remains
+// visible after shutdown until it is renewed or removed.
+func deploymentWarning(deadline string, now time.Time) (time.Time, string) {
+	if deadline == "" {
+		return time.Time{}, ""
+	}
+	at, err := time.Parse(time.RFC3339, deadline)
+	if err != nil {
+		return time.Time{}, ""
+	}
+	switch remaining := at.Sub(now); {
+	case remaining <= 0:
+		return at, "expired"
+	case remaining <= 48*time.Hour:
+		return at, "critical"
+	case remaining <= 7*24*time.Hour:
+		return at, "soon"
+	default:
+		return at, ""
+	}
+}
+
 type dashboardView struct {
 	Metadata            dashboardMeta    `json:"metadata"`
 	Nodes               []dashboardNode  `json:"nodes"`
@@ -77,8 +109,9 @@ type dashboardView struct {
 	AttachedDeployments int              `json:"attachedDeployments"`
 	Deployments         map[string]int   `json:"deployments"`
 
-	AutomationFailures []dashboardRun `json:"automationFailures,omitempty"`
-	AutomationRunning  []dashboardRun `json:"automationRunning,omitempty"`
+	ExpiryWarnings     []dashboardExpiry `json:"expiryWarnings,omitempty"`
+	AutomationFailures []dashboardRun    `json:"automationFailures,omitempty"`
+	AutomationRunning  []dashboardRun    `json:"automationRunning,omitempty"`
 }
 
 func dashboardVisible(user schema.User, kind, node, id string) bool {
@@ -232,12 +265,25 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 		runs := visibleDeployments(user)
 		view.AutomationFailures, view.AutomationRunning = dashboardAutomation(user, runs, results, bootstrapStore)
 		resolveDeploymentStates(r, runs, inventory)
+		now := time.Now()
 		for _, run := range runs {
 			view.Deployments[run.State]++
+			if at, level := deploymentWarning(run.ExpiresAt, now); level != "" {
+				view.ExpiryWarnings = append(view.ExpiryWarnings, dashboardExpiry{
+					Environment: run.Environment, Deployment: run.Name, Owner: normalizeResourceOwner(run.Owner),
+					ExpiresAt: at, Level: level,
+				})
+			}
 			if id, found := definitions[run.Environment]; found && id == run.EnvID {
 				view.AttachedDeployments++
 			}
 		}
+		slices.SortFunc(view.ExpiryWarnings, func(a, b dashboardExpiry) int {
+			if order := a.ExpiresAt.Compare(b.ExpiresAt); order != 0 {
+				return order
+			}
+			return strings.Compare(a.Deployment, b.Deployment)
+		})
 	}
 	ResponseJson(w, view)
 }

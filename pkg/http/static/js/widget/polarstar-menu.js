@@ -139,8 +139,17 @@ function setEnvironments(total, runs) {
         `${total} ${I18N.i("env configuration")} · ${runs} ${I18N.i("project deployments")}`);
 }
 
+function setExpiryWarning(count) {
+    const badge = $("[data-expiry-warning]");
+    const visible = count > 0 && Permission.canReadEnvironments();
+    const label = visible ? I18N.i("deployment expiry warnings") + " · " + count : "";
+    badge.toggleClass("d-none", !visible).attr("title", label).attr("aria-label", label);
+    badge.children("span").text(visible ? count : "");
+}
+
 export function updateDashboardStats(data) {
     ++statsSeq;
+    setExpiryWarning(data?.expiryWarnings?.length);
     if (!data) {
         $("[data-tab-count]").each((_, el) => unavailable(el.dataset.tabCount));
         return;
@@ -189,8 +198,10 @@ function refreshEnvironmentStats(api, seq) {
         const total = totalOf(resp);
         const runs = (resp.items || []).reduce((sum, env) => sum + (Number(env.deploymentCount) || 0), 0);
         setEnvironments(total, runs);
-    }, () => {
+        setExpiryWarning(resp.expiryWarningCount);
+    }, error => {
         if (seq === statsSeq) {
+            if ([401, 403].includes(error?.status)) setExpiryWarning(0);
             unavailable("environments");
         }
     });

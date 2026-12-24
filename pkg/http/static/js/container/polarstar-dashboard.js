@@ -3,7 +3,7 @@ import {Container} from "./container.js";
 import {ClusterApi} from "../api/clusterapi.js";
 import {Permission} from "../lib/permission.js";
 import {I18N} from "../lib/i18n.js";
-import {formatClock, formatShortTime} from "../lib/time.js";
+import {formatClock, formatShortTime, formatTime} from "../lib/time.js";
 import {formatRate} from "../lib/linechart.js";
 import {nodeStateClass} from "./cluster.js";
 
@@ -28,6 +28,14 @@ function percent(value, total) {
         return 0;
     }
     return Math.max(0, Math.min(100, Math.round(value / total * 100)));
+}
+
+function timeLeft(ms) {
+    const minutes = Math.floor(ms / 60000);
+    if (minutes < 1) return I18N.i("expiry under minute");
+    const hours = Math.floor(minutes / 60);
+    const key = hours >= 24 ? "expiry days left" : hours ? "expiry hours left" : "expiry minutes left";
+    return I18N.i(key).replace("{d}", Math.floor(hours / 24)).replace("{h}", hours % 24).replace("{m}", minutes % 60);
 }
 
 function nodeStateLabel(state) {
@@ -328,22 +336,48 @@ export class Dashboard extends Container {
             available: true, total: Object.values(counts).reduce((sum, count) => sum + count, 0),
             states: Object.entries(counts).map(([label, count]) => ({label, count})),
         } : null;
+        const now = Date.now();
+        const expiryWarnings = (deployments && data.expiryWarnings || []).map(warning => {
+            const left = Date.parse(warning.expiresAt) - now;
+            const expired = warning.level === "expired" || left <= 0;
+            return {
+                ...warning, time: formatTime(warning.expiresAt),
+                remaining: expired ? I18N.i("environment expired") : timeLeft(left),
+                label: I18N.i(expired ? "environment expired" :
+                    warning.level === "critical" ? "environment expiry critical" : "environment expires soon"),
+                href: "#/deployments/" + encodeURIComponent(warning.environment) + "/" + encodeURIComponent(warning.deployment),
+            };
+        });
         const failures = deployments && data.automationFailures || [];
         const activeRuns = deployments && data.automationRunning || [];
-        const automation = [...activeRuns, ...failures].map(run => {
+        // The API sorts failures newest first. Keep the first run and its log
+        // together, even if an older run has a more complete archive.
+        const latestFailures = new Map();
+        for (const run of failures) {
+            const key = JSON.stringify([run.environment, run.deployment, run.node, run.uuid, run.member]);
+            const latest = latestFailures.get(key);
+            if (latest) latest.failureCount++;
+            else latestFailures.set(key, {...run, failureCount: 1});
+        }
+        const automation = [...activeRuns, ...latestFailures.values()].map(run => {
             const href = "#/deployments/" + encodeURIComponent(run.environment) + "/" + encodeURIComponent(run.deployment);
             const query = new URLSearchParams(run.runId ? {run: run.runId} : {bootstrap: run.uuid});
-            const detail = [run.stage, run.case != null && "case rc=" + run.case,
+            const status = I18N.i("schedule " + run.state);
+            const grouped = run.failureCount > 1;
+            const detail = [grouped && run.state !== "failed" && status,
+                run.stage, run.case != null && "case rc=" + run.case,
                 run.exit && "bootstrap rc=" + run.exit, !run.stage && run.reason].filter(Boolean);
             return {
-                ...run, href, logs: href + "?" + query,
+                ...run, href, logs: href + "?" + query, shortId: run.runId?.slice(0, 8),
+                logStatus: ["expired", "failed"].includes(run.archive) ? I18N.i("schedule archive " + run.archive) : "",
                 source: run.runId ? I18N.i("schedule " + run.trigger) : I18N.i("automation"),
-                result: I18N.i("schedule " + run.state), detail: detail.join(" · "),
+                result: grouped ? I18N.i("failed") + " ×" + run.failureCount : status,
+                detail: detail.join(" · "),
                 time: formatShortTime(run.at),
             };
         });
         return {cards, nodes, allNodesReady, runningGuests, guestUsagePartial, usageStatus, datastores, deployments,
-            automation, failureCount: failures.length, runningCount: activeRuns.length};
+            expiryWarnings, automation, failureCount: failures.length, runningCount: activeRuns.length};
     }
 
     renderView(view) {
@@ -379,6 +413,31 @@ export class Dashboard extends Container {
         </a>
         {{/if}}
         <div class="dash-panels">
+            {{if expiryWarnings.length}}
+            <article id="dashboard-expiry" class="dash-card dash-card-wide" aria-labelledby="dashboard-expiry-title">
+                <div class="dash-card-head flex-wrap">
+                    <h2 class="dash-card-title" id="dashboard-expiry-title">
+                        <i class="bi bi-exclamation-triangle-fill text-warning mr-2" aria-hidden="true"></i>{{'deployment expiry warnings' | i}}
+                        <strong class="ml-2">{{expiryWarnings.length}}</strong>
+                    </h2>
+                    <span class="dash-card-desc">{{'expiry warning hint' | i}}</span>
+                </div>
+                <ul class="list-unstyled mb-0">
+                    {{each expiryWarnings item}}
+                    <li data-expiry="{{item.level}}">
+                        <div class="text-break">
+                            <a class="font-weight-bold" href="{{item.href}}">{{item.deployment}}</a>
+                            <div class="text-muted">{{item.environment}} · {{'owner' | i}} {{item.owner}}</div>
+                        </div>
+                        <strong class="deployment-expiry" data-expiry="{{item.level}}" title="{{item.label}}">
+                            <i class="bi bi-exclamation-triangle mr-1" aria-hidden="true"></i>{{item.remaining}}
+                        </strong>
+                        <time datetime="{{item.expiresAt}}" title="{{item.expiresAt}}">{{item.time}}</time>
+                    </li>
+                    {{/each}}
+                </ul>
+            </article>
+            {{/if}}
             {{if automation.length}}
             <article id="dashboard-failures" class="dash-card dash-card-wide" aria-labelledby="dashboard-failures-title">
                 <div class="dash-card-head">
@@ -398,15 +457,21 @@ export class Dashboard extends Container {
                             <a href="{{f.href}}" class="font-weight-bold">{{f.deployment}}</a>
                             <div class="text-muted">{{f.member}} · {{f.node}}</div>
                         </div>
-                        <span><i class="bi {{if f.runId}}bi-clock{{else}}bi-terminal{{/if}} mr-1" aria-hidden="true"></i>{{f.source}}</span>
+                        <span><i class="bi {{if f.runId}}bi-clock{{else}}bi-terminal{{/if}} mr-1" aria-hidden="true"></i>{{f.source}}
+                            {{if f.shortId}}<small class="d-block text-muted text-monospace" title="{{f.runId}}">{{f.shortId}}</small>{{/if}}
+                        </span>
                         <div class="text-break">
                             <strong class="{{if f.state === 'running'}}text-info{{else}}text-danger{{/if}}">{{f.result}}</strong>
                             <div class="text-muted">{{f.detail}}</div>
                         </div>
                         <time datetime="{{f.at}}" title="{{f.at}}" class="text-muted">{{f.time}}</time>
+                        {{if f.logStatus}}
+                        <span class="text-muted">{{f.logStatus}}</span>
+                        {{else}}
                         <a href="{{f.logs}}" class="btn btn-outline-dark btn-sm" data-failure-log>
                             <i class="bi bi-file-text" aria-hidden="true"></i>{{'logs' | i}}
                         </a>
+                        {{/if}}
                     </li>
                     {{/each}}
                 </ul>
@@ -534,7 +599,11 @@ export class Dashboard extends Container {
                     <div class="page-head mr-2">
                         <span class="page-mark tone-sky"><i class="bi bi-speedometer2" aria-hidden="true"></i></span>
                         <span class="page-head-text">
-                            <span class="page-head-title">{{'dashboard' | i}}</span>
+                            <span class="page-head-title">{{'dashboard' | i}}
+                                <span class="text-warning ml-2 d-none" data-expiry-warning role="status">
+                                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <span></span>
+                                </span>
+                            </span>
                             <span class="page-head-desc">{{'cluster dashboard description' | i}}</span>
                         </span>
                     </div>

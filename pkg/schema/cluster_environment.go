@@ -30,8 +30,9 @@ type ClusterEnvironmentDefinition struct {
 }
 
 type ListClusterEnvironmentDefinition struct {
-	Items []ClusterEnvironmentDefinition `json:"items"`
-	Total int                            `json:"total"`
+	ExpiryWarningCount int                            `json:"expiryWarningCount,omitempty"`
+	Items              []ClusterEnvironmentDefinition `json:"items"`
+	Total              int                            `json:"total"`
 }
 
 // ClusterEnvironmentDefinitionRequest creates or replaces a reusable Env.

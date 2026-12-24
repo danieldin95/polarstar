@@ -8,6 +8,28 @@ import {I18N} from "../../lib/i18n.js";
 const tr = key => I18N.i("schedule " + key);
 const pad = number => String(number).padStart(2, "0");
 
+function runReason(run) {
+    let code = run.reason;
+    if (code === "target_changed_or_expired" && run.expiredAt) code = "deployment_expired";
+    if (code === "missing_case_result" && run.case != null) code = "missing_project_revision";
+    if (!code) return run.state === "unknown" ? tr("reason no reason") : "";
+    if (!/^[a-z_]+$/.test(code)) return code;
+    const key = "schedule reason " + code;
+    const message = I18N.i(key);
+    if (message === key) return code;
+    if (code !== "deployment_expired") return message;
+    return run.expiredAt ? message.replace("{time}", new Date(run.expiredAt).toLocaleString()) : code;
+}
+
+function resultDetails(run) {
+    const details = [run.stage, run.case == null ? "" : "case rc=" + run.case, runReason(run)];
+    if (run.state === "unknown") {
+        if (run.ended) details.push(tr("reason collection stopped").replace("{time}", new Date(run.ended).toLocaleString()));
+        details.push(run.exit == null ? tr("reason no exit") : "bootstrap rc=" + run.exit);
+    }
+    return details.filter(Boolean).join(" · ");
+}
+
 export function openBootstrapSchedule(page, name, trigger, initialRun) {
     if ($("#bootstrapSchedule").length) return;
     const base = "/cluster/environments/" + encodeURIComponent(name) + "/bootstrap/";
@@ -117,6 +139,7 @@ export function openBootstrapSchedule(page, name, trigger, initialRun) {
                         </a>
                     </div>
                 </div>
+                <div class="small text-break mb-2 d-none" data-log-reason role="status"></div>
                 <div class="schedule-controls small text-muted mb-2 d-none" data-log-work>
                     <span><i class="bi bi-folder2-open mr-1" aria-hidden="true"></i>${tr("workspace")}</span>
                     <span class="d-inline-flex align-items-center mw-100">
@@ -229,9 +252,10 @@ export function openBootstrapSchedule(page, name, trigger, initialRun) {
         logFile.prop("disabled", !names.length);
     }
     function hasWorkspace(run) {
-        // A dispatch error can have an archived log but no guest exit code.
-        return run.state === "running" || run.state === "failed" ||
-            (run.exit != null && ["error", "timeout", "unknown"].includes(run.state));
+        // Collection can stop before the guest reports an exit code. Dispatch
+        // errors, on the other hand, may occur before the guest starts.
+        return ["running", "failed", "unknown"].includes(run.state) ||
+            (run.exit != null && ["error", "timeout"].includes(run.state));
     }
     let workspaceSeq = 0;
     function showWorkspace(run) {
@@ -240,7 +264,9 @@ export function openBootstrapSchedule(page, name, trigger, initialRun) {
         const local = find("[data-ssh-local]").addClass("d-none").removeAttr("href");
         const ssh = find("[data-log-ssh]").addClass("d-none").off("click").removeAttr("title");
         if (!run || !/^[a-f0-9]{32}$/.test(run.id)) return;
-        const dir = "/var/lib/lightstar-runs/" + run.id + "/work/";
+        // Only construct paths from the validated ID, including for SSH.
+        const dir = run.shortWorkDir ? "/opt/psr/" + run.id.slice(0, 24) + "/work/" :
+            "/var/lib/lightstar-runs/" + run.id + "/work/";
         work.removeClass("d-none").find("[data-log-path]").text(dir);
         const member = page.view?.bundleMembers?.find(m => m.instance === run.uuid && m.node === run.node);
         if (!member?.canSSH) return;
@@ -251,19 +277,29 @@ export function openBootstrapSchedule(page, name, trigger, initialRun) {
             if (!/^[a-z0-9:][a-z0-9.:-]*$/i.test(host) || (user && !/^[a-z_][a-z0-9_.-]*$/i.test(user)) ||
                 !Number.isInteger(port) || port > 65535) return;
             const dest = user ? user + "@" + host : host;
-            const command = `ssh -t ${port === 22 ? "" : "-p " + port + " "}${dest} 'cd ${dir} && exec "$SHELL" -i'`;
+            const command = `ssh -t ${port === 22 ? "" : "-p " + port + " "}${dest} 'cd -P ${dir} && exec "$SHELL" -i'`;
             local.attr("href", localSSHURL(info)).removeClass("d-none");
             ssh.attr("title", command).removeClass("d-none").on("click", () => copyValue(command));
         }, () => {
             // The directory remains visible even if SSH information is unavailable.
         });
     }
+    function showReason(run) {
+        const text = run.state === "unknown" ?
+            [tr("unknown"), resultDetails(run), run.reason].filter(Boolean).join(" · ") : "";
+        find("[data-log-reason]").toggleClass("d-none", !text).text(text);
+    }
     function pollLog() {
         const file = logFile.val();
         const url = logURL(activeRun, file) + "?preview=1";
         logRequest = $.ajax({url, dataType:"json", timeout:15000}).done(data => {
+            if (data.shortWorkDir && !activeRun.shortWorkDir && hasWorkspace(data)) {
+                activeRun.shortWorkDir = true;
+                showWorkspace(activeRun);
+            }
             if (data.state !== "running") {
                 live = false;
+                showReason(data);
                 if (!hasWorkspace(data)) showWorkspace(null);
                 const names = (data.files || []).map(f => f.name);
                 setFiles(names, file);
@@ -318,6 +354,7 @@ export function openBootstrapSchedule(page, name, trigger, initialRun) {
         returnTo = button;
         find("#scheduleLogTitle").text([run.member, run.node, new Date(run.started).toLocaleString()].filter(Boolean).join(" · "));
         live = run.state === "running";
+        showReason(run);
         showWorkspace(hasWorkspace(run) ? run : null);
         logDownload.addClass("d-none").removeAttr("href");
         const names = live ? ["bootstrap.log", "star-auto.log"] : (run.files || []).map(f => f.name);
@@ -347,7 +384,7 @@ export function openBootstrapSchedule(page, name, trigger, initialRun) {
         const body = find("tbody").empty();
         const term = find("[data-search]").val().trim().toLowerCase();
         const matches = term ? rows.filter(r => [r.id,r.member,r.node,r.project,r.auto,r.state,tr(r.state),r.started,
-            new Date(r.started).toLocaleString(),r.actor,r.reason].join(" ").toLowerCase().includes(term)) : rows;
+            new Date(r.started).toLocaleString(),r.actor,r.reason,runReason(r)].join(" ").toLowerCase().includes(term)) : rows;
         pageNumber = Math.max(1, Math.min(pageNumber, Math.ceil(matches.length / pageSize)));
         const start = (pageNumber - 1) * pageSize;
         updateListPager(find("#schedule-pager"), matches.length, pageNumber, pageSize);
@@ -371,8 +408,8 @@ export function openBootstrapSchedule(page, name, trigger, initialRun) {
             cell().text(Math.floor(elapsed/60)+":"+pad(elapsed%60));
             const tone = {passed:"success", failed:"danger", error:"danger", running:"info", timeout:"warning"}[run.state] || "secondary";
             const result = cell().append($('<span class="badge badge-'+tone+'">').text(tr(run.state)));
-            const info = [run.stage, run.case == null ? "" : "case rc="+run.case, run.reason].filter(Boolean);
-            if (info.length) $('<div class="small text-break">').text(info.join(" · ")).appendTo(result);
+            const info = resultDetails(run);
+            if (info) $('<div class="small text-break">').attr("title", run.reason || "").text(info).appendTo(result);
             if (run.archive && run.archive !== "complete") {
                 $('<div class="small text-muted">').text(tr("archive "+run.archive)).appendTo(result);
             }

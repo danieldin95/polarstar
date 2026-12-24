@@ -3437,6 +3437,7 @@ export class EnvironmentDetail extends EnvironmentPage {
                 controls.prop("disabled", false);
                 hideModal(modal);
                 Alert.success(this.api.tasks, I18N.i("deployment renewed"));
+                document.dispatchEvent(new Event("polarstar:stats"));
                 this.refresh();
             }, err => {
                 if (!this.alive) return;

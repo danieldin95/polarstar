@@ -2846,6 +2846,38 @@ select {
     margin-top: .85rem;
 }
 
+#polarstar-tabs [data-expiry-warning] {
+    background: color-mix(in srgb, var(--ps-warn) 14%, var(--ps-canvas));
+}
+#polarstar-tabs [data-expiry-warning] .bi {
+    width: auto;
+    font-size: inherit;
+}
+#dashboard-expiry {
+    border-left: 3px solid var(--ps-warn);
+}
+#dashboard-expiry li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(10rem, .65fr) auto;
+    align-items: center;
+    gap: .25rem 1rem;
+    padding: .55rem .95rem;
+    font-size: .82rem;
+    font-variant-numeric: tabular-nums;
+}
+#dashboard-expiry li + li {
+    border-top: 1px solid var(--ps-panel-border);
+}
+@media (max-width: 767.98px) {
+    #dashboard-expiry li {
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: .5rem;
+    }
+    #dashboard-expiry time {
+        grid-column: 1 / -1;
+    }
+}
+
 #dashboard-failures ul {
     max-height: 19rem;
     overflow-y: auto;

@@ -264,7 +264,10 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 		if run.State != "running" {
 			text = ""
 		}
-		ResponseJson(w, map[string]any{"state": run.State, "exit": run.Exit, "files": run.Files, "text": text})
+		ResponseJson(w, map[string]any{
+			"state": run.State, "exit": run.Exit, "files": run.Files, "text": text, "shortWorkDir": run.ShortWorkDir,
+			"reason": run.Reason, "stage": run.Stage, "case": run.Case, "ended": run.Ended, "expiredAt": run.ExpiredAt,
+		})
 		return
 	}
 	if name == "archive.zip" {
@@ -321,16 +324,31 @@ func downloadBootstrapArchive(w http.ResponseWriter, run testrun.Run) {
 	}
 }
 
-func currentTarget(r testrun.Run) (schema.ClusterEnvironmentMember, bool) {
+// Check identity before reporting any facts about the current deployment.
+// Keep the observed deadline with the result, even if the lease is renewed.
+func currentTarget(r *testrun.Run) (schema.ClusterEnvironmentMember, string) {
 	rec, ok := clusterEnvironmentStore().Get(r.Environment)
-	if !ok || rec.State != "ready" && rec.State != "degraded" {
-		return schema.ClusterEnvironmentMember{}, false
-	}
-	if deploymentExpired(rec) {
-		return schema.ClusterEnvironmentMember{}, false
+	if !ok {
+		return schema.ClusterEnvironmentMember{}, "deployment_missing"
 	}
 	t, m, ok := scheduleMember(rec, r.Member)
-	return m, ok && t == r.Target && m.State == "ready" && normalizeResourceOwner(m.Owner) == t.Owner
+	if !ok || t != r.Target || normalizeResourceOwner(m.Owner) != t.Owner {
+		return schema.ClusterEnvironmentMember{}, "target_changed"
+	}
+	if deploymentExpired(rec) {
+		if _, err := time.Parse(time.RFC3339, rec.ExpiresAt); err != nil {
+			return schema.ClusterEnvironmentMember{}, "invalid_expiry"
+		}
+		r.ExpiredAt = rec.ExpiresAt
+		return schema.ClusterEnvironmentMember{}, "deployment_expired"
+	}
+	if rec.State != "ready" && rec.State != "degraded" {
+		return schema.ClusterEnvironmentMember{}, "deployment_not_ready"
+	}
+	if m.State != "ready" {
+		return schema.ClusterEnvironmentMember{}, "member_not_ready"
+	}
+	return m, ""
 }
 
 func actorActive(r testrun.Run) bool {
@@ -348,13 +366,13 @@ func actorActive(r testrun.Run) bool {
 	return scheduleAllowed(u, r.Owner)
 }
 
-func dispatchTest(r testrun.Run, path string) (string, bool) {
-	if !actorActive(r) {
+func dispatchTest(r *testrun.Run, path string) (string, bool) {
+	if !actorActive(*r) {
 		return "access_revoked", true
 	}
-	m, ok := currentTarget(r)
-	if !ok {
-		return "target_changed_or_expired", true
+	m, reason := currentTarget(r)
+	if reason != "" {
+		return reason, true
 	}
 	record, exists := clusterEnvironmentStore().Get(r.Environment)
 	if !exists || checkStoredDeploymentKeys(record, r.Node) != nil {
@@ -419,7 +437,7 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 		}
 	}
 	if launch {
-		if reason, pause := dispatchTest(r, path); reason != "" {
+		if reason, pause := dispatchTest(&r, path); reason != "" {
 			state := "error"
 			if reason == "bootstrap_busy" {
 				state = "skipped"
@@ -429,16 +447,16 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 		}
 	}
 	lastOK := time.Now()
-	lastStage := r.Stage
+	lastStage, lastShort := r.Stage, r.ShortWorkDir
 	for {
 		if time.Since(r.Started) > 13*time.Hour {
 			r.Archive = "partial"
 			finish("timeout", "collection_timeout", false)
 			return
 		}
-		if _, ok := currentTarget(r); !ok {
+		if _, reason := currentTarget(&r); reason != "" {
 			r.Archive = "partial"
-			finish("unknown", "target_changed_or_expired", true)
+			finish("unknown", reason, true)
 			return
 		}
 		var c bootstrap.Chunk
@@ -473,6 +491,7 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 		}
 		lastOK = time.Now()
 		r.Stage, r.Project, r.Auto, r.Case, r.Exit = c.Stage, c.Project, c.Auto, c.Case, c.Exit
+		r.ShortWorkDir = r.ShortWorkDir || c.ShortWorkDir
 		if c.Truncated {
 			r.Archive = "partial"
 		}
@@ -500,8 +519,10 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 				finish("timeout", "execution_timeout", false)
 			case *c.Exit != 0:
 				finish("error", "bootstrap_failed", false)
-			case c.Case == nil || c.Project == "":
+			case c.Case == nil:
 				finish("unknown", "missing_case_result", false)
+			case c.Project == "":
+				finish("unknown", "missing_project_revision", false)
 			case *c.Case != 0:
 				finish("failed", "case_failed", false)
 			default:
@@ -509,11 +530,11 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 			}
 			return
 		}
-		if lastStage != r.Stage {
+		if lastStage != r.Stage || lastShort != r.ShortWorkDir {
 			if err := s.Update(r, false); err != nil {
 				libstar.Warn("bootstrap progress: %v", err)
 			} else {
-				lastStage = r.Stage
+				lastStage, lastShort = r.Stage, r.ShortWorkDir
 			}
 		}
 		time.Sleep(5 * time.Second)

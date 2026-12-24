@@ -87,20 +87,22 @@ type Plan struct {
 type Run struct {
 	Target
 	Actor
-	ID        string    `json:"id"`
-	Trigger   string    `json:"trigger"`
-	Scheduled time.Time `json:"scheduled"`
-	Started   time.Time `json:"started"`
-	Ended     time.Time `json:"ended"`
-	State     string    `json:"state"`
-	Stage     string    `json:"stage,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	Project   string    `json:"project,omitempty"`
-	Auto      string    `json:"auto,omitempty"`
-	Case      *int      `json:"case,omitempty"`
-	Exit      *int      `json:"exit,omitempty"`
-	Archive   string    `json:"archive,omitempty"`
-	Files     []File    `json:"files,omitempty"`
+	ID           string    `json:"id"`
+	Trigger      string    `json:"trigger"`
+	Scheduled    time.Time `json:"scheduled"`
+	Started      time.Time `json:"started"`
+	Ended        time.Time `json:"ended"`
+	State        string    `json:"state"`
+	Stage        string    `json:"stage,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
+	Project      string    `json:"project,omitempty"`
+	Auto         string    `json:"auto,omitempty"`
+	Case         *int      `json:"case,omitempty"`
+	Exit         *int      `json:"exit,omitempty"`
+	Archive      string    `json:"archive,omitempty"`
+	Files        []File    `json:"files,omitempty"`
+	ShortWorkDir bool      `json:"shortWorkDir,omitempty"`
+	ExpiredAt    string    `json:"expiredAt,omitempty"` // Lease deadline observed when this run stopped.
 }
 
 type index struct {
@@ -248,31 +250,55 @@ func (s *Store) Get(id string) (Run, bool) {
 	return r, ok
 }
 
-// LatestRuns reads both states under one lock. A skipped or running retry
-// does not replace the last confirmed result.
-func (s *Store) LatestRuns(targets []Target) (finished, running map[Target]Run) {
-	finished = make(map[Target]Run, len(targets))
-	running = make(map[Target]Run)
+// Activity keeps individual failures so a retry cannot replace an earlier
+// failure. LastEnded also lets callers discard stale console progress.
+type Activity struct {
+	LastEnded  time.Time
+	LastPassed time.Time
+	Running    Run
+	Failures   []Run
+}
+
+// ActivityByTarget snapshots progress and failures under one lock. A skipped
+// or unconfirmed run never clears a failure. Map iteration is unordered, so
+// apply the last pass cutoff only after visiting every run.
+func (s *Store) ActivityByTarget(targets []Target) map[Target]*Activity {
+	out := make(map[Target]*Activity, len(targets))
 	for _, t := range targets {
-		finished[t] = Run{}
+		out[t] = &Activity{}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, run := range s.data.Runs {
-		prev, selected := finished[run.Target]
-		if !selected {
+	for _, r := range s.data.Runs {
+		a := out[r.Target]
+		if a == nil {
 			continue
 		}
-		switch run.State {
+		switch r.State {
 		case "running":
-			running[run.Target] = run
-		case "passed", "failed", "error", "timeout":
-			if run.Ended.After(prev.Ended) {
-				finished[run.Target] = run
+			a.Running = r
+			continue
+		case "passed":
+			if r.Ended.After(a.LastPassed) {
+				a.LastPassed = r.Ended
 			}
+		case "failed", "error", "timeout":
+			if r.Ended.After(a.LastPassed) {
+				a.Failures = append(a.Failures, r)
+			}
+		default:
+			continue
+		}
+		if r.Ended.After(a.LastEnded) {
+			a.LastEnded = r.Ended
 		}
 	}
-	return finished, running
+	s.mu.Unlock()
+	for _, a := range out {
+		a.Failures = slices.DeleteFunc(a.Failures, func(r Run) bool {
+			return !r.Ended.After(a.LastPassed)
+		})
+	}
+	return out
 }
 
 func (s *Store) Pending() []Run {

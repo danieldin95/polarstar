@@ -218,13 +218,18 @@ func (Cluster) EnvironmentDefinitions(w http.ResponseWriter, r *http.Request) {
 	}
 	items := visibleDefinitions(user)
 	counts := make(map[[2]string]int)
+	now := time.Now()
+	warnings := 0
 	for _, record := range visibleDeployments(user) {
 		counts[[2]string{record.Environment, record.EnvID}]++
+		if _, level := deploymentWarning(record.ExpiresAt, now); level != "" {
+			warnings++
+		}
 	}
 	for index := range items {
 		items[index].DeploymentCount = counts[[2]string{items[index].Name, items[index].ID}]
 	}
-	ResponseJson(w, schema.ListClusterEnvironmentDefinition{Items: items, Total: len(items)})
+	ResponseJson(w, schema.ListClusterEnvironmentDefinition{Items: items, Total: len(items), ExpiryWarningCount: warnings})
 }
 
 func visibleDefinitions(user schema.User) []schema.ClusterEnvironmentDefinition {

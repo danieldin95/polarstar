@@ -774,16 +774,29 @@ and percentage. The node health table shows live utilization.
 **Project Deployments** shows the visible total and counts by state. Click the row to open
 the deployment list. If the request fails, the dashboard shows that statistics are unavailable.
 
+**Deployment expiry warnings** lists all visible deployments that have
+expired or will expire within seven days, earliest deadline first. Red marks
+expired deployments and those due within 48 hours. Amber marks later deadlines.
+Each row shows the owner, remaining time or expired status, and the deadline in
+the browser's time zone. Select the deployment name to open its details.
+The Dashboard heading and navigation show the warning count until the last
+warning clears. Stopped deployments remain listed while expired.
+
 **Automation** shows separate **Failed** and **Running** counts for deployment
 owners and administrators. The panel appears when either count is nonzero.
-Running tasks appear first. A manual or scheduled rerun keeps the previous
-failure visible until a new result is confirmed. The dashboard compares initial
-bootstrap, diagnostic retries, manual runs and scheduled runs per instance. A failed
-case counts even when bootstrap exits with zero. Execution errors and timeouts
-also appear. A later pass clears the row. **Logs** opens the member's bootstrap
-log or the matching run preview. The manager supplies rerun history. Initial
-bootstrap and diagnostic results require a LightStar node that reads stage
-markers and the default `automation_RESULT` summary from the serial console tail.
+Running tasks appear first. **Failed** counts individual runs since each
+instance's last pass. Failures appear in one row per instance, newest first.
+The row shows the failure count and the latest failure's run ID prefix, finish
+time and available exit codes. **Logs** opens only that latest failure.
+A failed case counts even when bootstrap exits with zero. Execution errors
+and timeouts count too.
+Skipped or unconfirmed runs leave the list unchanged. A pass clears only that
+instance's failures from the panel. Expired or missing archives show their
+status instead of a link to an older run.
+The manager supplies rerun history. The console contributes only the current
+initial bootstrap or diagnostic result when newer than the manager's results.
+This requires a LightStar node that reads stage markers and the default
+`automation_RESULT` summary from the serial console tail.
 
 **Node health**
 lists each node's probe state, guest count, CPU usage, memory usage, combined

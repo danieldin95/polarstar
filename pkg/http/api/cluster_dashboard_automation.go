@@ -38,6 +38,7 @@ type dashboardRun struct {
 	Trigger     string `json:"trigger"`
 	RunID       string `json:"runId,omitempty"`
 	Reason      string `json:"reason,omitempty"`
+	Archive     string `json:"archive,omitempty"`
 }
 
 func collectDashboardInventory(list schema.ListInstance) dashboardInventory {
@@ -133,28 +134,38 @@ func dashboardAutomation(user schema.User, records []schema.ClusterEnvironmentRe
 	if len(selected) == 0 {
 		return nil, nil
 	}
-	var finished, active map[testrun.Target]testrun.Run
+	var activity map[testrun.Target]*testrun.Activity
 	if store != nil {
-		finished, active = store.LatestRuns(selected)
+		activity = store.ActivityByTarget(selected)
 	}
 	for t, row := range targets {
-		// Prefer the manager's live run ID for log previews. An old console
-		// marker must not reappear after a later rerun has finished.
-		last := finished[t]
-		if run, ok := active[t]; ok {
+		a := activity[t]
+		if a == nil {
+			a = &testrun.Activity{}
+		}
+		// Prefer a manager run ID over stale progress from the console.
+		if run := a.Running; run.ID != "" {
 			live := row
 			live.Trigger, live.RunID = run.Trigger, run.ID
 			live.automationResult = automationResult{State: run.State, Stage: run.Stage, At: run.Started}
 			running = append(running, live)
-		} else if row.State == "running" && row.At.After(last.Ended) {
+		} else if row.State == "running" && row.At.After(a.LastEnded) {
 			running = append(running, row)
 		}
-		if last.ID != "" && (row.State == "running" || !last.Ended.Before(row.At)) {
-			row.Trigger, row.RunID, row.Reason = last.Trigger, last.ID, last.Reason
-			row.automationResult = automationResult{State: last.State, Stage: last.Stage, At: last.Ended, Case: last.Case, Exit: last.Exit}
+		for _, run := range a.Failures {
+			if row.State == "passed" && row.At.After(run.Ended) {
+				continue
+			}
+			failed := row
+			failed.Trigger, failed.RunID = run.Trigger, run.ID
+			failed.Reason, failed.Archive = run.Reason, run.Archive
+			failed.automationResult = automationResult{
+				State: run.State, Stage: run.Stage, At: run.Ended, Case: run.Case, Exit: run.Exit,
+			}
+			failures = append(failures, failed)
 		}
-		switch row.State {
-		case "failed", "error", "timeout":
+		// The console has a single current result, not a per-run archive.
+		if (row.State == "failed" || row.State == "error" || row.State == "timeout") && row.At.After(a.LastEnded) {
 			failures = append(failures, row)
 		}
 	}
@@ -162,7 +173,10 @@ func dashboardAutomation(user schema.User, records []schema.ClusterEnvironmentRe
 		if order := b.At.Compare(a.At); order != 0 {
 			return order
 		}
-		return strings.Compare(a.UUID, b.UUID)
+		if order := strings.Compare(a.UUID, b.UUID); order != 0 {
+			return order
+		}
+		return strings.Compare(a.RunID, b.RunID)
 	}
 	slices.SortFunc(failures, newest)
 	slices.SortFunc(running, newest)

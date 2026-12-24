@@ -61,7 +61,7 @@ let quotaUnavailable = false;
 let capacityUnavailable = false;
 let dashboardCold = process.argv.includes("--dashboard-capacity");
 let dashboardRefreshing = false;
-let automationFailures, automationRunning;
+let automationFailures, automationRunning, expiryWarnings;
 let nodeBState = "ready";
 let nodeBURL;
 let nodeBReservation;
@@ -859,9 +859,9 @@ const server = createServer(async (req, res) => {
     if (["sample", scheduleRunId].some(id => pathname.startsWith(`/api/v1/cluster/bootstrap/runs/${id}/logs/`))) {
         const file = pathname.split("/").pop();
         if (url.searchParams.get("preview") === "1") {
-            const {state, exit, files} = bootstrapRuns[1];
+            const {state, exit, files, shortWorkDir, stage, reason, expiredAt, ended} = bootstrapRuns[1];
             assert.ok(pathname.includes("/" + scheduleRunId + "/") && ["bootstrap.log", "star-auto.log"].includes(file));
-            return reply(res, {state, exit, files, text:file === "star-auto.log" ? liveLog : ""});
+            return reply(res, {state, exit, files, shortWorkDir, stage, reason, expiredAt, ended, text:file === "star-auto.log" ? liveLog : ""});
         }
         assert.equal(req.headers.range, file === "ai-report.md" ? "bytes=0-262143" : "bytes=-262144");
         const text = {"bootstrap.log":"boot <b>literal</b>", "star-auto.log":"case rc=7", "ai-report.md":"# Review"}[file];
@@ -911,6 +911,7 @@ const server = createServer(async (req, res) => {
             }}, 422);
             assert.equal(ttl, "90d");
             environments[0].expiresAt = new Date(Date.now() + 90 * 86400000).toISOString();
+            expiryWarnings = expiryWarnings?.filter(w => w.deployment !== "run-c");
             return reply(res, {name:"run-c", expiresAt:environments[0].expiresAt});
         }
         if (pathname.endsWith("/import")) {
@@ -1069,7 +1070,7 @@ const server = createServer(async (req, res) => {
                     state: name === "run-b" ? "failed" : name === "run-c" ? "creating" : state === "ready" ? "running" : state}));
             return reply(res, {items, total: items.length});
         }
-        if (!env) return reply(res, {items: envs, total: envs.length});
+        if (!env) return reply(res, {items: envs, total: envs.length, expiryWarningCount: expiryWarnings?.length});
         if (!child) return reply(res, envs.find(item => item.name === env));
         const items = runs.filter(item => item.environment === env);
         if (!run) return reply(res, {items, total: items.length});
@@ -1279,7 +1280,7 @@ const server = createServer(async (req, res) => {
             nodes: [], instances: [], datastores: [],
         });
         return reply(res, {
-            automationFailures, automationRunning,
+            automationFailures, automationRunning, expiryWarnings,
             metadata: {capturedAt: new Date().toISOString(), refreshing: dashboardRefreshing,
                 stale: dashboardRefreshing, partial: capacityUnavailable ? {facts: true, datastores: true} : {}},
             nodes: ["node-a", "node-b"].map(name => ({
@@ -2917,6 +2918,52 @@ checks: try {
         assert.equal(browserErrors, 0);
         break checks;
     }
+    if (process.argv.includes("--dashboard-expiry")) {
+        expiryWarnings = ["expired", "critical", "soon"].map((level,i) => ({
+            level, owner:"admin", deployment:["run-a","run-b","run-c"][i], environment:i === 2 ? "other" : "shared",
+            expiresAt:new Date(Date.now() + [-12, 26, 120][i] * 3600000).toISOString(),
+        }));
+        await evaluate("document.dispatchEvent(new Event('polarstar:stats'))");
+        await waitFor("$('#polarstar-tabs [data-expiry-warning]:visible').text().trim() === '3'");
+        await check("dashboard navigation warns while another section is open", `
+            !$('#dashboard-body').length && $('#polarstar-tabs [data-expiry-warning] .bi-exclamation-triangle-fill:visible').length === 1`);
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-expiry li').length === 3");
+        await check("dashboard marks all expiry levels, times, owners and links", `
+            $('[data-expiry-warning]:visible').length === 2 &&
+            $('.page-head-title [data-expiry-warning]').text().trim() === '3' &&
+            $('#dashboard-expiry li').map((_, row) => row.dataset.expiry).get().join(',') === 'expired,critical,soon' &&
+            $('#dashboard-expiry li:first strong').text().trim() === 'Expired' &&
+            $('#dashboard-expiry li[data-expiry=critical] strong').attr('title') === 'Expires within 2 days' &&
+            $('#dashboard-expiry li:last time').attr('datetime') === '${expiryWarnings[2].expiresAt}' &&
+            $('#dashboard-expiry li:last').text().includes('Owner admin') &&
+            $('#dashboard-expiry li:last a').attr('href') === '#/deployments/other/run-c'`);
+        await click('#polarstar-collapse');
+        await check("collapsed navigation retains the warning count", `
+            $('#polarstar-tabs [data-expiry-warning]:visible').text().trim() === '3'`);
+        await click('#polarstar-collapse');
+        await send("Emulation.setDeviceMetricsOverride", {width:375, height:812, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("expiry warnings fit on mobile", `
+            [...document.querySelectorAll('#dashboard-expiry li, #dashboard-expiry .dash-card-head, .page-head-title')]
+                .every(el => el.scrollWidth <= el.clientWidth + 1)`);
+        await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+        await click("#dashboard-expiry li:last-child a");
+        await waitFor("$('#env-actions [data-action=renew]').length");
+        await click("#env-actions [data-action=renew]");
+        await waitFor("$('#env-renew-days').is(':visible')");
+        await evaluate("$('#env-renew-days').val('90'); $('#env-renew').trigger('submit')");
+        await waitFor("$('#polarstar-tabs [data-expiry-warning]').text().trim() === '2'");
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-expiry li').length === 2");
+        await check("renewal updates both counts and removes only the renewed row", `
+            $('#dashboard-expiry-title strong').text() === '2' && !$('#dashboard-expiry').text().includes('run-c')`);
+        expiryWarnings = [];
+        await click("#dashboard-refresh");
+        await waitFor("!$('#dashboard-expiry').length");
+        await check("the last warning clears both badges", `!$('[data-expiry-warning]:visible').length`);
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
     if (process.argv.includes("--dashboard-failures")) {
         const failed = {environment:"other", deployment:"run-c", node:"node-a", member:"env-1",
             uuid:"g-1", trigger:"scheduled", state:"failed", case:2, exit:0, runId:scheduleRunId,
@@ -2924,13 +2971,15 @@ checks: try {
         bootstrapRuns.push({id:scheduleRunId, member:"env-1", uuid:"g-1", node:"node-a", state:"failed",
             trigger:"scheduled", case:2, exit:0, started:"2026-12-24T02:00:00Z", ended:failed.at,
             files:[{name:"bootstrap.log"},{name:"star-auto.log"}]});
-        automationFailures = [failed, {...failed, node:"node-b", member:"env-1-b", uuid:"g-4", trigger:"automation",
+        const retries = ["b", "c"].map((prefix, i) => ({...failed, trigger:"manual",
+            runId:prefix.repeat(32), case:7+i, at:`2026-12-24T0${2-i}:27:13Z`}));
+        automationFailures = [failed, ...retries, {...failed, at:"2026-12-24T00:27:13Z", node:"node-b", member:"env-1-b", uuid:"g-4", trigger:"automation",
             runId:undefined, state:"error", case:undefined, exit:9, stage:"clone"}];
         automationRunning = [{...failed, trigger:"manual", state:"running", runId:"sample", case:undefined, exit:undefined}];
         await evaluate("location.hash = '#/dashboard'");
         await waitFor("$('#dashboard-failures li').length === 3");
         await check("running retries and failures are counted separately from deployment power states", `
-            $('[data-automation-state=failed] strong').text() === '2' &&
+            $('[data-automation-state=failed] strong').text() === '4' &&
             $('[data-automation-state=running] strong').text() === '1' &&
             $('#dashboard-failures li:first').is('[data-state=running]') &&
             $('#dashboard-failures li:first .text-info').text() === 'Running' &&
@@ -2938,6 +2987,12 @@ checks: try {
             $('#dashboard-failures [data-trigger=scheduled]').text().includes('case rc=2') &&
             $('#dashboard-failures [data-trigger=automation]').text().includes('bootstrap rc=9') &&
             $('#dashboard-deployments [data-deployment-state=failed] strong').text() === '1'`);
+        await check("manual and scheduled failures share one row linking only to the newest failure", `
+            $('#dashboard-failures [data-state=failed]').length === 1 &&
+            $('#dashboard-failures [data-state=failed] strong').text() === 'Failed ×3' &&
+            $('#dashboard-failures [data-state=failed] time').attr('datetime') === '${failed.at}' &&
+            $('#dashboard-failures [data-state=failed] [data-failure-log]').attr('href').endsWith('?run=${scheduleRunId}') &&
+            $('#dashboard-failures [data-state=failed]').text().includes('${scheduleRunId.slice(0, 8)}')`);
         await send("Emulation.setDeviceMetricsOverride", {width:375, height:812, deviceScaleFactor:1, mobile:false}, sessionId);
         await check("failure details and log links fit a narrow screen", `
             [...document.querySelectorAll('#dashboard-failures li')].every(el => el.scrollWidth <= el.clientWidth + 1) &&
@@ -2953,6 +3008,17 @@ checks: try {
         await click('#dashboard-failures [data-trigger=automation] [data-failure-log]');
         await waitFor("$('#envLogModal [data-log-output]').text().includes('run-c / env-1-b')");
         await check("the link opens the correct member bootstrap log", "$('#envLogModal [data-member-view=bootstrap]').hasClass('active')");
+        automationFailures = [{...failed, archive:"expired"}, ...retries,
+            {...failed, uuid:"g-4", member:"env-1-b", archive:"failed", runId:"d".repeat(32)}];
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-failures li').length === 3");
+        await check("expired latest logs never fall back to an older failure", `
+            $('#dashboard-failures [data-state=failed] strong:first').text() === 'Failed ×3' &&
+            $('#dashboard-failures [data-state=failed]').text().includes('Logs expired') &&
+            $('#dashboard-failures [data-state=failed]').text().includes('Archive failed') &&
+            !$('#dashboard-failures [data-state=failed] [data-failure-log]').length`);
+        await evaluate("location.hash = '#/deployments/other/run-c'");
+        await waitFor("$('#env-actions [data-action=schedule]').length");
         automationFailures = [];
         automationRunning = [{...automationRunning[0], runId:scheduleRunId}];
         bootstrapRuns.splice(0, 1, {...bootstrapRuns[0],id:"sample"},
@@ -3092,14 +3158,21 @@ checks: try {
             writeText: async text => { window.copiedRunText = text; }
         }})`);
         await click("#bootstrapSchedule [data-log-ssh]");
-        const workDir = "/var/lib/lightstar-runs/" + scheduleRunId + "/work/";
-        const workCommand = `ssh -t -p 2222 ubuntu@192.168.236.141 'cd ${workDir} && exec "$SHELL" -i'`;
+        await check("legacy runs use the full ID for SSH and log history", `
+            $('#bootstrapSchedule [data-log-path]').text() === '/var/lib/lightstar-runs/${scheduleRunId}/work/' &&
+            window.copiedRunText.includes('/var/lib/lightstar-runs/${scheduleRunId}/work/')`);
+        second.shortWorkDir = true;
+        await evaluate("$('#bootstrapSchedule [data-log-file]').trigger('change')");
+        const workDir = "/opt/psr/" + scheduleRunId.slice(0, 24) + "/work/";
+        const workCommand = `ssh -t -p 2222 ubuntu@192.168.236.141 'cd -P ${workDir} && exec "$SHELL" -i'`;
         const workspaceVisible = `
             $('#bootstrapSchedule [data-log-path]:visible').text() === '${workDir}' &&
             $('#bootstrapSchedule [data-log-path] + [data-log-path-copy]:visible .bi-clipboard').length === 1 &&
             $('#bootstrapSchedule [data-ssh-local]:visible').attr('href') === 'ssh://ubuntu@192.168.236.141:2222' &&
             $('#bootstrapSchedule [data-log-ssh]:visible').attr('title') === ${JSON.stringify(workCommand)}`;
-        await check("running preview offers local SSH and the workspace command", workspaceVisible);
+        await waitFor(workspaceVisible);
+        await click("#bootstrapSchedule [data-log-ssh]");
+        await check("running preview offers local SSH and the short workspace command", workspaceVisible);
         assert.equal(await evaluate("window.copiedRunText"), workCommand);
         console.log("PASS live preview copies the local SSH command for this VM and run directory");
         await click("#bootstrapSchedule [data-log-path-copy]");
@@ -3163,11 +3236,54 @@ checks: try {
         await waitFor("$('#bootstrapSchedule tbody').text().includes('Running')");
         await click(previewRun);
         await waitFor(workspaceVisible);
+        Object.assign(second, {state:"unknown", stage:"post-create", reason:"deployment_expired",
+            expiredAt:"2026-12-01T10:04:56Z", files:bootstrapRuns[0].files});
+        delete second.case;
+        await evaluate("$('#bootstrapSchedule [data-log-file]').val('star-auto.log').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-log-download]:visible').length");
+        await check("unconfirmed completion without an exit code keeps workspace and SSH", workspaceVisible);
+        await check("live preview explains the missing result and shows both timestamps", `
+            $('#bootstrapSchedule [data-log-reason]:visible').text().includes('Environment expired at ' + new Date('${second.expiredAt}').toLocaleString()) &&
+            $('#bootstrapSchedule [data-log-reason]').text().includes('Collection ended at ' + new Date('${second.ended}').toLocaleString()) &&
+            $('#bootstrapSchedule [data-log-reason]').text().includes('No bootstrap exit code') &&
+            $('#bootstrapSchedule [data-log-reason]').text().includes('post-create')`);
+        second.reason = "target_changed_or_expired";
+        await click("#bootstrapSchedule [data-log-back]");
+        await waitFor("$('#bootstrapSchedule tbody').text().includes('Unconfirmed')");
+        await check("history explains verified legacy expiry and preserves its reason code", `
+            $('#bootstrapSchedule tbody [title=target_changed_or_expired]').text().includes('Environment expired at ' + new Date('${second.expiredAt}').toLocaleString())`);
+        await click(previewRun);
+        await waitFor(workspaceVisible);
+        await click("#bootstrapSchedule [data-log-ssh]");
+        assert.equal(await evaluate("window.copiedRunText"), workCommand);
+        await check("unconfirmed history opens the short directory and SSH actions", workspaceVisible);
+        await click("#bootstrapSchedule [data-log-back]");
+        delete second.files;
+        delete second.expiredAt;
+        second.reason = "log_unavailable";
+        await click("#bootstrapSchedule [data-refresh]");
+        await waitFor(`!$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
+        await click(previewRun);
+        await waitFor(workspaceVisible);
+        await check("unconfirmed preview explains node collection failure without logs", `
+            $('#bootstrapSchedule [data-log-reason]:visible').text().includes('over 5 minutes') &&
+            !$('#bootstrapSchedule [data-log-reason]').text().includes('expired')`);
+        await check("unconfirmed history allows workspace access without logs", `
+            $('#bootstrapSchedule [data-log-file]').is(':disabled') &&
+            !$('#bootstrapSchedule [data-log-download]:visible').length`);
+        await click("#bootstrapSchedule [data-log-back]");
+        second.state = "running";
+        delete second.reason;
+        await click("#bootstrapSchedule [data-refresh]");
+        await waitFor("$('#bootstrapSchedule tbody').text().includes('Running')");
+        await click(previewRun);
+        await waitFor(workspaceVisible);
         second.state = "passed";
         second.exit = 0;
         second.files = bootstrapRuns[0].files;
         await evaluate("$('#bootstrapSchedule [data-log-file]').val('star-auto.log').trigger('change')");
         await waitFor("$('#bootstrapSchedule [data-log-download]:visible').length");
+        await check("success removes previous unconfirmed details", `!$('#bootstrapSchedule [data-log-reason]').text()`);
         await check("success removes the workspace and both SSH actions", `
             !$('#bootstrapSchedule [data-log-work]:visible, #bootstrapSchedule [data-log-ssh][title], #bootstrapSchedule [data-ssh-local][href]').length`);
         await click("#bootstrapSchedule [data-log-back]");
