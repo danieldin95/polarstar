@@ -2,12 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/schema"
+	"github.com/danieldin95/lightstar/pkg/service"
 	"github.com/danieldin95/lightstar/pkg/testrun"
 )
 
@@ -117,5 +120,84 @@ func TestConsoleHistory(t *testing.T) {
 	rec.CreatedAt = now.Format(time.RFC3339)
 	if len(collect()) != 0 {
 		t.Fatal("new deployment inherited historical results")
+	}
+}
+
+func TestConsoleRunPreview(t *testing.T) {
+	password := automationFixture(t)
+	cluster := clusterApiFixture(t)
+	records, _, _, _ := clusterEnvironmentFixture(t)
+	rec := environmentTestRecord()
+	if err := records.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	manager := tokenRoleRouter(true)
+	Cluster{}.Router(manager)
+	node := v1Router()
+	token := createToken(t, node, password, `{"name":"agent","scopes":["admin"]}`)
+	server := httptest.NewServer(node)
+	defer server.Close()
+	injectNode(t, cluster, schema.ClusterNode{Name: "a", URL: server.URL, Token: token.Token})
+	if err := service.SERVICE.Meta.Set(service.InstanceMeta{Name: "lab-worker", Owner: schema.DefaultOwner, Labels: map[string]string{EnvironmentLabel: "lab-worker"}}); err != nil {
+		t.Fatal(err)
+	}
+	setLog := func(text string) {
+		withConsoleLog(t, text)
+		fakeV1Lookup(t, map[string]*compute.Domain{"uuid-1": {Name: "lab-worker", UUID: "uuid-1"}})
+	}
+	store, err := testrun.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bootstrapStore
+	bootstrapStore = store
+	defer func() { bootstrapStore = old }()
+	started := time.Date(2026, 12, 8, 6, 0, 0, 0, time.UTC)
+	run := testrun.Run{Target: scheduleTarget(rec, rec.Members[0]), Trigger: "deployment", Started: started, CurrentConsole: true, State: "running"}
+	sync := func() string {
+		if err := store.SyncConsole([]testrun.Run{run}, started.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		_, runs := store.View(run.Target)
+		return "/api/v1/cluster/bootstrap/runs/" + runs[0].ID + "/logs/"
+	}
+	path := sync()
+	request := func(file, byteRange string) *httptest.ResponseRecorder {
+		req := basicRequest("GET", "http://lightstar"+path+file, "bob", "bob-secret", "")
+		if byteRange != "" {
+			req.Header.Set("Range", byteRange)
+		}
+		return serveAPI(manager, req)
+	}
+	setLog(consoleTranscript("clone", "running", 0, "progress\npassword=private"))
+	w := request("bootstrap.log?preview=1", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "progress") || strings.Contains(w.Body.String(), "private") {
+		t.Fatalf("live console preview: %d %s", w.Code, w.Body)
+	}
+	run.State, run.Ended = "failed", started.Add(40*time.Second)
+	if sync() != path {
+		t.Fatal("run identity changed")
+	}
+	setLog(consoleTranscript("post-create", "done", 0, "case output\npassword=private\nautomation_RESULT rc=2"))
+	w = request("bootstrap.log?preview=1", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"name":"bootstrap.log"`) {
+		t.Fatalf("live to complete: %d %s", w.Code, w.Body)
+	}
+	w = request("bootstrap.log", "bytes=-64")
+	if w.Code != 206 || w.Body.Len() != 64 || !strings.Contains(w.Body.String(), "star-bootstrap end") {
+		t.Fatalf("range: %d %s", w.Code, w.Body)
+	}
+	w = request("bootstrap.log?download=1", "")
+	if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Disposition"), "attachment") || !strings.Contains(w.Body.String(), "case output") || strings.Contains(w.Body.String(), "private") {
+		t.Fatalf("download: %d %s", w.Code, w.Body)
+	}
+	for _, file := range []string{"star-auto.log", "archive.zip"} {
+		if w = request(file, ""); w.Code != 404 {
+			t.Fatalf("unexpected console file %s: %d", file, w.Code)
+		}
+	}
+	setLog(strings.ReplaceAll(consoleTranscript("clone", "running", 0, "another retry"), "06:00:00Z", "06:01:00Z"))
+	if w = request("bootstrap.log", ""); w.Code != 404 || strings.Contains(w.Body.String(), "another retry") {
+		t.Fatalf("replaced log: %d %s", w.Code, w.Body)
 	}
 }

@@ -137,6 +137,21 @@ func (p *logPreview) Write(data []byte) (int, error) {
 	return n, err
 }
 
+// ConsoleLog applies the same redaction as archived files. For live previews
+// keep only the tail, after filtering the whole transcript for multiline keys.
+func ConsoleLog(raw []byte, preview bool) ([]byte, error) {
+	in := bytes.NewReader(raw)
+	if preview {
+		var p logPreview
+		err := p.filter.redact(&p, in, true)
+		return p.tail.Bytes(), err
+	}
+	var out bytes.Buffer
+	var filter logFilter
+	err := filter.redact(&out, in, false)
+	return out.Bytes(), err
+}
+
 // Preview consumes only newly collected bytes. After a restart, replay the
 // private spool from the beginning to reconstruct the redaction state.
 func (s *Store) Preview(id, name string) (string, error) {

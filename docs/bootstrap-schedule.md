@@ -32,6 +32,12 @@ PolarStar 可以在已部署的测试虚机上反复执行默认自动化流程�
 | 手动（Manual） | 在计划详情点击「立即运行」 | 每次单独归档 |
 | 定时（Scheduled） | 计划到期触发 | 每次单独归档 |
 
+四种来源共用运行历史中的「预览」。点击「运行历史」或按 Esc 返回，保留当前筛选条件。
+首次部署和诊断重跑的工作目录默认显示为 `~/repo`，自定义检出目录按实际路径显示。
+这两种来源只提供最新一次引导的 `bootstrap.log`，结束后可下载该文件。
+管理面会核对串口日志中的开始时间。若日志已被后续执行替换，或末尾 4 MiB 中已无开始标记，
+本次预览不可用。
+
 首次部署和诊断重跑由节点增量读取串口标记。管理面核对实例、部署创建时间和所有者后，
 将已结束的结果纳入运行历史，保留 90 天。重复采集不会增加计数，删除过的记录不会被再次导入。
 未记录的操作人和提交号留空。用例结果缺失时显示「未确认」。运行中的引导只显示当前进度，
@@ -167,7 +173,7 @@ curl -fsS -H "$auth" "$POLARSTAR_URL/api/v1/cluster/bootstrap/runs/$RUN_ID/logs/
 | `POST runs` | 立即运行，部署范围返回 `runs` 列表，每个实例有独立 ID 和状态 |
 | `DELETE /api/v1/cluster/bootstrap/runs/{id}` | 原所有者或管理员删除一条记录及其归档。运行中返回 409，记录不存在或不属于当前用户时返回 404 |
 | `DELETE /api/v1/cluster/bootstrap/runs` | 请求体为 `{"ids":["运行ID一","运行ID二"]}`。删除前校验所有记录的权限与运行状态 |
-| `GET /api/v1/cluster/bootstrap/runs/{id}/logs/{file}` | 返回已归档的日志或 Markdown 报告，传 `download=1` 下载 |
+| `GET /api/v1/cluster/bootstrap/runs/{id}/logs/{file}` | 返回已归档的日志、Markdown 报告或当前引导的 `bootstrap.log`，传 `download=1` 下载 |
 | `GET /api/v1/cluster/bootstrap/runs/{id}/logs/{file}?preview=1` | 仅适用于 `bootstrap.log` 和 `star-auto.log`。返回 JSON，`state` 为运行状态，`exit` 为客户机返回的外层退出码（未收到时为 `null`），运行时 `text` 为脱敏后的日志尾部，结束后 `files` 列出可用归档 |
 | `GET /api/v1/cluster/bootstrap/runs/{id}/logs/archive.zip` | 下载该次运行的所有已归档文件 |
 

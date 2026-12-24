@@ -18,6 +18,19 @@ export function scheduleResultTone(state) {
 
 const isConsoleRun = run => run.trigger === "deployment" || run.trigger === "retry";
 
+function workDirectory(run, projectPath) {
+    if (isConsoleRun(run)) {
+        const path = (projectPath || "").trim();
+        return !path || /^\/(?:root|home\/[^/]+)\/repo\/?$/.test(path) ? "~/repo" : path;
+    }
+    if (!/^[a-f0-9]{32}$/.test(run.id)) return "";
+    return run.shortWorkDir ? "/opt/psr/" + run.id.slice(0, 24) + "/work/" :
+        "/var/lib/lightstar-runs/" + run.id + "/work/";
+}
+
+// A custom checkout path passes through the local shell and then the guest shell.
+const shellQuote = text => "'" + text.replaceAll("'", "'\\''") + "'";
+
 function runReason(run) {
     let code = run.reason;
     if (code === "target_changed_or_expired" && run.expiredAt) code = "deployment_expired";
@@ -398,6 +411,7 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         logFile.prop("disabled", !names.length);
     }
     function hasWorkspace(run) {
+        if (isConsoleRun(run)) return run.currentConsole;
         // Collection can stop before the guest reports an exit code. Dispatch
         // errors, on the other hand, may occur before the guest starts.
         return ["running", "failed", "unknown"].includes(run.state) ||
@@ -409,10 +423,9 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         const work = find("[data-log-work]").addClass("d-none");
         const local = find("[data-ssh-local]").addClass("d-none").removeAttr("href");
         const ssh = find("[data-log-ssh]").addClass("d-none").off("click").removeAttr("title");
-        if (!run || !/^[a-f0-9]{32}$/.test(run.id)) return;
-        // Only construct paths from the validated ID, including for SSH.
-        const dir = run.shortWorkDir ? "/opt/psr/" + run.id.slice(0, 24) + "/work/" :
-            "/var/lib/lightstar-runs/" + run.id + "/work/";
+        if (!run) return;
+        const dir = workDirectory(run, view.projectPath);
+        if (!dir || /[\x00-\x1f\x7f]/.test(dir)) return;
         work.removeClass("d-none").find("[data-log-path]").text(dir);
         const member = view.bundleMembers.find(m => m.instance === run.uuid && m.node === run.node);
         if (!member?.canSSH) return;
@@ -423,7 +436,9 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
             if (!/^[a-z0-9:][a-z0-9.:-]*$/i.test(host) || (user && !/^[a-z_][a-z0-9_.-]*$/i.test(user)) ||
                 !Number.isInteger(port) || port > 65535) return;
             const dest = user ? user + "@" + host : host;
-            const command = `ssh -t ${port === 22 ? "" : "-p " + port + " "}${dest} 'cd -P ${dir} && exec "$SHELL" -i'`;
+            const path = dir === "~/repo" || /^\/[a-zA-Z0-9_./-]+$/.test(dir) ? dir : shellQuote(dir);
+            const remote = shellQuote(`cd -P ${path} && exec "$SHELL" -i`);
+            const command = `ssh -t ${port === 22 ? "" : "-p " + port + " "}${dest} ${remote}`;
             local.attr("href", localSSHURL(info)).removeClass("d-none");
             ssh.attr("title", command).removeClass("d-none").on("click", () => copyValue(command));
         }, () => {
@@ -446,7 +461,7 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
             if (data.state !== "running") {
                 live = false;
                 showReason(data);
-                if (!hasWorkspace(data)) showWorkspace(null);
+                if (!isConsoleRun(activeRun) && !hasWorkspace(data)) showWorkspace(null);
                 const names = (data.files || []).map(f => f.name);
                 setFiles(names, file);
                 if (names.length) loadLog(logFile.val() === file);
@@ -496,9 +511,8 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         else loadArchive();
     }
     function showLogs(run, button) {
-        if (isConsoleRun(run)) {
-            if (run.currentConsole) window.location.hash = view.detailHref + "?bootstrap=" + encodeURIComponent(run.uuid);
-            else find("[data-error]").text(tr("archive summary"));
+        if (isConsoleRun(run) && !run.currentConsole) {
+            find("[data-error]").text(tr("archive summary"));
             return;
         }
         activeRun = run;
@@ -508,7 +522,8 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         showReason(run);
         showWorkspace(hasWorkspace(run) ? run : null);
         logDownload.addClass("d-none").removeAttr("href");
-        const names = live ? ["bootstrap.log", "star-auto.log"] : (run.files || []).map(f => f.name);
+        const names = isConsoleRun(run) ? ["bootstrap.log"] :
+            live ? ["bootstrap.log", "star-auto.log"] : (run.files || []).map(f => f.name);
         setFiles(names);
         scheduleView.addClass("d-none");
         logView.removeClass("d-none").scrollTop(0);

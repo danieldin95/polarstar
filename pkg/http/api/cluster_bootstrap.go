@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -395,7 +396,12 @@ func (Cluster) DeleteBootstrapRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, key := range input.IDs {
-		if _, ok := authorizedBootstrapRun(w, u, key); !ok {
+		run, ok := authorizedBootstrapRun(w, u, key)
+		if !ok {
+			return
+		}
+		if run.State == "running" {
+			ErrorJson(w, 409, "run_running", testrun.ErrRunRunning.Error())
 			return
 		}
 	}
@@ -429,7 +435,26 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 	name, _ := GetArg(r, "file")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Query().Get("preview") == "1" && r.URL.Query().Get("download") != "1" {
+	preview := r.URL.Query().Get("preview") == "1" && r.URL.Query().Get("download") != "1"
+	if run.Console() {
+		if !run.CurrentConsole || name != testrun.Bootstrap {
+			ErrorJson(w, 404, "log_not_found", "run log unavailable")
+			return
+		}
+		if preview && run.State != "running" {
+			// The live viewer will switch to a bounded range request.
+			run.Files = []testrun.File{{Name: name}}
+			writeRunPreview(w, run, "")
+			return
+		}
+		if !preview && run.State == "running" {
+			ErrorJson(w, 409, "run_running", "use the live preview")
+			return
+		}
+		serveConsoleRunLog(w, r, run, preview)
+		return
+	}
+	if preview {
 		if name != testrun.Bootstrap && name != testrun.Automation {
 			ErrorJson(w, 404, "log_not_found", "run log unavailable")
 			return
@@ -452,10 +477,7 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 		if run.State != "running" {
 			text = ""
 		}
-		ResponseJson(w, map[string]any{
-			"state": run.State, "exit": run.Exit, "files": run.Files, "text": text, "shortWorkDir": run.ShortWorkDir,
-			"reason": run.Reason, "stage": run.Stage, "case": run.Case, "ended": run.Ended, "expiredAt": run.ExpiredAt,
-		})
+		writeRunPreview(w, run, text)
 		return
 	}
 	if name == "archive.zip" {
@@ -468,10 +490,59 @@ func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	serveRunFile(w, r, run, name, f)
+}
+
+func writeRunPreview(w http.ResponseWriter, run testrun.Run, text string) {
+	ResponseJson(w, map[string]any{
+		"state": run.State, "exit": run.Exit, "files": run.Files, "text": text, "shortWorkDir": run.ShortWorkDir,
+		"reason": run.Reason, "stage": run.Stage, "case": run.Case, "ended": run.Ended, "expiredAt": run.ExpiredAt,
+	})
+}
+
+// The node exposes only the latest bootstrap. A retry can replace its log
+// before the next inventory poll, so verify the start marker on every read.
+func serveConsoleRunLog(w http.ResponseWriter, r *http.Request, run testrun.Run, preview bool) {
+	member, reason := currentTarget(&run)
+	if reason != "" {
+		guestNotFound(w)
+		return
+	}
+	target, err := verifyEnvironmentGuest(r.Context(), run.Owner, run.Environment, member, false)
+	if err != nil {
+		writeEnvironmentGuestError(w, err)
+		return
+	}
+	path := fmt.Sprintf("/api/v1/instance/%s/logs/bootstrap?bytes=%d", url.PathEscape(run.UUID), consoleLogMaxBytes)
+	raw, err := nodeRequestRawContext(r.Context(), target.node, http.MethodGet, path, nil, clusterReadTimeout)
+	if err != nil {
+		writeEnvironmentGuestError(w, err)
+		return
+	}
+	first, _, _ := bytes.Cut(raw, []byte("\n"))
+	_, stamp, found := strings.Cut(string(first), bootstrap.ConsoleMarker+" start ")
+	started, err := time.Parse(time.RFC3339, strings.TrimSpace(stamp))
+	if !found || err != nil || !started.Equal(run.Started) {
+		ErrorJson(w, 404, "log_not_found", "run log unavailable")
+		return
+	}
+	data, err := testrun.ConsoleLog(raw, preview)
+	if err != nil {
+		ErrorJson(w, 500, "log_unavailable", "cannot read run log")
+		return
+	}
+	if preview {
+		writeRunPreview(w, run, string(data))
+		return
+	}
+	serveRunFile(w, r, run, testrun.Bootstrap, bytes.NewReader(data))
+}
+
+func serveRunFile(w http.ResponseWriter, r *http.Request, run testrun.Run, name string, f io.ReadSeeker) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", `attachment; filename="`+id+"-"+name+`"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+run.ID+"-"+name+`"`)
 	}
 	http.ServeContent(w, r, name, run.Ended, f)
 }

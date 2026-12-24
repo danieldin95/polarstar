@@ -907,7 +907,11 @@ const server = createServer(async (req, res) => {
         const [run] = bootstrapRuns.splice(index, 1);
         return reply(res, {id:run.id});
     }
-    if (["sample", scheduleRunId].some(id => pathname.startsWith(`/api/v1/cluster/bootstrap/runs/${id}/logs/`))) {
+    if (pathname === "/api/v1/cluster/bootstrap/runs/rerun/logs/bootstrap.log") {
+        assert.equal(url.searchParams.get("preview"), "1");
+        return reply(res, {state:"running", text:"retry in progress"});
+    }
+    if (["sample", "deployment", scheduleRunId].some(id => pathname.startsWith(`/api/v1/cluster/bootstrap/runs/${id}/logs/`))) {
         const file = pathname.split("/").pop();
         if (url.searchParams.get("preview") === "1") {
             const {state, exit, files, shortWorkDir, stage, reason, expiredAt, ended} = bootstrapRuns.find(r => r.id === scheduleRunId);
@@ -3126,22 +3130,64 @@ checks: try {
         automationRunning = [];
         await evaluate("location.hash = '#/dashboard'");
         await waitFor("$('#dashboard-deployments').length && !$('#dashboard-failures').length");
+        environments[0].project.path = "/root/repo";
         bootstrapRuns.push(
             {...failed, id:"first", trigger:"deployment", started:failed.at, ended:failed.at},
-            {...failed, id:"rerun", trigger:"retry", started:failed.at, ended:failed.at, currentConsole:true});
+            {...failed, id:"rerun", trigger:"retry", state:"running", started:failed.at, currentConsole:true},
+            {...failed, id:"deployment", member:"env-1-b", node:"node-b", uuid:"g-4",
+                trigger:"deployment", started:failed.at, ended:failed.at, currentConsole:true});
         await evaluate("location.hash = '#/schedule/other/run-c?history'");
-        await waitFor("$('#bootstrapSchedule [data-select-run]').length === 4");
+        await waitFor("$('#bootstrapSchedule [data-select-run]').length === 5");
         await check("history distinguishes all four sources and only offers the latest console", `
             ['Deployment','Retry','Scheduled','Manual'].every(label => $('#bootstrapSchedule tbody').text().includes(label)) &&
             $('#bootstrapSchedule tr[title=first]').text().includes('Summary only') &&
             $('#bootstrapSchedule tr[title=first] [data-log-preview]').is(':disabled') &&
             !$('#bootstrapSchedule tr[title=rerun] [data-log-archive][href]').length &&
             !$('#bootstrapSchedule tbody').text().includes('undefined')`);
+        await click('#bootstrapSchedule tr[title=deployment] [data-log-preview]');
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text() === 'boot <b>literal</b>'");
+        await check("deployment shows its checkout in the schedule preview", `
+            location.hash === '#/schedule/other/run-c?history' && !$('#envLogModal').length &&
+            $('#bootstrapSchedule [data-log-view]').is(':visible') &&
+            $('#scheduleLogTitle').text().includes('env-1-b · node-b') &&
+            $('#bootstrapSchedule [data-log-file] option').length === 1 &&
+            $('#bootstrapSchedule [data-log-file]').val() === 'bootstrap.log' &&
+            $('#bootstrapSchedule [data-log-download]').attr('href').endsWith('/deployment/logs/bootstrap.log?download=1') &&
+            $('#bootstrapSchedule [data-log-path]:visible').text() === '~/repo' &&
+            !$('#bootstrapSchedule [data-log-output] b').length`);
+        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
+        await evaluate(`Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+            writeText: async text => { window.copiedRunText = text; }
+        }})`);
+        await click("#bootstrapSchedule [data-log-path-copy]");
+        assert.equal(await evaluate("window.copiedRunText"), "~/repo");
+        await click("#bootstrapSchedule [data-log-ssh]");
+        assert.equal(await evaluate("window.copiedRunText"), `ssh -t -p 2222 ubuntu@10.77.0.3 'cd -P ~/repo && exec "$SHELL" -i'`);
+        await click('#bootstrapSchedule [data-log-back]');
+        await check("deployment returns focus to Preview", "$('#bootstrapSchedule tr[title=deployment] [data-log-preview]').is(':focus')");
         await evaluate("$('#bootstrapSchedule [data-search]').val('retry').trigger('input')");
         await check("filter by trigger", `$('#schedule-pager-info').text() === '1–1 / 1'`);
         await click('#bootstrapSchedule tr[title=rerun] [data-log-preview]');
-        await waitFor("$('#envLogModal [data-member-view=bootstrap]').hasClass('active')");
-        await check("retry previews the deployment member's serial log", "location.hash.endsWith('?bootstrap=g-1')");
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text() === 'retry in progress'");
+        await check("live retry shares the preview without offering archive files", `
+            $('#bootstrapSchedule [data-log-file] option').length === 1 &&
+            $('#bootstrapSchedule [data-log-path]:visible').text() === '~/repo' &&
+            !$('#bootstrapSchedule [data-log-download]:visible').length`);
+        await evaluate("$('#bootstrapSchedule [data-log-file]').trigger($.Event('keydown',{key:'Escape'}))");
+        await waitFor("$('#bootstrapSchedule [data-search]:visible').val() === 'retry'");
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-deployments').length");
+        environments[0].project.path = "/srv/qa builds/app";
+        await evaluate("location.hash = '#/schedule/other/run-c?history'");
+        await waitFor("$('#bootstrapSchedule tr[title=deployment] [data-log-preview]').length");
+        await click('#bootstrapSchedule tr[title=deployment] [data-log-preview]');
+        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
+        await click("#bootstrapSchedule [data-log-path-copy]");
+        assert.equal(await evaluate("window.copiedRunText"), "/srv/qa builds/app");
+        await click("#bootstrapSchedule [data-log-ssh]");
+        assert.equal(await evaluate("window.copiedRunText"),
+            String.raw`ssh -t -p 2222 ubuntu@10.77.0.3 'cd -P '\''/srv/qa builds/app'\'' && exec "$SHELL" -i'`);
+        console.log("PASS custom deployment directory is preserved and quoted for SSH");
         assert.equal(browserErrors, 0);
         break checks;
     }

@@ -326,8 +326,17 @@ func (s *Store) Summaries(deployments map[string][]Target) map[string]*Summary {
 func (s *Store) Get(id string) (Run, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, ok := s.data.Runs[id]
-	return r, ok
+	if r, ok := s.data.Runs[id]; ok {
+		r.CurrentConsole = r.Console() && s.console[r.Target].ID == id
+		return r, true
+	}
+	// Live console observations have no persisted job or log spool.
+	for _, r := range s.console {
+		if r.ID == id && r.State == "running" && s.data.Deleted[id].IsZero() {
+			return r, true
+		}
+	}
+	return Run{}, false
 }
 
 var ErrRunRunning = errors.New("cannot delete a running test")
