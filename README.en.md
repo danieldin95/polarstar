@@ -80,8 +80,10 @@ In PolarStar, open **Cluster** and add the node. Enter a name such as `node-a`, 
 For example, use every instance in the deployment to test the `main` branch every day at 02:00.
 
 1. Put your [test scripts](docs/automation/templates/star-auto/README.md) in the project’s `.star/auto/` directory or a separate automation repository. Leave **Post-create commands** empty at deployment time to use the default runner.
-2. Check that every VM is ready and running and supports QEMU Guest Agent `guest-exec`. Open the deployment and select **Schedule** next to **Renew**. **Run now** starts a test on every instance.
+2. Check that every VM is ready and running and supports QEMU Guest Agent `guest-exec`. Open **Environments → Schedule**, click **Create schedule** and select one or more deployments in the dialog.
 3. Choose **Daily**, `02:00` and `Asia/Shanghai`. Review the next three runs and click **Save and enable**.
+
+The list shows the latest results. Click a deployment name to edit its schedule or the run count to see its history. Select multiple schedules to delete them together. This keeps the run history and logs.
 
 ![Daily test schedule and three sample runs showing commits, test results, logs and AI review reports](misc/images/polarstar-schedule.en-US.png)
 

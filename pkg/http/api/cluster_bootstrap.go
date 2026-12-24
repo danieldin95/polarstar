@@ -74,6 +74,186 @@ func scheduleAllowed(u schema.User, owner string) bool {
 	return isManagerAdmin(u) || u.Name == owner && HasScope(u, service.ScopeEnvRW)
 }
 
+func scheduleProject(rec schema.ClusterEnvironmentRecord) bool {
+	return strings.TrimSpace(rec.Spec.Project.Url) != "" && strings.TrimSpace(rec.Spec.Project.PostCreate) == ""
+}
+
+func scheduleTargets(rec schema.ClusterEnvironmentRecord, members []schema.ClusterEnvironmentMember) ([]testrun.Target, bool) {
+	owner := normalizeResourceOwner(rec.Owner)
+	targets := make([]testrun.Target, 0, len(members))
+	ready := len(members) > 0
+	for _, m := range members {
+		if m.State != "ready" || m.Node == "" || m.Instance == "" || normalizeResourceOwner(m.Owner) != owner {
+			ready = false
+		}
+		if m.Node != "" && m.Instance != "" {
+			targets = append(targets, scheduleTarget(rec, m))
+		}
+	}
+	return targets, ready
+}
+
+// A deployment plan has no single member identity or actor.
+type deploymentPlan struct {
+	testrun.Calendar
+	Enabled bool      `json:"enabled"`
+	NextAt  time.Time `json:"nextAt"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+func sharedPlan(plan *testrun.Plan, mixed bool, targets, members int) (*deploymentPlan, bool) {
+	if plan == nil {
+		return nil, mixed
+	}
+	if targets != members {
+		return nil, true
+	}
+	return &deploymentPlan{plan.Calendar, plan.Enabled, plan.NextAt, plan.Reason}, false
+}
+
+// Calendar previews are independent of any deployment or existing plan.
+func bootstrapSchedulePreview(w http.ResponseWriter, raw string, now time.Time) {
+	var c testrun.Calendar
+	if len(raw) > 1024 || json.Unmarshal([]byte(raw), &c) != nil {
+		ErrorJson(w, 400, "invalid_schedule", "invalid calendar")
+		return
+	}
+	var dates []time.Time
+	for len(dates) < 3 {
+		at, err := c.Next(now)
+		if err != nil {
+			ErrorJson(w, 422, "invalid_schedule", err.Error())
+			return
+		}
+		dates = append(dates, at)
+		now = at
+	}
+	ResponseJson(w, map[string]any{"dates": dates})
+}
+
+func (Cluster) BootstrapSchedules(w http.ResponseWriter, r *http.Request) {
+	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
+	if !ok {
+		return
+	}
+	s := bootstrapStore
+	if s == nil {
+		ErrorJson(w, 503, "schedule_disabled", "bootstrap scheduler unavailable")
+		return
+	}
+	if query := r.URL.Query(); query.Has("preview") {
+		bootstrapSchedulePreview(w, query.Get("preview"), time.Now())
+		return
+	}
+	records := visibleDeployments(user)
+	targets := make(map[string][]testrun.Target)
+	unavailable := make(map[string]string)
+	for _, rec := range records {
+		if !scheduleAllowed(user, normalizeResourceOwner(rec.Owner)) {
+			continue
+		}
+		group, ready := scheduleTargets(rec, rec.Members)
+		targets[rec.Name] = group
+		switch {
+		case !ready:
+			unavailable[rec.Name] = "not_ready"
+		case strings.TrimSpace(rec.Spec.Project.Url) == "":
+			unavailable[rec.Name] = "no_project"
+		case !scheduleProject(rec):
+			unavailable[rec.Name] = "custom_runner"
+		}
+	}
+	summaries := s.Summaries(targets)
+	items := make([]map[string]any, 0, len(summaries))
+	for _, rec := range records {
+		summary := summaries[rec.Name]
+		if summary == nil {
+			continue
+		}
+		plan, mixed := sharedPlan(summary.Plan, summary.Mixed, len(targets[rec.Name]), len(rec.Members))
+		items = append(items, map[string]any{
+			"name": rec.Name, "environment": rec.Environment, "version": rec.Version,
+			"owner": rec.Owner, "members": rec.Members, "plan": plan, "mixed": mixed,
+			"runCount": summary.RunCount, "running": summary.Running, "latest": summary.Latest,
+			"eligible": unavailable[rec.Name] == "", "unavailable": unavailable[rec.Name],
+		})
+	}
+	ResponseJson(w, map[string]any{"items": items, "total": len(items)})
+}
+
+func decodeScheduleBatch(w http.ResponseWriter, r *http.Request, input any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(input) != nil || dec.Decode(new(any)) != io.EOF {
+		ErrorJson(w, 400, "invalid_schedule", "invalid selection")
+		return false
+	}
+	return true
+}
+
+func (Cluster) CreateBootstrapSchedules(w http.ResponseWriter, r *http.Request) {
+	user, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
+	if !ok {
+		return
+	}
+	s := bootstrapStore
+	if s == nil {
+		ErrorJson(w, 503, "schedule_disabled", "bootstrap scheduler unavailable")
+		return
+	}
+	var input struct {
+		testrun.Calendar
+		Deployments []struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"deployments"`
+	}
+	if !decodeScheduleBatch(w, r, &input) {
+		return
+	}
+	if len(input.Deployments) == 0 {
+		ErrorJson(w, 400, "invalid_schedule", "select at least one deployment")
+		return
+	}
+	now := time.Now()
+	if _, err := input.Calendar.Next(now); err != nil {
+		ErrorJson(w, 422, "invalid_schedule", err.Error())
+		return
+	}
+	var targets []testrun.Target
+	seen := make(map[string]bool)
+	for _, selected := range input.Deployments {
+		if selected.Name == "" || seen[selected.Name] {
+			ErrorJson(w, 400, "invalid_schedule", "expected distinct deployment names")
+			return
+		}
+		seen[selected.Name] = true
+		rec, found := clusterEnvironmentStore().Get(selected.Name)
+		if !found || rec.EnvRevision == 0 || !scheduleAllowed(user, normalizeResourceOwner(rec.Owner)) {
+			guestNotFound(w)
+			return
+		}
+		if !matchVersion(w, r, rec.Version, selected.Version) {
+			return
+		}
+		group, ready := scheduleTargets(rec, rec.Members)
+		if !ready || !scheduleProject(rec) {
+			ErrorJson(w, 422, "invalid_schedule_target", "deployment is not ready for scheduling: "+rec.Name)
+			return
+		}
+		targets = append(targets, group...)
+	}
+	plan := testrun.Plan{Calendar: input.Calendar, Actor: testrun.Actor{Name: user.Name, TokenID: user.TokenId}, Enabled: true}
+	switch err := s.CreateAll(targets, plan, now); err {
+	case nil:
+		ResponseJson(w, map[string]int{"created": len(input.Deployments)})
+	case testrun.ErrPlanExists:
+		ErrorJson(w, 409, "schedule_exists", err.Error())
+	default:
+		ErrorJson(w, 500, "schedule_store", "cannot persist plans")
+	}
+}
+
 func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 	user, rec, ok := requestedClusterEnvironment(w, r)
 	if !ok {
@@ -99,16 +279,7 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		members = []schema.ClusterEnvironmentMember{m}
 	}
-	targets := make([]testrun.Target, 0, len(members))
-	ready := len(members) > 0
-	for _, m := range members {
-		if m.State != "ready" || m.Node == "" || m.Instance == "" || normalizeResourceOwner(m.Owner) != owner {
-			ready = false
-		}
-		if m.Node != "" && m.Instance != "" {
-			targets = append(targets, scheduleTarget(rec, m))
-		}
-	}
+	targets, ready := scheduleTargets(rec, members)
 	s := bootstrapStore
 	if s == nil {
 		ErrorJson(w, 503, "schedule_disabled", "bootstrap scheduler unavailable")
@@ -117,27 +288,11 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 	actor := testrun.Actor{Name: user.Name, TokenID: user.TokenId}
 	now := time.Now()
 	if raw := query.Get("preview"); r.Method == http.MethodGet && raw != "" {
-		var c testrun.Calendar
-		if len(raw) > 1024 || json.Unmarshal([]byte(raw), &c) != nil {
-			ErrorJson(w, 400, "invalid_schedule", "invalid calendar")
-			return
-		}
-		var dates []time.Time
-		for len(dates) < 3 {
-			at, err := c.Next(now)
-			if err != nil {
-				ErrorJson(w, 422, "invalid_schedule", err.Error())
-				return
-			}
-			dates = append(dates, at)
-			now = at
-		}
-		ResponseJson(w, map[string]any{"dates": dates})
+		bootstrapSchedulePreview(w, raw, now)
 		return
 	}
-	validProject := strings.TrimSpace(rec.Spec.Project.Url) != "" && strings.TrimSpace(rec.Spec.Project.PostCreate) == ""
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
-		if !validProject {
+		if !scheduleProject(rec) {
 			ErrorJson(w, 422, "invalid_project", "a project with the default automation runner is required")
 			return
 		}
@@ -190,9 +345,6 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	plan, runs, mixed := s.ViewAll(targets)
-	if plan != nil && len(targets) != len(members) {
-		plan, mixed = nil, true
-	}
 	if plan != nil {
 		plan.TokenID = ""
 	}
@@ -206,39 +358,75 @@ func (Cluster) BootstrapSchedule(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"plan": plan, "runs": runs, "expiresAt": rec.ExpiresAt,
 		"projectRef": rec.Spec.Project.Ref, "autoRef": autoRef, "separateAuto": rec.Spec.Project.Auto != nil}
 	if all {
-		resp["mixed"] = mixed
+		resp["plan"], resp["mixed"] = sharedPlan(plan, mixed, len(targets), len(members))
 		resp["memberCount"] = len(members)
-		if plan != nil {
-			// A shared plan has no single member identity or actor.
-			resp["plan"] = struct {
-				testrun.Calendar
-				Enabled bool      `json:"enabled"`
-				NextAt  time.Time `json:"nextAt"`
-				Reason  string    `json:"reason,omitempty"`
-			}{plan.Calendar, plan.Enabled, plan.NextAt, plan.Reason}
-		}
 	}
 	ResponseJson(w, resp)
 }
 
-// Historical logs are authorized by the original owner, independently of a
+// Historical runs are authorized by the original owner, independently of a
 // deleted deployment or a different tenant reusing its name.
+func authorizedBootstrapRun(w http.ResponseWriter, u schema.User, id string) (testrun.Run, bool) {
+	if bootstrapStore != nil {
+		if run, found := bootstrapStore.Get(id); found && scheduleAllowed(u, run.Owner) {
+			return run, true
+		}
+	}
+	guestNotFound(w)
+	return testrun.Run{}, false
+}
+
+func (Cluster) DeleteBootstrapRun(w http.ResponseWriter, r *http.Request) {
+	u, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
+	if !ok {
+		return
+	}
+	id, single := GetArg(r, "run")
+	input := struct {
+		IDs []string `json:"ids"`
+	}{}
+	if single {
+		input.IDs = []string{id}
+	} else if !decodeScheduleBatch(w, r, &input) {
+		return
+	}
+	if len(input.IDs) == 0 {
+		ErrorJson(w, 400, "invalid_selection", "select at least one run")
+		return
+	}
+	for _, key := range input.IDs {
+		if _, ok := authorizedBootstrapRun(w, u, key); !ok {
+			return
+		}
+	}
+	switch err := bootstrapStore.DeleteRuns(input.IDs); err {
+	case nil:
+		if single {
+			ResponseJson(w, map[string]string{"id": id})
+		} else {
+			ResponseJson(w, map[string]int{"deleted": len(input.IDs)})
+		}
+	case os.ErrNotExist:
+		guestNotFound(w)
+	case testrun.ErrRunRunning:
+		ErrorJson(w, http.StatusConflict, "run_running", err.Error())
+	default:
+		libstar.Warn("delete bootstrap runs: %v", err)
+		ErrorJson(w, 500, "schedule_store", "cannot delete run")
+	}
+}
+
 func (Cluster) BootstrapLog(w http.ResponseWriter, r *http.Request) {
 	u, ok := authorizeClusterOwnerWrite(w, r, service.ScopeEnvRW)
 	if !ok {
 		return
 	}
 	id, _ := GetArg(r, "run")
+	run, ok := authorizedBootstrapRun(w, u, id)
+	if !ok {
+		return
+	}
 	name, _ := GetArg(r, "file")
-	if bootstrapStore == nil {
-		guestNotFound(w)
-		return
-	}
-	run, ok := bootstrapStore.Get(id)
-	if !ok || !scheduleAllowed(u, run.Owner) {
-		guestNotFound(w)
-		return
-	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("preview") == "1" && r.URL.Query().Get("download") != "1" {

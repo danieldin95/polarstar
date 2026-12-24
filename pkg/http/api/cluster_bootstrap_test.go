@@ -92,6 +92,10 @@ func TestScheduledBootstrap(t *testing.T) {
 	if err != nil || len(due) != 1 {
 		t.Fatal(err, due)
 	}
+	runURL := "/api/v1/cluster/bootstrap/runs/" + due[0].ID
+	if w = request("DELETE", runURL, ""); w.Code != 409 {
+		t.Fatal("delete running test", w.Code, w.Body.String())
+	}
 	executeTest(s, due[0], true)
 	r, _ := s.Get(due[0].ID)
 	if r.State != "failed" || !r.ShortWorkDir || r.Case == nil || *r.Case != 7 || len(r.Files) != 3 || r.Project != strings.Repeat("a", 40) {
@@ -108,6 +112,9 @@ func TestScheduledBootstrap(t *testing.T) {
 	archiveURL := "/api/v1/cluster/bootstrap/runs/" + r.ID + "/logs/archive.zip"
 	if err := service.SERVICE.Users.Add(&schema.User{Name: "alice", Password: "Alice-test-9234"}); err != nil {
 		t.Fatal(err)
+	}
+	if other := serveAPI(mgr, basicRequest("DELETE", "http://lightstar"+runURL, "alice", "Alice-test-9234", "")); other.Code != 404 {
+		t.Fatal("non-owner run deletion", other.Code)
 	}
 	for _, endpoint := range []string{archiveURL, logURL} {
 		other := serveAPI(mgr, basicRequest("GET", "http://lightstar"+endpoint, "alice", "Alice-test-9234", ""))
@@ -164,6 +171,17 @@ func TestScheduledBootstrap(t *testing.T) {
 	if _, reason := currentTarget(&r); reason != "target_changed" {
 		t.Fatal("changed owner should pause plan")
 	}
+	if w = request("DELETE", runURL, ""); w.Code != 200 {
+		t.Fatal("historical run deletion", w.Code, w.Body.String())
+	}
+	for _, endpoint := range []string{logURL, reportURL, archiveURL} {
+		if w = request("GET", endpoint, ""); w.Code != 404 {
+			t.Fatal("deleted log still available", endpoint, w.Code)
+		}
+	}
+	if w = request("DELETE", runURL, ""); w.Code != 404 {
+		t.Fatal("missing run", w.Code)
+	}
 }
 
 func TestDeploymentBootstrapSchedule(t *testing.T) {
@@ -171,9 +189,15 @@ func TestDeploymentBootstrapSchedule(t *testing.T) {
 	clusterApiFixture(t)
 	records, _, _, _ := clusterEnvironmentFixture(t)
 	rec := environmentTestRecord()
+	rec.Environment, rec.EnvRevision = "app", 1
 	rec.Spec.Project.Url = "https://example.org/app.git"
 	rec.Members = append(rec.Members, schema.ClusterEnvironmentMember{Name: "web", Owner: "bob", State: "ready", Node: "b", Instance: "uuid-2"})
 	if err := records.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	public := environmentTestRecord()
+	public.Name, public.Environment, public.EnvRevision, public.Owner, public.Public = "shared", "app", 1, "alice", true
+	if err := records.Add(public); err != nil {
 		t.Fatal(err)
 	}
 	mgr := tokenRoleRouter(true)
@@ -195,6 +219,33 @@ func TestDeploymentBootstrapSchedule(t *testing.T) {
 		Mixed       bool          `json:"mixed"`
 		MemberCount int           `json:"memberCount"`
 	}
+	checkList := func(mixed, enabled bool, count, running int) {
+		t.Helper()
+		w := serveAPI(mgr, basicRequest("GET", "http://lightstar/api/v1/cluster/bootstrap/schedules", "bob", "bob-secret", ""))
+		var list struct {
+			Items []struct {
+				Name     string
+				Plan     *testrun.Plan
+				Mixed    bool
+				RunCount int
+				Running  int
+				Latest   *testrun.RunSummary
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil || len(list.Items) != 1 ||
+			strings.Contains(w.Body.String(), "tokenId") || strings.Contains(w.Body.String(), `"actor"`) {
+			t.Fatalf("schedule list: %d %s", w.Code, w.Body.String())
+		}
+		item := list.Items[0]
+		if item.Name != rec.Name || item.Mixed != mixed || (item.Plan != nil && item.Plan.Enabled) != enabled ||
+			item.RunCount != count || item.Running != running {
+			t.Fatalf("unexpected schedule summary: %s", w.Body.String())
+		}
+		if (count == 0) != (item.Latest == nil) || item.Latest != nil &&
+			(item.Latest.Started.IsZero() || item.Latest.States["running"] != 2 || len(item.Latest.States) != 1) {
+			t.Fatalf("latest runs by start time: %s", w.Body.String())
+		}
+	}
 	request := func(method, path, body string, code int) result {
 		t.Helper()
 		w := serveAPI(mgr, basicRequest(method, "http://lightstar"+base+path, "bob", "bob-secret", body))
@@ -214,6 +265,7 @@ func TestDeploymentBootstrapSchedule(t *testing.T) {
 	if d := request("GET", path, "", 200); !d.Mixed || d.Plan != nil {
 		t.Fatalf("partial schedule: %+v", d)
 	}
+	checkList(true, false, 0, 0)
 	if err := records.Update("lab", func(r *schema.ClusterEnvironmentRecord) { r.Members[1].State = "bootstrapping" }); err != nil {
 		t.Fatal(err)
 	}
@@ -250,14 +302,132 @@ func TestDeploymentBootstrapSchedule(t *testing.T) {
 	if len(d.Runs) != 2 || d.Runs[0].State != "skipped" || d.Runs[1].State != "skipped" || d.Runs[0].Member == d.Runs[1].Member {
 		t.Fatal(d.Runs)
 	}
+	checkList(false, true, 4, 2)
 	d = request("DELETE", path, "", 200)
 	if d.Plan != nil || d.Mixed || len(d.Runs) != 4 {
 		t.Fatalf("delete: %+v", d)
 	}
+	checkList(false, false, 4, 2)
 	for _, m := range rec.Members {
 		if d := request("GET", "schedule?member="+m.Name, "", 200); d.Plan != nil || len(d.Runs) != 2 {
 			t.Fatal("unexpected member history", m.Name)
 		}
+	}
+}
+
+func TestBootstrapBatchActions(t *testing.T) {
+	automationFixture(t)
+	clusterApiFixture(t)
+	records, _, _, _ := clusterEnvironmentFixture(t)
+	s, err := testrun.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bootstrapStore
+	bootstrapStore = s
+	t.Cleanup(func() { bootstrapStore = old })
+	mgr := tokenRoleRouter(true)
+	Cluster{}.Router(mgr)
+	request := func(method, resource, body string, want int) {
+		t.Helper()
+		w := serveAPI(mgr, basicRequest(method, "http://lightstar/api/v1/cluster/bootstrap/"+resource, "bob", "bob-secret", body))
+		if w.Code != want {
+			t.Fatalf("%s %s: %d %s", method, resource, w.Code, w.Body.String())
+		}
+	}
+	// An owner can preview a calendar before creating any deployments.
+	preview := "http://lightstar/api/v1/cluster/bootstrap/schedules?preview=" + url.QueryEscape(`{"period":"daily","hour":2,"zone":"Asia/Shanghai"}`)
+	w := serveAPI(mgr, basicRequest("GET", preview, "bob", "bob-secret", ""))
+	var dates struct{ Dates []time.Time }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &dates) != nil || len(dates.Dates) != 3 || !dates.Dates[1].After(dates.Dates[0]) {
+		t.Fatalf("calendar preview: %d %s", w.Code, w.Body.String())
+	}
+	request("GET", "schedules?preview=invalid", "", 400)
+	request("GET", "schedules?preview=%7B%7D", "", 422)
+	var targets []testrun.Target
+	for _, name := range []string{"a", "b", "shared", "pending", "custom", "missing"} {
+		rec := environmentTestRecord()
+		rec.Name, rec.Environment, rec.EnvRevision = name, "app", 1
+		rec.Spec.Project.Url, rec.Members[0].Instance = "https://example.org/app.git", name
+		if name == "shared" {
+			rec.Owner, rec.Public = "alice", true
+		}
+		switch name {
+		case "pending":
+			rec.Members[0].State, rec.Members[0].Instance = "creating", ""
+		case "custom":
+			rec.Spec.Project.PostCreate = "custom"
+		case "missing":
+			rec.Spec.Project.Url = ""
+		}
+		if err := records.Add(rec); err != nil {
+			t.Fatal(err)
+		}
+		targets = append(targets, scheduleTarget(rec, rec.Members[0]))
+	}
+	w = serveAPI(mgr, basicRequest("GET", "http://lightstar/api/v1/cluster/bootstrap/schedules", "bob", "bob-secret", ""))
+	var list struct {
+		Items []struct {
+			Name, Unavailable string
+			Eligible          bool
+		}
+	}
+	reasons := map[string]string{"a": "", "b": "", "pending": "not_ready", "custom": "custom_runner", "missing": "no_project"}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil || len(list.Items) != len(reasons) {
+		t.Fatalf("deployment choices: %d %s", w.Code, w.Body.String())
+	}
+	for _, item := range list.Items {
+		want, ok := reasons[item.Name]
+		if !ok || item.Unavailable != want || item.Eligible != (want == "") {
+			t.Fatalf("unexpected deployment choice: %+v", item)
+		}
+		delete(reasons, item.Name)
+	}
+	create := func(names string, want int) {
+		request("POST", "schedules", `{"period":"daily","zone":"UTC","deployments":[`+names+`]}`, want)
+	}
+	create("", 400)
+	create(`{"name":"a"},{"name":"shared"}`, 404)
+	create(`{"name":"a"},{"name":"pending"}`, 422)
+	create(`{"name":"custom"}`, 422)
+	create(`{"name":"missing"}`, 422)
+	create(`{"name":"a"},{"name":"b","version":"stale"}`, 409)
+	create(`{"name":"a"},{"name":"a"}`, 400)
+	create(`{"name":"a"},{"name":"b"}`, 200)
+	plan, _, mixed := s.ViewAll(targets[:2])
+	if mixed || plan == nil || !plan.Enabled || plan.Name != "bob" {
+		t.Fatal("batch creation", plan, mixed)
+	}
+	if err := s.Set(targets[0], nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	create(`{"name":"a"},{"name":"b"}`, 409)
+	if p, _ := s.View(targets[0]); p != nil {
+		t.Fatal("partial write on conflict")
+	}
+	runs, err := s.ManualAll(targets[:3], testrun.Actor{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := func(r testrun.Run) {
+		r.State, r.Ended = "passed", time.Now()
+		if err := s.Finish(r, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish(runs[0])
+	finish(runs[2])
+	remove := func(second string, want int) {
+		request("DELETE", "runs", `{"ids":["`+runs[0].ID+`","`+second+`"]}`, want)
+	}
+	request("DELETE", "runs", `{"ids":[]}`, 400)
+	remove(runs[1].ID, 409)
+	remove(runs[2].ID, 404)
+	remove("missing", 404)
+	finish(runs[1])
+	remove(runs[1].ID, 200)
+	if _, left, _ := s.ViewAll(targets); len(left) != 1 || left[0].ID != runs[2].ID {
+		t.Fatal("unexpected history", left)
 	}
 }
 

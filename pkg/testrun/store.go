@@ -170,6 +170,16 @@ func (s *Store) Set(t Target, p *Plan, now time.Time) error {
 // SetAll commits a deployment's plans in one index update. Each instance
 // retains its own identity and overlap protection when the timer fires.
 func (s *Store) SetAll(targets []Target, p *Plan, now time.Time) error {
+	return s.setAll(targets, p, now, false)
+}
+
+var ErrPlanExists = errors.New("a selected instance already has a schedule")
+
+func (s *Store) CreateAll(targets []Target, p Plan, now time.Time) error {
+	return s.setAll(targets, &p, now, true)
+}
+
+func (s *Store) setAll(targets []Target, p *Plan, now time.Time, createOnly bool) error {
 	var item Plan
 	if p != nil {
 		item = *p
@@ -191,6 +201,9 @@ func (s *Store) SetAll(targets []Target, p *Plan, now time.Time) error {
 				delete(next.Plans, t.key())
 			}
 		} else {
+			if _, exists := next.Plans[t.key()]; createOnly && exists {
+				return ErrPlanExists
+			}
 			item.Target = t
 			next.Plans[t.key()] = item
 		}
@@ -208,25 +221,10 @@ func (s *Store) View(t Target) (*Plan, []Run) {
 func (s *Store) ViewAll(targets []Target) (*Plan, []Run, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	plan, mixed := s.commonPlan(targets)
 	selected := make(map[Target]bool, len(targets))
-	var plan *Plan
-	mixed := false
-	for i, t := range targets {
+	for _, t := range targets {
 		selected[t] = true
-		p, ok := s.data.Plans[t.key()]
-		if !ok || p.Target != t {
-			mixed = mixed || plan != nil
-			continue
-		}
-		if plan == nil {
-			mixed = mixed || i != 0
-			plan = &p
-		} else if p.Calendar != plan.Calendar || p.Enabled != plan.Enabled || !p.NextAt.Equal(plan.NextAt) || p.Reason != plan.Reason {
-			mixed = true
-		}
-	}
-	if mixed {
-		plan = nil
 	}
 	runs := []Run{}
 	for _, r := range s.data.Runs {
@@ -243,11 +241,117 @@ func (s *Store) ViewAll(targets []Target) (*Plan, []Run, bool) {
 	return plan, runs, mixed
 }
 
+// Caller holds s.mu.
+func (s *Store) commonPlan(targets []Target) (*Plan, bool) {
+	var plan *Plan
+	mixed := false
+	for i, t := range targets {
+		p, ok := s.data.Plans[t.key()]
+		if !ok || p.Target != t {
+			mixed = mixed || plan != nil
+			continue
+		}
+		if plan == nil {
+			mixed = mixed || i != 0
+			plan = &p
+		} else if p.Calendar != plan.Calendar || p.Enabled != plan.Enabled || !p.NextAt.Equal(plan.NextAt) || p.Reason != plan.Reason {
+			mixed = true
+		}
+	}
+	if mixed {
+		plan = nil
+	}
+	return plan, mixed
+}
+
+// RunSummary groups instances started together by the same scheduler tick
+// or manual request. A deployment can have both failures and successes.
+type RunSummary struct {
+	Started time.Time      `json:"started"`
+	States  map[string]int `json:"states"`
+}
+
+type Summary struct {
+	Plan     *Plan
+	Mixed    bool
+	RunCount int
+	Running  int
+	Latest   *RunSummary
+}
+
+// Summaries scans history once for all deployments without sorting individual runs.
+func (s *Store) Summaries(deployments map[string][]Target) map[string]*Summary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]*Summary, len(deployments))
+	selected := make(map[Target]*Summary)
+	for name, targets := range deployments {
+		plan, mixed := s.commonPlan(targets)
+		summary := &Summary{Plan: plan, Mixed: mixed}
+		out[name] = summary
+		for _, t := range targets {
+			selected[t] = summary
+		}
+	}
+	for _, r := range s.data.Runs {
+		if summary := selected[r.Target]; summary != nil {
+			summary.RunCount++
+			if summary.Latest == nil {
+				summary.Latest = &RunSummary{Started: r.Started, States: make(map[string]int)}
+			} else if r.Started.After(summary.Latest.Started) {
+				summary.Latest.Started = r.Started
+				clear(summary.Latest.States)
+			}
+			if r.Started.Equal(summary.Latest.Started) {
+				summary.Latest.States[r.State]++
+			}
+			if r.State == "running" {
+				summary.Running++
+			}
+		}
+	}
+	return out
+}
+
 func (s *Store) Get(id string) (Run, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.data.Runs[id]
 	return r, ok
+}
+
+var ErrRunRunning = errors.New("cannot delete a running test")
+
+// DeleteRuns validates the entire selection before committing a single index change.
+func (s *Store) DeleteRuns(ids []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.data
+	next := index{s.data.Plans, maps.Clone(s.data.Runs)}
+	for _, id := range ids {
+		r, ok := next.Runs[id]
+		if !ok {
+			return os.ErrNotExist
+		}
+		if r.State == "running" {
+			return ErrRunRunning
+		}
+		delete(next.Runs, id)
+	}
+	if err := s.save(next); err != nil {
+		return err
+	}
+	for i, id := range ids {
+		if err := os.RemoveAll(filepath.Join(s.root, id)); err != nil {
+			// Restore only the records whose archives still need cleanup.
+			retry := index{next.Plans, maps.Clone(next.Runs)}
+			for _, remaining := range ids[i:] {
+				retry.Runs[remaining] = previous.Runs[remaining]
+			}
+			return errors.Join(err, s.save(retry))
+		}
+	}
+	return nil
 }
 
 // Activity keeps individual failures so a retry cannot replace an earlier

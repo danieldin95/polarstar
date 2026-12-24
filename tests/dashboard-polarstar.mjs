@@ -251,6 +251,8 @@ function auditRows(params, records = auditRecords) {
 const chromeFlags = process.env.LIGHTSTAR_TEST_CHROME_NO_SANDBOX ? ["--no-sandbox"] : [];
 const requests = [];
 let bootstrapPlan = null;
+const createdSchedules = new Map();
+let noScheduleDeployments = false;
 const bootstrapRuns = [];
 const scheduleRunId = "a1b2c3d4e5f60718a1b2c3d4e5f60718";
 let liveLog = "";
@@ -856,10 +858,59 @@ const server = createServer(async (req, res) => {
         reply(res, {code: 0, message: "success"});
         return;
     }
+    if (pathname === "/api/v1/cluster/bootstrap/schedules") {
+        if (req.method === "POST") {
+            const {deployments, ...calendar} = JSON.parse(body);
+            assert.deepEqual(deployments.map(d => d.name), ["run-d","run-e"]);
+            for (const {name} of deployments) {
+                createdSchedules.set(name, {...calendar, enabled:true, nextAt:"2028-01-02T02:00:00Z"});
+            }
+            return reply(res, {created:deployments.length});
+        }
+        if (url.searchParams.has("preview")) {
+            return reply(res, {dates:["2028-01-01T18:00:00Z","2028-01-02T18:00:00Z","2028-01-03T18:00:00Z"]});
+        }
+        if (noScheduleDeployments) return reply(res, {items:[],total:0});
+        const unavailable = {pending:"not_ready", custom:"custom_runner", missing:"no_project"};
+        const items = ["run-c", "run-d", "run-e", ...Object.keys(unavailable)].map(name => ({
+            name, environment:"other", owner:"admin", plan:name === "run-c" ? bootstrapPlan : createdSchedules.get(name), version:"v1",
+            latest:name === "run-c" && bootstrapRuns.length ? {started:bootstrapRuns[0].started, states:{running:1, passed:1}} : null,
+            members:environments[0].members, eligible:!unavailable[name], unavailable:unavailable[name], runCount:name === "run-c" ? bootstrapRuns.length : 0,
+            running:name === "run-c" ? bootstrapRuns.filter(r => r.state === "running").length : 0,
+        }));
+        return reply(res, {items, total:items.length});
+    }
+    if (["run-d","run-e"].some(name => pathname === "/api/v1/cluster/environments/"+name+"/bootstrap/schedule")) {
+        if (url.searchParams.has("preview")) return reply(res,{dates:["2028-01-02T02:00:00Z"]});
+        if (pathname.includes("run-e")) await new Promise(done => setTimeout(done, 300));
+        const name = pathname.split("/").at(-3);
+        if (req.method === "DELETE") {
+            assert.equal(req.headers["if-match"], '"v1"');
+            assert.equal(url.searchParams.get("scope"), "deployment");
+            assert.ok(createdSchedules.delete(name));
+        }
+        return reply(res,{plan:createdSchedules.get(name),runs:[],memberCount:2});
+    }
+    if (req.method === "DELETE" && pathname === "/api/v1/cluster/bootstrap/runs") {
+        const {ids} = JSON.parse(body);
+        for (const id of ids) {
+            const index = bootstrapRuns.findIndex(run => run.id === id);
+            assert.ok(index >= 0 && bootstrapRuns[index].state !== "running");
+            bootstrapRuns.splice(index, 1);
+        }
+        return reply(res, {deleted:ids.length});
+    }
+    if (req.method === "DELETE" && pathname.startsWith("/api/v1/cluster/bootstrap/runs/")) {
+        const index = bootstrapRuns.findIndex(run => pathname === "/api/v1/cluster/bootstrap/runs/" + run.id);
+        if (index < 0) return reply(res, {}, 404);
+        if (bootstrapRuns[index].state === "running") return reply(res, {}, 409);
+        const [run] = bootstrapRuns.splice(index, 1);
+        return reply(res, {id:run.id});
+    }
     if (["sample", scheduleRunId].some(id => pathname.startsWith(`/api/v1/cluster/bootstrap/runs/${id}/logs/`))) {
         const file = pathname.split("/").pop();
         if (url.searchParams.get("preview") === "1") {
-            const {state, exit, files, shortWorkDir, stage, reason, expiredAt, ended} = bootstrapRuns[1];
+            const {state, exit, files, shortWorkDir, stage, reason, expiredAt, ended} = bootstrapRuns.find(r => r.id === scheduleRunId);
             assert.ok(pathname.includes("/" + scheduleRunId + "/") && ["bootstrap.log", "star-auto.log"].includes(file));
             return reply(res, {state, exit, files, shortWorkDir, stage, reason, expiredAt, ended, text:file === "star-auto.log" ? liveLog : ""});
         }
@@ -3052,6 +3103,11 @@ checks: try {
         await check("Deployed instances shows live and allocated IPs in the correct rows", `
             $('#deployment-instances tbody tr').map((_, row) => $(row).children('.res-code').text().trim()).get().join('|')
                 === '192.168.236.141|10.77.0.3'`);
+        await send("Emulation.setDeviceMetricsOverride", {width:390, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("Schedule stays beside Renew on mobile", `
+            $('#env-actions [data-action=schedule]')[0].offsetTop === $('#env-actions [data-action=renew]')[0].offsetTop &&
+            $('#env-actions [data-action=schedule]')[0].getBoundingClientRect().right <= innerWidth`);
+        await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
         await click("#env-actions [data-action=schedule]");
         await waitFor("$('#bootstrapSchedule [data-next]').text().includes('No schedule')");
         const checkDeleteHidden = async action => {
@@ -3069,8 +3125,89 @@ checks: try {
         await checkDeleteHidden("with a saved schedule");
         assert.equal(bootstrapPlan.day,31);
         assert.equal(bootstrapPlan.period,"monthly");
+        await check("deployment shortcut opens the schedule detail route", `
+            location.hash === '#/schedule/other/run-c' && !$('.modal.show,.modal-backdrop').length &&
+            $('#schedule-detail').attr('href') === '#/deployments/other/run-c'`);
+        await click("#schedule-back");
+        await waitFor("$('#table-body [data-schedule-detail]').length === 1");
+        await check("Schedule lists plans before Project Deployments", `
+            location.hash === '#/schedule' && $('#polarstar-tabs [data-tab=environments]').hasClass('active') &&
+            $('#environment-tabs .is-active[data-tab=schedule] + [data-tab=deployments]').length === 1 &&
+            $('#table-body [data-schedule-detail]').attr('href') === '#/schedule/other/run-c' &&
+            $('#table-body').text().includes('Monthly') && !$('#bootstrapSchedule').length`);
+        await click("#table-body [data-schedule-detail]");
+        await waitFor("$('#bootstrapSchedule [name=period]').val() === 'monthly'");
+        await check("clicking a schedule opens its settings and history on a separate page", `
+            location.hash === '#/schedule/other/run-c' && $('#scheduleSettings:visible,#scheduleHistory:visible').length === 2 &&
+            !$('#table-body,.modal.show,.modal-backdrop').length`);
+        await evaluate("history.back()");
+        await waitFor("$('#table-body [data-schedule-detail]').length === 1");
+        await click("#schedule-create");
+        await waitFor("$('#bootstrapSchedule [data-target]:enabled').length === 2");
+        await click("#bootstrapSchedule summary");
+        await check("deployment picker explains unavailable choices and links to existing plans", `
+            $('[data-target-picker]').prop('open') && $('[data-target]:disabled').length === 4 &&
+            $('[data-targets]').text().includes('Custom post-create command') &&
+            $('[data-targets]').text().includes('No project repository') &&
+            $('[data-targets]').text().includes('Instances not ready') &&
+            $('[data-targets] a').attr('href') === '#/schedule/other/run-c'`);
+        await check("batch creation excludes configured and unavailable deployments", `
+            location.hash === '#/schedule' && $('#schedule-create-modal.show').length === 1 &&
+            $('#bootstrapSchedule [type=submit]').prop('disabled') &&
+            $('#bootstrapSchedule [data-target]:enabled').map((_,el) => el.value).get().join(',') === 'run-d,run-e'`);
+        await click("#bootstrapSchedule [data-target]:enabled");
         await click("#bootstrapSchedule [data-dismiss=modal]");
-        await waitFor("!$('#bootstrapSchedule').length");
+        await waitFor("!$('#schedule-create-modal,.modal-backdrop').length");
+        await check("cancel keeps the list and restores focus", "$('#schedule-create').is(':focus') && $('#table-body .js-select').length === 1");
+        noScheduleDeployments = true;
+        await click("#schedule-create");
+        await waitFor("$('#bootstrapSchedule [data-preview]').text().includes('Next three runs')");
+        await check("an empty deployment list still offers schedule settings and a preview", `
+            $('#bootstrapSchedule [name=period]').val() === 'daily' && $('#bootstrapSchedule [name=time]').val() === '02:00' &&
+            $('#bootstrapSchedule [name=zone]').val() === 'Asia/Shanghai' &&
+            $('[data-target-message] a').attr('href') === '#/deployments' && $('#bootstrapSchedule [type=submit]:disabled').length === 1`);
+        await click("#bootstrapSchedule [data-dismiss=modal]");
+        noScheduleDeployments = false;
+        await click("#schedule-create");
+        await waitFor("$('#bootstrapSchedule [data-target]:enabled').length === 2");
+        await click("#bootstrapSchedule summary");
+        await check("reopening the creator starts with no selection", "!$('[data-target]:checked').length");
+        await click("#bootstrapSchedule [data-target]:enabled");
+        await check("partial deployment selection", "$('[data-all-targets]').prop('indeterminate')");
+        await click("#bootstrapSchedule [data-all-targets]");
+        await check("select all updates the dropdown without checking disabled choices", `
+            $('#scheduleChoice').text() === 'run-d, run-e' && !$('[data-target]:disabled:checked').length`);
+        await evaluate("$('#bootstrapSchedule [name=period]').val('daily').trigger('change')");
+        await click("#bootstrapSchedule [type=submit]");
+        await waitFor("$('#table-body [data-schedule-detail]').length === 3 && !$('#schedule-create-modal,.modal-backdrop').length");
+        await check("batch creation refreshes the schedule list", `
+            location.hash === '#/schedule' && $('#table-body tr[data-name=run-d]').text().includes('Daily') &&
+            $('#table-body tr[data-name=run-e]').text().includes('Daily')`);
+        await click("#schedule-create");
+        await waitFor("$('[data-target-picker]').prop('open') && $('[data-targets] a').length === 3");
+        await evaluate("$('#bootstrapSchedule [name=period]').val('weekly').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-preview]').text().includes('Next three runs')");
+        await check("when all targets are unavailable the calendar remains editable and cannot be saved", `
+            $('#bootstrapSchedule [name=weekday]:visible').length === 1 && !$('#bootstrapSchedule [data-target]:enabled').length &&
+            $('#bootstrapSchedule [type=submit]').prop('disabled') && $('[data-all-targets]').prop('disabled')`);
+        await click("#bootstrapSchedule [data-dismiss=modal]");
+        await click("#table-body tr[data-name=run-d] .js-select");
+        await check("partial selection shows the schedule batch bar", `
+            $('#on-all').prop('indeterminate') && $('#batch-bar:visible [data-batch-action=delete]:enabled').length === 1`);
+        await click("#on-all");
+        await check("all three schedules can be selected", "$('#table-body .js-select:checked').length === 3");
+        await evaluate("$('#filter').val('run-e').trigger('input')");
+        await check("filtering drops hidden schedule selections", "!$('#batch-bar:visible,.js-select:checked').length");
+        await evaluate("$('#filter').val('').trigger('input')");
+        await click("#table-body tr[data-name=run-e] [data-schedule-detail]");
+        await waitFor("$('#scheduleSettings').length");
+        await evaluate("location.hash = '#/schedule/other/run-c'");
+        await waitFor("$('#bootstrapSchedule [name=period]').val() === 'monthly'");
+        await new Promise(done => setTimeout(done, 400));
+        await check("late requests cannot change the active schedule", `
+            $('#bootstrapSchedule [name=period]').val() === 'monthly' && $('#scheduleTitle').text() === 'Schedule · run-c'`);
+        await click("#schedule-detail");
+        await waitFor("$('#env-actions [data-action=schedule]').length");
         await click("#env-actions [data-action=schedule]");
         await waitFor("$('#bootstrapSchedule [data-delete-plan]').is(':visible')");
         await checkDeleteHidden("when reopening an existing schedule");
@@ -3095,7 +3232,7 @@ checks: try {
                 '/api/v1/cluster/bootstrap/runs/sample/logs/archive.zip'`);
         await check("settings and history use cards with the guest list toolbar and pager", `
             $('#bootstrapSchedule form').text().includes('separate directory') &&
-            $('#bootstrapSchedule .modal-body > .card').length === 2 &&
+            $('#bootstrapSchedule [data-schedule-body] > .card').length === 2 &&
             $('#bootstrapSchedule .card-body-hdl [data-run-now]').length === 1 &&
             $('#bootstrapSchedule .list-toolbar-right .list-filter [data-search]').length === 1 &&
             $('#bootstrapSchedule .list-toolbar-right [data-refresh]').length === 1 &&
@@ -3120,8 +3257,8 @@ checks: try {
             await send("Emulation.setDeviceMetricsOverride", {width, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
             await check("log selector stays readable beside Run history at " + width, logToolbarFits);
         }
-        await check("log preview keeps Close in the footer without schedule status", `
-            $('#bootstrapSchedule .modal-footer [data-dismiss=modal]').is(':visible') &&
+        await check("log preview keeps the detail navigation without schedule status", `
+            $('#schedule-back').is(':visible') && $('#schedule-detail').is(':visible') &&
             !$('#bootstrapSchedule [data-next]').is(':visible')`);
         await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
         await check("log preview escapes guest output and offers all three files", `
@@ -3140,7 +3277,7 @@ checks: try {
             $('#bootstrapSchedule [data-log-download]').attr('href').endsWith('ai-report.md?download=1')`);
         await evaluate("$('#bootstrapSchedule [data-log-file]').trigger($.Event('keydown',{key:'Escape',which:27}))");
         await check("Escape returns to the same run in history", `
-            $('#bootstrapSchedule.show [data-log-preview]:focus').length === 1 &&
+            $('#bootstrapSchedule [data-log-preview]:focus').length === 1 &&
             !$('#bootstrapSchedule [data-log-view]:visible, #bootstrapSchedule [data-log-actions]:visible').length`);
         await click("#bootstrapSchedule [data-log-preview]");
         await click("#bootstrapSchedule [data-log-back]");
@@ -3151,6 +3288,9 @@ checks: try {
         await waitFor("$('#bootstrapSchedule tbody [data-log-preview]:enabled').length === 2");
         await check("running rows allow preview without an archive", `
             !$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
+        await check("only finished runs can be deleted", `
+            $('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-delete-run]:disabled').length === 1 &&
+            $('#bootstrapSchedule tr[title=sample] [data-delete-run]:enabled').length === 1`);
         await click(`#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-preview]`);
         await waitFor("$('#bootstrapSchedule [data-log-status]').text().includes('Waiting for log output')");
         await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
@@ -3310,32 +3450,24 @@ checks: try {
         await evaluate("$('#bootstrapSchedule [data-search]').val('').trigger('input'); $('#schedule-page-size').val('5').trigger('change')");
         await check("history respects the selected page size", "$('#schedule-pager-info').text() === '1–5 / 11'");
         await send("Emulation.setDeviceMetricsOverride", {width:390, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
-        await check("Schedule stays beside Renew on mobile", `
-            $('#env-actions [data-action=schedule]')[0].offsetTop === $('#env-actions [data-action=renew]')[0].offsetTop &&
-            $('#env-actions [data-action=schedule]')[0].getBoundingClientRect().right <= innerWidth`);
         await check("small screens keep scrolling inside the history table", `(() => {
-            const body = document.querySelector('#bootstrapSchedule .modal-body');
+            const body = document.querySelector('#bootstrapSchedule [data-schedule-body]');
             const table = body.querySelector('.card-body-tbl');
             return body.scrollWidth <= body.clientWidth + 1 && table.scrollWidth > table.clientWidth;
         })()`);
         for (const [width, height] of [[390, 844], [800, 360], [1440, 900]]) {
             await send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:1, mobile:false}, sessionId);
-            await check("Schedule footer stays visible while history scrolls at " + width, `(() => {
-                const body = document.querySelector('#bootstrapSchedule [data-schedule-body]');
-                const footer = document.querySelector('#bootstrapSchedule .modal-footer');
-                const before = footer.getBoundingClientRect().top;
-                body.scrollTop = body.scrollHeight;
-                const box = footer.getBoundingClientRect();
-                return before === box.top && box.bottom <= innerHeight && footer.scrollWidth <= footer.clientWidth + 1 &&
-                    $(footer).find('[data-next]:visible').text().includes('Next run') &&
-                    $(footer).find('[data-dismiss=modal]:visible').text() === 'Close';
+            await check("Schedule detail navigation fits at " + width, `(() => {
+                const links = document.querySelectorAll('#schedule-back,#schedule-detail');
+                return links.length === 2 && [...links].every(el => el.getBoundingClientRect().right <= innerWidth) &&
+                    $('#bootstrapSchedule [data-next]:visible').text().includes('Next run');
             })()`);
             await evaluate("$('#bootstrapSchedule [data-delete-plan]')[0].scrollIntoView({block:'nearest'})");
             await click("#bootstrapSchedule [data-delete-plan]");
             await check("delete warning fits and sits higher on tall screens at " + width, `(() => {
                 const rect = document.querySelector('#scheduleDelete').getBoundingClientRect();
                 const center = (rect.top + rect.bottom) / 2;
-                return Math.abs((rect.left + rect.right) / 2 - innerWidth / 2) < 1 &&
+                return Math.abs((rect.left + rect.right) / 2 - document.documentElement.clientWidth / 2) < 1 &&
                     rect.top >= 12 && rect.bottom <= innerHeight - 12 &&
                     (innerHeight < 500 || (center > innerHeight * .3 && center < innerHeight * .43));
             })()`);
@@ -3344,6 +3476,14 @@ checks: try {
         await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
         const deletions = () => requests.filter(r => r.method === "DELETE" &&
             r.path.endsWith("/run-c/bootstrap/schedule?scope=deployment")).length;
+        await click("#bootstrapSchedule tr[title=sample] [data-delete-run]");
+        await check("run deletion identifies the record and warns about its archives", `
+            $('#scheduleDelete[open] [data-cancel-delete]').is(':focus') &&
+            $('#scheduleDeleteScope').text().includes('env-1-b · node-b') &&
+            $('#scheduleDeleteScope').text().includes('sample') &&
+            $('#scheduleDeleteRisk').text().includes('archived logs and AI report')`);
+        await click("#scheduleDelete [data-cancel-delete]");
+        assert.equal(bootstrapRuns.length, 11);
         await click("#bootstrapSchedule [data-delete-plan]");
         await check("schedule deletion warns about every instance and focuses Cancel", `
             $('#scheduleDelete[open]').is(':visible') && $('#scheduleDelete [data-cancel-delete]').is(':focus') &&
@@ -3353,13 +3493,13 @@ checks: try {
         await click("#scheduleDelete [data-cancel-delete]");
         await checkDeleteHidden("after Cancel");
         await check("cancel preserves the schedule and history", `
-            $('#bootstrapSchedule.show [data-delete-plan]').is(':focus') && !$('#scheduleDelete[open]').length &&
+            $('#bootstrapSchedule [data-delete-plan]').is(':focus') && !$('#scheduleDelete[open]').length &&
             $('#schedule-pager-info').text() === '1–5 / 11'`);
         await click("#bootstrapSchedule [data-delete-plan]");
         for (const type of ["keyDown", "keyUp"]) {
             await send("Input.dispatchKeyEvent", {type, key:"Escape", code:"Escape", windowsVirtualKeyCode:27}, sessionId);
         }
-        await waitFor("!$('#scheduleDelete[open]').length && $('#bootstrapSchedule.show').length");
+        await waitFor("!$('#scheduleDelete[open]').length && $('#bootstrapSchedule').length");
         await checkDeleteHidden("after Escape");
         assert.equal(deletions(), 0);
         await click("#bootstrapSchedule [data-delete-plan]");
@@ -3368,8 +3508,70 @@ checks: try {
         await checkDeleteHidden("after deletion");
         assert.equal(deletions(), 1);
         await check("deleting a schedule preserves run history", "$('#bootstrapSchedule tbody').text().includes('case rc=7')");
-        await click("#bootstrapSchedule .modal-footer [data-dismiss=modal]");
-        await waitFor("!$('#bootstrapSchedule').length");
+        await evaluate("$('#bootstrapSchedule [data-search]').val('12345678').trigger('input')");
+        await click("#bootstrapSchedule tr[title=sample] [data-delete-run]");
+        await click("#scheduleDelete [data-confirm-delete]");
+        await waitFor("$('#bootstrapSchedule tbody').text().includes('No matching entries')");
+        await evaluate("$('#bootstrapSchedule [data-search]').val('').trigger('input')");
+        await check("deleting a record refreshes history and keeps other runs", `
+            !$('#bootstrapSchedule tr[title=sample]').length && $('#schedule-pager-info').text() === '1–5 / 10'`);
+        assert.equal(bootstrapRuns.length, 10);
+        assert.equal(deletions(), 1);
+        bootstrapRuns[0].state = "running";
+        await click("#schedule-back");
+        await waitFor("$('#table-body tr[data-name=run-c]').text().includes('No schedule')");
+        await check("schedule rows show the latest results and link to retained history", `
+            $('#table-body tr[data-name=run-c] [data-schedule-history]').text() === '10' &&
+            $('[data-latest]').text().includes('Passed') && $('[data-latest]').text().includes('Running') &&
+            $('#table-body tr[data-name=run-c] .js-select').prop('disabled')`);
+        await click("#on-all");
+        await check("select all ignores deployments with only history", "$('.js-select:checked').length === 2 && $('#on-all').prop('checked')");
+        await click("#batch-buttons [data-batch-action=delete]");
+        await waitFor("$('#confirm-modal.show').length && !$('#confirm-modal').data('bs.modal')._isTransitioning");
+        await check("batch confirmation names both schedules and preserves history", `
+            $('#confirm-modal').text().includes('run-d') && $('#confirm-modal').text().includes('run-e') &&
+            !$('#confirm-modal').text().includes('run-c') && $('#confirm-modal').text().includes('existing logs will be retained')`);
+        await click("#confirm-modal [name=cancel-btn]");
+        await waitFor("!$('.modal-backdrop').length");
+        assert.equal(createdSchedules.size, 2);
+        await click("#batch-buttons [data-batch-action=delete]");
+        await waitFor("$('#confirm-modal.show').length && !$('#confirm-modal').data('bs.modal')._isTransitioning");
+        await click("#confirm-modal [name=finish-btn]");
+        await waitFor("$('#table-body tr').length === 1 && $('#on-all').prop('disabled') && !$('.modal-backdrop').length");
+        assert.equal(createdSchedules.size, 0);
+        assert.equal(deletions(), 1);
+        await click("#table-body tr[data-name=run-c] [data-schedule-history]");
+        await waitFor("$('#bootstrapSchedule [data-select-run]').length === 10");
+        await check("history shortcut focuses the history heading", "$('#scheduleHistory').is(':focus')");
+        await evaluate("$('#schedule-page-size').val('5').trigger('change')");
+        await click("#bootstrapSchedule [data-select-runs]");
+        await check("select all skips running rows and stays on the current page", `
+            $('[data-select-run]:disabled').length === 1 && $('[data-select-run]:checked').length === 4`);
+        await click("#bootstrapSchedule [data-delete-selected]");
+        await check("confirmation names the deployment and selected count", `
+            $('#scheduleDeleteScope').text().includes('run-c') && $('#scheduleDeleteScope').text().includes('4 selected')`);
+        await click("#scheduleDelete [data-cancel-delete]");
+        assert.equal(bootstrapRuns.length,10);
+        await click("#schedule-page-next a");
+        await check("changing page drops hidden selections", "$('[data-delete-selected]').prop('disabled') && !$('[data-select-run]:checked').length");
+        await click("#bootstrapSchedule [data-select-runs]");
+        await click("#bootstrapSchedule [data-delete-selected]");
+        await click("#scheduleDelete [data-confirm-delete]");
+        await waitFor("$('#schedule-pager-info').text() === '1–5 / 5'");
+        assert.equal(bootstrapRuns.length,5);
+        assert.equal(bootstrapRuns[0].state,"running");
+        await check("batch deletion leaves selection empty", "$('[data-delete-selected]').prop('disabled')");
+        await click("#bootstrapSchedule [data-log-preview]");
+        await waitFor("$('#bootstrapSchedule [data-log-view]:visible').length");
+        await click("#schedule-back");
+        await waitFor("$('#environment-tabs [data-tab=deployments]').length");
+        await click("#environment-tabs [data-tab=deployments]");
+        await waitFor("!$('#bootstrapSchedule').length && $('#table-body tr').length > 0");
+        await send("Page.navigate", {url:new URL("/reader#/schedule",url).href},sessionId);
+        await waitFor("location.hash === '#/dashboard' && $('#dashboard-deployments').length");
+        await evaluate("location.hash = '#/deployments'");
+        await waitFor("$('#environment-tabs [data-tab=deployments]').length");
+        await check("read-only tokens have no schedule tab", "!$('#environment-tabs [data-tab=schedule]').length");
         assert.equal(browserErrors,0);
         break checks;
     }
@@ -4103,7 +4305,8 @@ checks: try {
         await check("the Environment entry remains active for the project deployments tab", `
             $('#polarstar-tabs [data-tab=environments]').attr('aria-current') === 'page' &&
             !$('#polarstar-tabs [data-tab=deployments],#env-submenu').length &&
-            $('#environment-tabs .devices-tab').first().is('.is-active[data-tab=deployments]') &&
+            $('#environment-tabs .devices-tab').first().is('[data-tab=schedule]') &&
+            $('#environment-tabs [data-tab=schedule] + .is-active[data-tab=deployments]').length &&
             $('#environment-tabs .devices-tab.is-active').text().trim() === 'Project Deployments'`);
         const checkEnvironmentTab = () => check("the selected dark Environment tab uses a neutral underline", `
             $('#environment-tabs .is-active').css('border-bottom-color') === $('#refresh').css('border-bottom-color') &&
@@ -4761,7 +4964,7 @@ checks: try {
         await send("Emulation.setDeviceMetricsOverride",
             {width: 375, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
         await click("#polarstar-tabs [data-tab=environments]");
-        await waitFor("$('#environment-tabs a:visible').length === 2");
+        await waitFor("$('#environment-tabs a:visible').length === 3");
         await check("the sidebar opens deployments first on mobile", `
             $('#environment-tabs .is-active').is('[data-tab=deployments]') && $('#add-deployment').is(':visible') &&
             $('#add-deployment')[0].getBoundingClientRect().right <= innerWidth`);
@@ -4778,8 +4981,8 @@ checks: try {
         await click("#environment-tabs [data-tab=environments]");
         await waitFor("$('#create:visible').length");
         await checkCreatePosition();
-        await check("narrow navigation shows both entries inside the viewport", `
-            $('#environment-tabs a:visible').length === 2 &&
+        await check("narrow navigation shows all entries inside the viewport", `
+            $('#environment-tabs a:visible').length === 3 &&
             $('#environment-tabs a, #env-import, #create').toArray().every(a => a.getBoundingClientRect().right <= innerWidth)`);
         await send("Emulation.setDeviceMetricsOverride",
             {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);

@@ -360,6 +360,11 @@ func managerGuestOwnerSelfService(user schema.User, r *http.Request, clusterOnly
 		return true
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/v1/cluster/environments/"):
 		return true
+	case r.Method == http.MethodDelete && len(envParts) == 6 && strings.HasPrefix(path, "/api/v1/cluster/bootstrap/runs/"):
+		return true
+	case r.Method == http.MethodDelete && path == "/api/v1/cluster/bootstrap/runs",
+		r.Method == http.MethodPost && path == "/api/v1/cluster/bootstrap/schedules":
+		return true
 	case r.Method == http.MethodPost && path == "/api/v1/cluster/catalog/copy":
 		return true
 	case r.Method == http.MethodPut && managerCatalogOwnerPath(path):

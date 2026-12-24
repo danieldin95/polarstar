@@ -1,5 +1,5 @@
 import {bindDetailTabs, detailTabs} from "../widget/common/detailtabs.js";
-import {openBootstrapSchedule} from "../widget/automation/bootstrapschedule.js";
+import {mountBootstrapSchedule, mountScheduleCreator, scheduleHref, scheduleResultTone} from "../widget/automation/bootstrapschedule.js";
 import {managerTaskDialog} from "./polarstar-catalog.js";
 import {DeploymentActions} from "../widget/automation/deploymentlogs.js";
 import {visibilityText as formatVisibility, bindVisibility, readVisibility} from "../widget/common/visibility.js";
@@ -308,13 +308,15 @@ function normalizeEnvironment(item) {
         canPower: writable && (Permission.has("admin") || owner === $("hyper").attr("user")) &&
             (Permission.canWriteGuests() || ownerSession) && !["creating", "deleting", "failed", "partial"].includes(state),
         canSelectMembers: managed && item.deployment && members.some(member => member.instanceHref),
-        canSchedule: managed && bundleMembers.length > 0 && writable && (Permission.has("admin") || owner === $("hyper").attr("user")),
+        canSchedule: managed && bundleMembers.length > 0 && Permission.canManageSchedules() &&
+            (Permission.has("admin") || owner === $("hyper").attr("user")),
         nodeCount: nodes.length,
         allocatedCount: members.filter(member => member.instance && member.state !== "deleted").length,
         labels: item.labels || {},
         networks,
         network: networks[0] || null,
         detailHref, environment, envHref,
+        scheduleHref: scheduleHref(environment, name),
         managed,
         definition: item.definition === true,
         parameters: item.definition ? parameterDetails(item) : null,
@@ -775,6 +777,7 @@ function environmentDetailTabs(view) {
 
 function environmentTabs(active) {
     const tabs = [["deployments", "bi-play-circle", "project deployments"], ["environments", "bi-sliders", "env configuration"]];
+    if (Permission.canManageSchedules()) tabs.unshift(["schedule", "bi-clock", "schedule title"]);
     return `<div id="environment-tabs" class="devices-subnav px-0 d-inline-flex align-middle" role="tablist">
         ${tabs.map(([id, icon, label]) => `
             <a class="devices-tab${active === id ? " is-active" : ""}" href="#/${id}" data-tab="${id}"
@@ -812,6 +815,23 @@ class EnvironmentPage extends PolarStarPage {
         schedule();
     }
 
+    fetchDeploymentList(read, done, fail) {
+        const seq = this.seq;
+        read(resp => {
+            done(resp);
+            if (!this.alive || seq !== this.seq) return;
+            let previous = JSON.stringify(resp.items);
+            this.trackDeploymentState(seq, read, next => {
+                const snapshot = JSON.stringify(next.items);
+                if (snapshot === previous) return;
+                previous = snapshot;
+                this.items = this.normalize(next);
+                this.renderPage();
+                this.renderSummary(this.items);
+            });
+        }, fail);
+    }
+
     bindTaskDialog() {
         $(this.id()).on("click", "[data-deployment-task]", event => {
             const trigger = event.currentTarget;
@@ -834,7 +854,6 @@ class EnvironmentPage extends PolarStarPage {
         hideModal(this.formModal("#select-parameters-modal"));
         hideModal(this.formModal("#environment-deploy-modal"));
         hideModal(this.formModal("#envLogModal"));
-        hideModal(this.formModal("#bootstrapSchedule"));
         hideModal(this.formModal("#env-bundles-modal"));
     }
 
@@ -2972,6 +2991,195 @@ export class Environments extends EnvironmentPage {
     }
 }
 
+export class Schedules extends EnvironmentPage {
+    constructor(props) {
+        super({...props, title: "schedule title", description: "schedule description",
+            icon: "bi-clock", tone: "tone-amber", filter: "schedule search",
+            loading: "loading", empty: "schedule empty list", failed: "schedule load failed",
+            count: "schedule count"});
+        this.render();
+        this.loading();
+    }
+
+    loading() {
+        super.loading();
+        $(this.id("#schedule-create")).on("click", () => this.openCreator());
+    }
+
+    batchDefinitions() {
+        return [{
+            action: "delete", label: "schedule delete", icon: "bi-trash", danger: true,
+            run: (item, done, fail) => this.api.deleteBootstrapSchedule(item.name, done, fail, item.version),
+            confirm: {
+                title: "schedule confirm",
+                prompt: "schedule delete prompt",
+                hint: "schedule delete history",
+            },
+        }];
+    }
+
+    rowValue(row) {
+        return {...super.rowValue(row), version:row.attr("data-version")};
+    }
+
+    openCreator() {
+        if (this.formModal("#schedule-create-modal").length) return;
+        const modal = $(this.compile(`
+            <div id="schedule-create-modal" class="modal" role="dialog" tabindex="-1" aria-labelledby="schedule-create-title">
+                <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg" role="document">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h5 class="modal-title" id="schedule-create-title">{{'schedule create' | i}}</h5>
+                            <button class="close" type="button" data-dismiss="modal" aria-label="{{'cancel' | i}}">
+                                <span aria-hidden="true">&times;</span>
+                            </button>
+                        </div>
+                        <div class="modal-body" id="bootstrapSchedule"><div role="status">{{'loading' | i}}</div></div>
+                    </div>
+                </div>
+            </div>`, {})).appendTo(this.id());
+        const root = modal.find("#bootstrapSchedule");
+        const dispose = mountScheduleCreator(this, root, count => {
+            hideModal(modal);
+            Alert.success(this.api.tasks, I18N.i("schedule created").replace("{count}", count));
+            this.refresh();
+        });
+        modal.one("hidden.bs.modal", () => {
+            dispose();
+            modal.modal("dispose").remove();
+            if (this.alive) $(this.id("#schedule-create")).trigger("focus");
+        });
+        this.openModal(modal);
+    }
+
+    destroy() {
+        super.destroy();
+        hideModal(this.formModal("#schedule-create-modal"));
+    }
+
+    toolbar() {
+        return environmentTabs("schedule");
+    }
+
+    rightToolbar() {
+        return `<div class="env-toolbar-actions">
+            <button type="button" id="schedule-create" aria-haspopup="dialog" class="btn btn-outline-info btn-sm">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'schedule create' | i}}
+            </button>
+        </div>`;
+    }
+
+    fetch(done, fail) {
+        this.fetchDeploymentList((ok, error) => this.api.bootstrapSchedules(ok, error), done, fail);
+    }
+
+    normalize(resp) {
+        return super.normalize(resp).filter(item => item.plan || item.mixed || item.runCount).map(item => {
+            const view = normalizeEnvironment({...item, deployment:true, managed:true});
+            const plan = item.plan;
+            const label = I18N.i(item.mixed ? "schedule different" : !plan ? "schedule none" :
+                plan.enabled ? "enabled" : "schedule paused");
+            const period = plan ? I18N.i("schedule " + plan.period) : "—";
+            const results = Object.entries(item.latest?.states || {}).map(([state, count]) => ({
+                label:I18N.i("schedule " + state), count, tone:scheduleResultTone(state),
+            }));
+            return {...view, label, period, hasPlan:!!plan || item.mixed, runCount:item.runCount,
+                running:item.running > (item.latest?.states.running || 0) ? item.running : 0,
+                results, started:item.latest ? formatShortTime(item.latest.started) : "—", startedAt:item.latest?.started,
+                tone:item.mixed ? "warning" : plan?.enabled ? "success" : "secondary",
+                next:plan?.enabled ? formatShortTime(plan.nextAt) : "—", nextAt:plan?.enabled ? plan.nextAt : "",
+                search:[view.search, label, period, ...results.map(result => result.label)].join(" ")};
+        }).filter(view => view.canSchedule);
+    }
+
+    headers() {
+        return `${this.selectHeader()}<th>{{'schedule title' | i}}</th><th>{{'state' | i}}</th>
+            <th>{{'schedule period' | i}}</th><th>{{'schedule next' | i}}</th>
+            <th>{{'schedule latest' | i}}</th><th>{{'schedule history' | i}}</th>
+            <th>{{'instances' | i}}</th><th>{{'owner' | i}}</th>`;
+    }
+
+    columnCount() {
+        return 9;
+    }
+
+    renderRows(items) {
+        $(this.id("#table-body")).html(this.compile(`
+            {{each items v}}
+            <tr class="js-row" data-name="{{v.name}}" data-version="{{v.version}}">
+                <td class="cell-select"><input type="checkbox" class="js-select" {{if !v.hasPlan}}disabled{{/if}}
+                    aria-label="{{'select row' | i}} {{v.name}}"></td>
+                <td><a href="{{v.scheduleHref}}" data-schedule-detail>{{v.name}}</a></td>
+                <td><span class="badge badge-{{v.tone}}">{{v.label}}</span></td>
+                <td>{{v.period}}</td><td class="text-nowrap" title="{{v.nextAt}}">{{v.next}}</td>
+                <td class="text-nowrap" data-latest title="{{v.startedAt}}">
+                    <div>{{v.started}}</div>
+                    {{each v.results result}}<span class="badge badge-{{result.tone}} mr-1">{{result.label}} · {{result.count}}</span>{{/each}}
+                </td>
+                <td>{{if v.runCount}}<a href="{{v.scheduleHref}}?history" data-schedule-history
+                    aria-label="{{v.name}} · {{'schedule history' | i}} · {{v.runCount}}">{{v.runCount}}</a>{{else}}0{{/if}}
+                    {{if v.running}}<span class="badge badge-info">{{'schedule running' | i}} · {{v.running}}</span>{{/if}}</td>
+                <td>{{v.members.length}}</td><td>{{v.owner}}</td>
+            </tr>
+            {{/each}}`, {items}));
+    }
+}
+
+export class ScheduleDetail extends EnvironmentPage {
+    constructor(props) {
+        super(props);
+        this.heading = I18N.i("schedule title")+" · "+props.name;
+        this.title(this.heading);
+        this.render();
+        this.root = $(this.id("#bootstrapSchedule"));
+        this.status = $(this.id("#schedule-status"));
+        this.loadSchedule();
+    }
+
+    template() {
+        return this.compile(`
+        <div id="index" class="polarstar-page">
+            <div id="schedule-page" class="card shadow">
+                <div class="card-header d-flex align-items-center flex-wrap">
+                    <a class="btn btn-outline-dark btn-sm mr-3" href="#/schedule" id="schedule-back">
+                        <i class="bi bi-arrow-left" aria-hidden="true"></i>{{'schedule title' | i}}
+                    </a>
+                    <h5 class="mb-0 mr-auto text-break" id="scheduleTitle">{{heading}}</h5>
+                    <a id="schedule-detail" hidden>{{'schedule view deployment' | i}} <i class="bi bi-arrow-up-right" aria-hidden="true"></i></a>
+                </div>
+                <div class="card-body">
+                    <div id="schedule-status" role="status" class="small">{{'loading' | i}}</div>
+                    <div id="bootstrapSchedule"></div>
+                </div>
+            </div>
+        </div>`, {heading:this.heading});
+    }
+
+    loadSchedule() {
+        const {environment, name, run} = this.props;
+        this.api.environmentDeployment(environment, name, resp => {
+            if (!this.alive) return;
+            const view = normalizeEnvironment({...resp, environment, deployment:true, managed:true});
+            if (!view.canSchedule) {
+                this.status.text(I18N.i("schedule unavailable"));
+                return;
+            }
+            this.status.empty();
+            $(this.id("#schedule-detail")).attr("href", view.detailHref).prop("hidden", false);
+            this.disposeSchedule = mountBootstrapSchedule(this, view, this.root, run, this.props.history);
+        }, err => this.loadError(err));
+    }
+
+    loadError(err) {
+        if (this.alive) this.status.text(I18N.i("schedule load failed")+" · "+this.reason(err));
+    }
+
+    destroy() {
+        this.disposeSchedule?.();
+        super.destroy();
+    }
+}
+
 // The deployment list can start a run without enabling row or batch actions.
 export class Deployments extends EnvironmentPage {
     constructor(props) {
@@ -3057,20 +3265,7 @@ export class Deployments extends EnvironmentPage {
     }
 
     fetch(done, fail) {
-        const seq = this.seq;
-        this.api.deployments(resp => {
-            done(resp);
-            if (!this.alive || seq !== this.seq) return;
-            let previous = JSON.stringify(resp.items);
-            this.trackDeploymentState(seq, (ok, error) => this.api.deployments(ok, error), next => {
-                const snapshot = JSON.stringify(next.items);
-                if (snapshot === previous) return;
-                previous = snapshot;
-                this.items = this.normalize(next);
-                this.renderPage();
-                this.renderSummary(this.items);
-            });
-        }, fail);
+        this.fetchDeploymentList((ok, error) => this.api.deployments(ok, error), done, fail);
     }
 
     normalize(resp) {
@@ -3259,8 +3454,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         const uuid = this.logLink.get("bootstrap");
         this.logLink = null;
         if (run && view.canSchedule) {
-            const button = $(this.id('#env-actions [data-action="schedule"]'))[0];
-            if (button) openBootstrapSchedule(this, view.name, button, run);
+            window.location.replace(view.scheduleHref+"?run="+encodeURIComponent(run));
         } else if (uuid) {
             const index = view.members.findIndex(member => member.instance === uuid);
             const button = $(this.id(`#env-body [data-member-log][data-member-index="${index}"]`))[0];
@@ -3346,9 +3540,9 @@ export class EnvironmentDetail extends EnvironmentPage {
                     <i class="bi bi-calendar-plus" aria-hidden="true"></i>{{'renew environment' | i}}
                 </button>
                 {{if canSchedule}}
-                <button data-action="schedule" type="button" class="btn btn-outline-info btn-sm" aria-haspopup="dialog">
+                <a data-action="schedule" class="btn btn-outline-info btn-sm" href="{{scheduleHref}}">
                     <i class="bi bi-clock" aria-hidden="true"></i>{{'schedule title' | i}}
-                </button>
+                </a>
                 {{/if}}
             </span>
             {{/if}}
@@ -3453,6 +3647,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         $(this.id("#env-actions"))
             .off("click.polarstar", "[data-action]")
             .on("click.polarstar", "[data-action]", (e) => {
+                if (e.currentTarget.matches("a[href]")) return;
                 e.preventDefault();
                 this.onAction($(e.currentTarget));
             });
@@ -3462,10 +3657,6 @@ export class EnvironmentDetail extends EnvironmentPage {
         const action = String(button.attr("data-action") || "");
         if (action === "visibility") {
             this.openVisibility(this.view);
-            return;
-        }
-        if (action === "schedule" && this.view?.deployment && this.view.canSchedule) {
-            openBootstrapSchedule(this, this.view.name, button[0]);
             return;
         }
         if (action === "renew") {

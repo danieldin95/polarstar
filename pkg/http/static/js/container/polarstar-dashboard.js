@@ -360,7 +360,9 @@ export class Dashboard extends Container {
             else latestFailures.set(key, {...run, failureCount: 1});
         }
         const automation = [...activeRuns, ...latestFailures.values()].map(run => {
-            const href = "#/deployments/" + encodeURIComponent(run.environment) + "/" + encodeURIComponent(run.deployment);
+            const path = encodeURIComponent(run.environment) + "/" + encodeURIComponent(run.deployment);
+            const href = "#/deployments/" + path;
+            const logs = run.runId ? "#/schedule/" + path : href;
             const query = new URLSearchParams(run.runId ? {run: run.runId} : {bootstrap: run.uuid});
             const status = I18N.i("schedule " + run.state);
             const grouped = run.failureCount > 1;
@@ -368,7 +370,7 @@ export class Dashboard extends Container {
                 run.stage, run.case != null && "case rc=" + run.case,
                 run.exit && "bootstrap rc=" + run.exit, !run.stage && run.reason].filter(Boolean);
             return {
-                ...run, href, logs: href + "?" + query, shortId: run.runId?.slice(0, 8),
+                ...run, href, logs: logs + "?" + query, shortId: run.runId?.slice(0, 8),
                 logStatus: ["expired", "failed"].includes(run.archive) ? I18N.i("schedule archive " + run.archive) : "",
                 source: run.runId ? I18N.i("schedule " + run.trigger) : I18N.i("automation"),
                 result: grouped ? I18N.i("failed") + " ×" + run.failureCount : status,

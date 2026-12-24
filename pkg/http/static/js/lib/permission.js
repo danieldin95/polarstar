@@ -334,6 +334,10 @@ export class Permission {
         return this.canReadCluster() || this.has("env:rw");
     }
 
+    static canManageSchedules() {
+        return this.isManagerGuestSession() || this.has("env:rw");
+    }
+
     // Guest-owned tokens may only hold the three non-cluster-write manager
     // presets. An unknown owner type (the account list has not loaded yet)
     // keeps the full list so an administrator never loses the preset; the node

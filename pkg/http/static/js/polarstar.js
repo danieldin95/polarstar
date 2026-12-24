@@ -21,7 +21,7 @@ import {DataStoreDetail} from "./container/polarstar-datastore-detail.js";
 import {Networks} from "./container/polarstar-networks.js";
 import {OpenLAN} from "./container/polarstar-openlan.js";
 import {DataStores} from "./container/polarstar-datastores.js";
-import {Environments, Deployments, EnvironmentDetail} from "./container/polarstar-environments.js";
+import {Environments, Schedules, ScheduleDetail, Deployments, EnvironmentDetail} from "./container/polarstar-environments.js";
 import {Catalog} from "./container/polarstar-catalog.js";
 import {Audit} from "./container/polarstar-audit.js";
 import {Users} from "./container/users.js";
@@ -39,6 +39,7 @@ const PAGES = {
     openlan: OpenLAN,
     datastores: DataStores,
     environments: Environments,
+    schedule: Schedules,
     deployments: Deployments,
     catalog: Catalog,
     audit: Audit,
@@ -51,6 +52,9 @@ function canOpenPage(page) {
         // Guest self-service access tokens live on the manager only; the node
         // shell has no such page and administrators use the Users page.
         return Permission.canManageOwnTokens();
+    }
+    if (page === "schedule") {
+        return Permission.canManageSchedules();
     }
     if (page === "environments" || page === "deployments") {
         return Permission.canReadEnvironments();
@@ -123,6 +127,9 @@ function resolveRoute(route) {
     const parts = route.parts || [];
     if (parts.length === 0) {
         return {page, view: "list", parts: []};
+    }
+    if (page === "schedule" && parts.length === 2) {
+        return {page, view: "schedule-detail", parts};
     }
     if (parts.length === 1 && parts[0] && page === "environments") {
         return {page, view: "environment-detail", parts};
@@ -221,6 +228,11 @@ export class PolarStarRouter {
             window.history.replaceState(null, "", next);
             route = parseRoute();
         }
+        const createSchedule = route?.page === "schedule" && route.parts?.length === 1 && route.parts[0] === "create";
+        if (createSchedule) {
+            window.history.replaceState(null, "", "#/schedule");
+            route = parseRoute();
+        }
         let resolved = resolveRoute(route);
         if (!resolved) {
             const page = defaultPage();
@@ -233,10 +245,11 @@ export class PolarStarRouter {
         // The users page switches between "users" and "access tokens" via the
         // hash query; include it in the identity so a tab change re-creates
         // the page instead of being treated as the same list view.
-        const key = resolved.view === "list"
+        const key = resolved.view === "schedule-detail" ? window.location.hash : resolved.view === "list"
             ? (resolved.page === "users" ? `users:${window.location.hash}` : resolved.page)
             : `${resolved.page}/${resolved.parts.join("/")}`;
         if (key === this.shown) {
+            if (createSchedule && resolved.page === "schedule") this.page.openCreator();
             return;
         }
         // A dialog left open by the previous page would keep its body backdrop.
@@ -264,6 +277,15 @@ export class PolarStarRouter {
                 node: resolved.parts[0],
                 name: resolved.parts[1],
             });
+        } else if (resolved.view === "schedule-detail") {
+            const query = new URLSearchParams(window.location.hash.split("?")[1]);
+            this.page = new ScheduleDetail({
+                parent: this.parent,
+                environment: resolved.parts[0],
+                name: resolved.parts[1],
+                run: query.get("run"),
+                history: query.has("history"),
+            });
         } else if (resolved.view === "deployment-detail") {
             this.page = new EnvironmentDetail({
                 parent: this.parent,
@@ -282,8 +304,9 @@ export class PolarStarRouter {
             });
         } else {
             this.page = new PAGES[resolved.page]({parent: this.parent});
+            if (createSchedule && resolved.page === "schedule") this.page.openCreator();
         }
-        const activeTab = {openlan: "networks", deployments: "environments"}[resolved.page] || resolved.page;
+        const activeTab = {openlan: "networks", schedule: "environments", deployments: "environments"}[resolved.page] || resolved.page;
         $("#polarstar-tabs [data-tab]").each(function () {
             const tab = $(this);
             const active = tab.attr("data-tab") === activeTab;

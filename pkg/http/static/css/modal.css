@@ -903,39 +903,66 @@
     font-weight: 600;
 }
 
-#bootstrapSchedule .modal-dialog {
-    width: min(94vw, 980px);
-    max-width: 94vw;
-    margin: 5vh auto;
-    margin-block: 5dvh;
-}
-#bootstrapSchedule .modal-content {
-    max-height: 90vh;
-    max-height: 90dvh;
-}
-#bootstrapSchedule .modal-header,
-#bootstrapSchedule .modal-footer {
-    flex-shrink: 0;
-}
-#bootstrapSchedule .modal-footer {
+#schedule-page > .card-header {
     gap: .75rem;
-    padding-block: .75rem;
 }
-#bootstrapSchedule .modal-footer .btn {
-    flex-shrink: 0;
+#scheduleTitle {
+    font-size: 1rem;
+    font-weight: 600;
 }
-#bootstrapSchedule .modal-body {
-    min-height: 0;
+#schedule-status:not(:empty) {
+    margin-bottom: .75rem;
+}
+#schedule-create-modal .modal-dialog {
+    width: min(94vw, 720px);
+    max-width: min(94vw, 720px);
+}
+#bootstrapSchedule [data-target-picker] summary {
+    cursor: pointer;
+    list-style: none;
+}
+#bootstrapSchedule [data-target-picker] summary::-webkit-details-marker {
+    display: none;
+}
+#bootstrapSchedule [data-target-picker][open] .bi-chevron-down {
+    transform: rotate(180deg);
+}
+#bootstrapSchedule [data-target-options] {
+    margin-top: .25rem;
+    border: 1px solid var(--card-border);
+    border-radius: .35rem;
+    max-height: min(14rem, 30vh);
     overflow-y: auto;
 }
-#bootstrapSchedule .modal-body > .card {
+#bootstrapSchedule [data-target-options] label:has(:enabled) {
+    cursor: pointer;
+}
+#bootstrapSchedule [data-targets] > div {
+    border-top: 1px solid var(--card-border);
+}
+#bootstrapSchedule [data-targets] > div:has(:checked) {
+    background: var(--card-head-bg);
+}
+#bootstrapSchedule [data-targets] label {
+    flex: 1;
+    min-width: 0;
+}
+#bootstrapSchedule [data-targets] label:has(:disabled) {
+    color: var(--ps-muted);
+}
+#bootstrapSchedule input[type=checkbox] {
+    appearance: auto;
+    accent-color: var(--ps-link);
+    flex-shrink: 0;
+}
+#bootstrapSchedule [data-schedule-body] > .card {
     margin: 0;
     border: 1px solid var(--card-border) !important;
     border-radius: var(--card-radius) !important;
     background: var(--card-bg-top);
 }
 #bootstrapSchedule [data-error]:not(:empty),
-#bootstrapSchedule .card:last-child {
+#bootstrapSchedule .card ~ .card {
     margin-top: .75rem;
 }
 #bootstrapSchedule .card-header,
@@ -969,7 +996,7 @@
 #bootstrapSchedule .table code {
     color: inherit;
 }
-#bootstrapSchedule .table td:nth-child(4) {
+#bootstrapSchedule .table td:nth-child(5) {
     min-width: 8rem;
     max-width: 16rem;
     white-space: normal;
@@ -1002,9 +1029,13 @@
 #bootstrapSchedule [data-log-status]:not(:empty) {
     margin-bottom: .5rem;
 }
-#bootstrapSchedule .modal-title,
 #bootstrapSchedule [data-next] {
     overflow-wrap: anywhere;
+}
+@media (max-width: 575px) {
+    #schedule-page > .card-body {
+        padding-inline: .375rem;
+    }
 }
 @media (max-width: 767px) {
     #bootstrapSchedule [data-log-toolbar] {

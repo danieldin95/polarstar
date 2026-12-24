@@ -472,6 +472,14 @@ export class ClusterApi extends V1Api {
         this.getJSON("/cluster/deployments", done, fail);
     }
 
+    bootstrapSchedules(done, fail) {
+        this.getJSON("/cluster/bootstrap/schedules", done, fail);
+    }
+
+    deleteBootstrapSchedule(name, done, fail, version) {
+        this.deleteJSON(`/cluster/environments/${segment(name)}/bootstrap/schedule?scope=deployment`, done, fail, version);
+    }
+
     environmentDeployments(name, done, fail) {
         this.getJSON(`/cluster/envs/${segment(name)}/deployments`, done, fail);
     }

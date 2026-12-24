@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,72 @@ func TestCalendar(t *testing.T) {
 		if _, err := c.Next(time.Now()); err == nil {
 			t.Errorf("accepted %+v", c)
 		}
+	}
+}
+
+func TestDeleteRun(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	target := Target{Node: "node", UUID: "vm", Owner: "bob"}
+	plan := Plan{Calendar: Calendar{Period: "daily", Zone: "UTC"}, Enabled: true}
+	if err := s.Set(target, &plan, now); err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.Manual(target, Actor{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRuns([]string{run.ID}); err != ErrRunRunning {
+		t.Fatal("running", err)
+	}
+	other, err := s.Manual(target, Actor{}, now)
+	if err != nil || other.State != "skipped" {
+		t.Fatal("lost overlap protection", other, err)
+	}
+	run.State, run.Ended = "failed", now
+	if err := s.Finish(run, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, run.ID, Bootstrap)); err != nil {
+		t.Fatal(err)
+	}
+	// A failed index write must leave both the record and its logs intact.
+	tmp := filepath.Join(dir, "index.json.tmp")
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRuns([]string{run.ID}); err == nil {
+		t.Fatal("deletion succeeded without persisting the index")
+	}
+	if _, ok := s.Get(run.ID); !ok {
+		t.Fatal("lost run after failed deletion")
+	}
+	if _, err := os.Stat(filepath.Join(dir, run.ID, Bootstrap)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRuns([]string{run.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, run.ID)); !os.IsNotExist(err) {
+		t.Fatal("archive directory", err)
+	}
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, runs := s.View(target)
+	if p == nil || !p.Enabled || len(runs) != 1 || runs[0].ID != other.ID {
+		t.Fatal("unexpected schedule after deletion", p, runs)
+	}
+	if err := s.DeleteRuns([]string{other.ID}); err != nil {
+		t.Fatal("skipped run without logs", err)
 	}
 }
 
@@ -222,5 +290,22 @@ func TestLiveLogPreview(t *testing.T) {
 	data, err := io.ReadAll(file)
 	if err != nil || !strings.Contains(string(data), "[long line omitted]\nend\npartial\nstate=passed") {
 		t.Fatal("missing final unterminated line", err)
+	}
+}
+
+func TestScheduleSummaryLatest(t *testing.T) {
+	a := Target{Member: "web", Owner: "bob"}
+	b := Target{Member: "worker", Owner: "bob"}
+	now := time.Now().UTC()
+	s := Store{data: index{Runs: map[string]Run{
+		"old":    {Target: a, Started: now.Add(-time.Hour), State: "skipped"},
+		"first":  {Target: a, Started: now, State: "failed"},
+		"second": {Target: b, Started: now, State: "passed"},
+		"other":  {Target: Target{Member: "web", Owner: "alice"}, Started: now.Add(time.Hour), State: "running"},
+	}}}
+	got := s.Summaries(map[string][]Target{"lab": {a, b}})["lab"]
+	if got.RunCount != 3 || got.Running != 0 || got.Latest == nil || !got.Latest.Started.Equal(now) ||
+		len(got.Latest.States) != 2 || got.Latest.States["failed"] != 1 || got.Latest.States["passed"] != 1 {
+		t.Fatalf("unexpected latest run summary: %+v", got)
 	}
 }
