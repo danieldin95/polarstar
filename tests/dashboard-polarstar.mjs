@@ -1633,6 +1633,42 @@ checks: try {
 
     await send("Emulation.setDeviceMetricsOverride",
         {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+    if (process.argv.includes("--login-scene")) {
+        await send("Emulation.setDeviceMetricsOverride",
+            {width: 390, height: 844, deviceScaleFactor: 1, mobile: true}, sessionId);
+        await send("Emulation.setEmulatedMedia", {features: [
+            {name: "prefers-color-scheme", value: "dark"},
+            {name: "prefers-reduced-motion", value: "reduce"},
+        ]}, sessionId);
+        for (const path of ["/ui/login", "/node/login"]) {
+            const navigate = async () => {
+                await send("Page.navigate", {url: new URL(path, url).href}, sessionId);
+                await waitFor(`location.pathname === '${path}' && document.querySelector('#polarstar-theme') &&
+                    document.querySelector('.login-scene')?.contentDocument?.querySelector('.north-star')`);
+            };
+            const checkScene = (theme, ink) => check(`${path} mobile scene follows ${theme} theme`, `
+                (() => {
+                    const scene = document.querySelector('.login-scene');
+                    // Simulate a browser that keeps the embedded document on the system theme.
+                    scene.style.colorScheme = 'dark';
+                    const svg = scene.contentDocument.documentElement;
+                    const style = getComputedStyle(svg);
+                    return document.documentElement.dataset.theme === '${theme}' &&
+                        style.color === '${ink}' && style.backgroundColor === 'rgba(0, 0, 0, 0)' &&
+                        svg.querySelectorAll('.north-star').length === 1 && !svg.querySelector('.mirror, .reflection');
+                })()`);
+            await navigate();
+            await checkScene("dark", "rgb(156, 180, 202)");
+            await click("#polarstar-theme");
+            await checkScene("light", "rgb(53, 75, 96)");
+            await navigate();
+            await checkScene("light", "rgb(53, 75, 96)");
+            await click("#polarstar-theme");
+            await checkScene("dark", "rgb(156, 180, 202)");
+        }
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
     if (process.argv.includes("--language")) {
         const navigate = async path => send("Page.navigate", {url: new URL(path, url).href}, sessionId);
         const waitForLanguage = async locale => {

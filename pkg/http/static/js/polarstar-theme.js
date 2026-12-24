@@ -14,11 +14,24 @@
         }
         applyTheme();
     }
+    // Mobile browsers can give the embedded SVG the system theme instead of the page theme.
+    function syncLoginScene() {
+        const scene = document.querySelector("object.login-scene");
+        const palette = scene?.contentDocument?.getElementById("dark-palette");
+        if (palette?.sheet) palette.sheet.media.mediaText = root.dataset.theme === "dark" ? "all" : "not all";
+    }
     function applyTheme() {
         const fallback = followSystem && !system.matches ? "light" : "dark";
         root.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+        syncLoginScene();
     }
     restoreTheme();
+    document.addEventListener("DOMContentLoaded", () => {
+        const scene = document.querySelector("object.login-scene");
+        if (!scene) return;
+        scene.addEventListener("load", syncLoginScene);
+        syncLoginScene();
+    });
     // Back/forward navigation can restore the login page without rerunning scripts.
     window.addEventListener("pageshow", (event) => {
         if (event.persisted) restoreTheme();

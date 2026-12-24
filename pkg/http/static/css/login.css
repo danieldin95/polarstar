@@ -7,6 +7,7 @@
 
 /* Scroll the document for long forms, but clip the illustration at the page edge. */
 html { overflow: auto; }
+:root[data-theme="light"] { color-scheme: light; }
 
 html:root body {
     /* Keep the paper colour in sync with the embedded login-ink.svg. */
@@ -68,8 +69,7 @@ html[data-theme="dark"] body {
 
 /* A separate SVG document restarts its animation on every page load. */
 .login-scene {
-    /* Centre the horizon on the visible screen. The form has asymmetric
-       padding and must not shift the mirrored starting points. */
+    /* Centre the horizon independently of the form’s asymmetric padding. */
     --scene-height: min(55.9vw, 90svh, (100vw - var(--form-inset) - var(--form-slot)) * .86);
     position: absolute;
     top: calc((100svh - var(--scene-height)) / 2);
