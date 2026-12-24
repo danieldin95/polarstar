@@ -3126,6 +3126,22 @@ checks: try {
         automationRunning = [];
         await evaluate("location.hash = '#/dashboard'");
         await waitFor("$('#dashboard-deployments').length && !$('#dashboard-failures').length");
+        bootstrapRuns.push(
+            {...failed, id:"first", trigger:"deployment", started:failed.at, ended:failed.at},
+            {...failed, id:"rerun", trigger:"retry", started:failed.at, ended:failed.at, currentConsole:true});
+        await evaluate("location.hash = '#/schedule/other/run-c?history'");
+        await waitFor("$('#bootstrapSchedule [data-select-run]').length === 4");
+        await check("history distinguishes all four sources and only offers the latest console", `
+            ['Deployment','Retry','Scheduled','Manual'].every(label => $('#bootstrapSchedule tbody').text().includes(label)) &&
+            $('#bootstrapSchedule tr[title=first]').text().includes('Summary only') &&
+            $('#bootstrapSchedule tr[title=first] [data-log-preview]').is(':disabled') &&
+            !$('#bootstrapSchedule tr[title=rerun] [data-log-archive][href]').length &&
+            !$('#bootstrapSchedule tbody').text().includes('undefined')`);
+        await evaluate("$('#bootstrapSchedule [data-search]').val('retry').trigger('input')");
+        await check("filter by trigger", `$('#schedule-pager-info').text() === '1–1 / 1'`);
+        await click('#bootstrapSchedule tr[title=rerun] [data-log-preview]');
+        await waitFor("$('#envLogModal [data-member-view=bootstrap]').hasClass('active')");
+        await check("retry previews the deployment member's serial log", "location.hash.endsWith('?bootstrap=g-1')");
         assert.equal(browserErrors, 0);
         break checks;
     }

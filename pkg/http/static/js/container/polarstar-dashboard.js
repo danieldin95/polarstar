@@ -371,8 +371,8 @@ export class Dashboard extends Container {
                 run.exit && "bootstrap rc=" + run.exit, !run.stage && run.reason].filter(Boolean);
             return {
                 ...run, href, logs: logs + "?" + query, shortId: run.runId?.slice(0, 8),
-                logStatus: ["expired", "failed"].includes(run.archive) ? I18N.i("schedule archive " + run.archive) : "",
-                source: run.runId ? I18N.i("schedule " + run.trigger) : I18N.i("automation"),
+                logStatus: ["expired", "failed", "summary"].includes(run.archive) ? I18N.i("schedule archive " + run.archive) : "",
+                source: run.trigger === "automation" ? I18N.i("automation") : I18N.i("schedule " + run.trigger),
                 result: grouped ? I18N.i("failed") + " ×" + run.failureCount : status,
                 detail: detail.join(" · "),
                 time: formatShortTime(run.at),

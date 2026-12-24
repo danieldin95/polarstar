@@ -280,7 +280,9 @@ func (s *Store) Prune(now time.Time) error {
 	rows := slices.Collect(maps.Values(s.data.Runs))
 	slices.SortFunc(rows, func(a, b Run) int { return b.Ended.Compare(a.Ended) })
 	used := map[string]int64{}
-	next := index{s.data.Plans, maps.Clone(s.data.Runs)}
+	next := s.data.cloneRuns()
+	next.Deleted = maps.Clone(s.data.Deleted)
+	maps.DeleteFunc(next.Deleted, func(_ string, ended time.Time) bool { return now.Sub(ended) > 90*24*time.Hour })
 	var remove []string
 	for _, r := range rows {
 		if r.State == "running" {
@@ -300,7 +302,7 @@ func (s *Store) Prune(now time.Time) error {
 		}
 		remove = append(remove, r.ID)
 	}
-	if len(remove) == 0 {
+	if len(remove) == 0 && len(next.Deleted) == len(s.data.Deleted) {
 		return nil
 	}
 	if err := s.save(next); err != nil {

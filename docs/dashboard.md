@@ -793,10 +793,11 @@ and timeouts count too.
 Skipped or unconfirmed runs leave the list unchanged. A pass clears only that
 instance's failures from the panel. Expired or missing archives show their
 status instead of a link to an older run.
-The manager supplies rerun history. The console contributes only the current
-initial bootstrap or diagnostic result when newer than the manager's results.
-This requires a LightStar node that reads stage markers and the default
-`automation_RESULT` summary from the serial console tail.
+Run history includes Deployment, Retry, Manual and Scheduled runs. LightStar
+reads stage markers and case results from the serial console for initial
+deployments and diagnostic retries. Only the latest bootstrap has a live
+console link. Older results show **Summary only**. Legacy nodes and truncated
+logs can still supply the latest bootstrap status to the dashboard.
 
 **Node health**
 lists each node's probe state, guest count, CPU usage, memory usage, combined

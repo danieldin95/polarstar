@@ -87,30 +87,39 @@ type Plan struct {
 type Run struct {
 	Target
 	Actor
-	ID           string    `json:"id"`
-	Trigger      string    `json:"trigger"`
-	Scheduled    time.Time `json:"scheduled"`
-	Started      time.Time `json:"started"`
-	Ended        time.Time `json:"ended"`
-	State        string    `json:"state"`
-	Stage        string    `json:"stage,omitempty"`
-	Reason       string    `json:"reason,omitempty"`
-	Project      string    `json:"project,omitempty"`
-	Auto         string    `json:"auto,omitempty"`
-	Case         *int      `json:"case,omitempty"`
-	Exit         *int      `json:"exit,omitempty"`
-	Archive      string    `json:"archive,omitempty"`
-	Files        []File    `json:"files,omitempty"`
-	ShortWorkDir bool      `json:"shortWorkDir,omitempty"`
-	ExpiredAt    string    `json:"expiredAt,omitempty"` // Lease deadline observed when this run stopped.
+	ID             string    `json:"id"`
+	Trigger        string    `json:"trigger"`
+	Scheduled      time.Time `json:"scheduled"`
+	Started        time.Time `json:"started"`
+	Ended          time.Time `json:"ended"`
+	State          string    `json:"state"`
+	Stage          string    `json:"stage,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
+	Project        string    `json:"project,omitempty"`
+	Auto           string    `json:"auto,omitempty"`
+	Case           *int      `json:"case,omitempty"`
+	Exit           *int      `json:"exit,omitempty"`
+	Archive        string    `json:"archive,omitempty"`
+	Files          []File    `json:"files,omitempty"`
+	CurrentConsole bool      `json:"currentConsole,omitempty"`
+	ShortWorkDir   bool      `json:"shortWorkDir,omitempty"`
+	ExpiredAt      string    `json:"expiredAt,omitempty"` // Lease deadline observed when this run stopped.
 }
 
 type index struct {
-	Plans map[string]Plan `json:"plans"`
-	Runs  map[string]Run  `json:"runs"`
+	// Suppress deleted summaries while a node can still report them.
+	Deleted map[string]time.Time `json:"deletedConsole,omitempty"`
+	Plans   map[string]Plan      `json:"plans"`
+	Runs    map[string]Run       `json:"runs"`
+}
+
+func (i index) cloneRuns() index {
+	i.Runs = maps.Clone(i.Runs)
+	return i
 }
 
 type Store struct {
+	console  map[Target]Run
 	root     string
 	mu       sync.Mutex
 	data     index
@@ -123,7 +132,7 @@ func Open(root string) (*Store, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	s := &Store{root: root, previews: make(map[string]*logPreview), data: index{map[string]Plan{}, map[string]Run{}}}
+	s := &Store{root: root, previews: make(map[string]*logPreview), data: index{Plans: map[string]Plan{}, Runs: map[string]Run{}}}
 	data, err := os.ReadFile(filepath.Join(root, "index.json"))
 	if os.IsNotExist(err) {
 		return s, nil
@@ -194,7 +203,8 @@ func (s *Store) setAll(targets []Target, p *Plan, now time.Time, createOnly bool
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := index{maps.Clone(s.data.Plans), s.data.Runs}
+	next := s.data
+	next.Plans = maps.Clone(s.data.Plans)
 	for _, t := range targets {
 		if p == nil {
 			if old, ok := next.Plans[t.key()]; ok && old.Target == t {
@@ -227,7 +237,7 @@ func (s *Store) ViewAll(targets []Target) (*Plan, []Run, bool) {
 		selected[t] = true
 	}
 	runs := []Run{}
-	for _, r := range s.data.Runs {
+	for r := range s.history {
 		if selected[r.Target] {
 			runs = append(runs, r)
 		}
@@ -293,7 +303,7 @@ func (s *Store) Summaries(deployments map[string][]Target) map[string]*Summary {
 			selected[t] = summary
 		}
 	}
-	for _, r := range s.data.Runs {
+	for r := range s.history {
 		if summary := selected[r.Target]; summary != nil {
 			summary.RunCount++
 			if summary.Latest == nil {
@@ -327,7 +337,8 @@ func (s *Store) DeleteRuns(ids []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.data
-	next := index{s.data.Plans, maps.Clone(s.data.Runs)}
+	next := s.data.cloneRuns()
+	next.Deleted = maps.Clone(previous.Deleted)
 	for _, id := range ids {
 		r, ok := next.Runs[id]
 		if !ok {
@@ -335,6 +346,12 @@ func (s *Store) DeleteRuns(ids []string) error {
 		}
 		if r.State == "running" {
 			return ErrRunRunning
+		}
+		if r.Console() {
+			if next.Deleted == nil {
+				next.Deleted = make(map[string]time.Time)
+			}
+			next.Deleted[id] = r.Ended
 		}
 		delete(next.Runs, id)
 	}
@@ -344,9 +361,11 @@ func (s *Store) DeleteRuns(ids []string) error {
 	for i, id := range ids {
 		if err := os.RemoveAll(filepath.Join(s.root, id)); err != nil {
 			// Restore only the records whose archives still need cleanup.
-			retry := index{next.Plans, maps.Clone(next.Runs)}
+			retry := next.cloneRuns()
+			retry.Deleted = maps.Clone(next.Deleted)
 			for _, remaining := range ids[i:] {
 				retry.Runs[remaining] = previous.Runs[remaining]
+				delete(retry.Deleted, remaining)
 			}
 			return errors.Join(err, s.save(retry))
 		}
@@ -372,14 +391,16 @@ func (s *Store) ActivityByTarget(targets []Target) map[Target]*Activity {
 		out[t] = &Activity{}
 	}
 	s.mu.Lock()
-	for _, r := range s.data.Runs {
+	for r := range s.history {
 		a := out[r.Target]
 		if a == nil {
 			continue
 		}
 		switch r.State {
 		case "running":
-			a.Running = r
+			if a.Running.ID == "" || !r.Console() {
+				a.Running = r
+			}
 			continue
 		case "passed":
 			if r.Ended.After(a.LastPassed) {
@@ -446,7 +467,7 @@ func (s *Store) Manual(t Target, a Actor, now time.Time) (Run, error) {
 func (s *Store) ManualAll(targets []Target, a Actor, now time.Time) ([]Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := index{s.data.Plans, maps.Clone(s.data.Runs)}
+	next := s.data.cloneRuns()
 	runs := make([]Run, 0, len(targets))
 	for _, t := range targets {
 		runs = append(runs, create(&next, t, a, "manual", now, now))
@@ -468,7 +489,8 @@ func (s *Store) Due(now time.Time) ([]Run, error) {
 			continue
 		}
 		if next.Plans == nil {
-			next = index{maps.Clone(s.data.Plans), maps.Clone(s.data.Runs)}
+			next = s.data.cloneRuns()
+			next.Plans = maps.Clone(s.data.Plans)
 		}
 		at := p.NextAt
 		n, err := p.Calendar.Next(now)
@@ -497,7 +519,7 @@ func (s *Store) Update(r Run, pause bool) error {
 	if !ok || old.State != "running" || old.Target != r.Target {
 		return fmt.Errorf("inactive run %s", r.ID)
 	}
-	next := index{s.data.Plans, maps.Clone(s.data.Runs)}
+	next := s.data.cloneRuns()
 	next.Runs[r.ID] = r
 	if p, ok := next.Plans[r.Target.key()]; pause && ok && p.Target == r.Target && p.Actor == r.Actor {
 		next.Plans = maps.Clone(next.Plans)

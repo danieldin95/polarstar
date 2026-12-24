@@ -203,6 +203,12 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 			if deployments && len(sample.Automation) != 0 {
 				for _, vm := range items {
 					if result, ok := sample.Automation[vm.UUID]; ok {
+						// Identified runs are already counted by the schedule store.
+						// Keep the old path for legacy nodes and truncated transcripts.
+						history := sample.History[vm.UUID]
+						if bootstrapStore != nil && len(history) > 0 && history[len(history)-1].Current {
+							continue
+						}
 						results[dashboardMember{node.Name, vm.UUID, vm.Name, vm.Labels[EnvironmentLabel]}] = result
 					}
 				}

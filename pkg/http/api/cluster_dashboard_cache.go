@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
 )
@@ -68,7 +69,14 @@ func StartDashboardCache() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
-			dashboard.read(dashboardNodes(), false)
+			entries := dashboard.read(dashboardNodes(), false)
+			if bootstrapStore != nil {
+				now := time.Now()
+				samples := consoleSamples(clusterEnvironmentStore().List(""), entries, now)
+				if err := bootstrapStore.SyncConsole(samples, now); err != nil {
+					libstar.Warn("bootstrap console history: %v", err)
+				}
+			}
 			<-ticker.C
 		}
 	}()
@@ -133,7 +141,7 @@ func (c *dashboardCache) collect(node schema.ClusterNode, entry *dashboardEntry)
 
 	if node.Name == schema.LocalNodeName {
 		now := time.Now()
-		data.instances = dashboardSample[dashboardInventory]{value: dashboardInventory{ListInstance: collectLocalInstances()}, at: now}
+		data.instances = dashboardSample[dashboardInventory]{value: collectDashboardInventory(collectLocalInstances()), at: now}
 		at, items := guestUsageSnapshot()
 		data.usage = dashboardSample[guestUsageList]{value: guestUsageList{At: at, Items: items}, at: now}
 		data.facts = dashboardSample[schema.NodeFacts]{value: collectLocalFactsWithOptions("catalog", false), at: now}

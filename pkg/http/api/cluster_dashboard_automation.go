@@ -15,6 +15,7 @@ import (
 // nodes still supply power states and the manager still has scheduled runs.
 type dashboardInventory struct {
 	schema.ListInstance
+	History    map[string][]consoleRun     `json:"consoleHistory,omitempty"`
 	Automation map[string]automationResult `json:"automation,omitempty"`
 }
 
@@ -42,9 +43,13 @@ type dashboardRun struct {
 }
 
 func collectDashboardInventory(list schema.ListInstance) dashboardInventory {
-	view := dashboardInventory{ListInstance: list, Automation: make(map[string]automationResult)}
+	view := dashboardInventory{ListInstance: list, History: collectConsoleHistory(list), Automation: make(map[string]automationResult)}
 	for _, vm := range list.Items {
 		if vm.Labels[EnvironmentLabel] == "" || vm.ConsoleLogPath == "" {
+			continue
+		}
+		if runs := view.History[vm.UUID]; len(runs) > 0 && runs[len(runs)-1].Current {
+			view.Automation[vm.UUID] = runs[len(runs)-1].automationResult
 			continue
 		}
 		// Reuse the path from the inventory XML. No extra virsh calls or
@@ -147,6 +152,9 @@ func dashboardAutomation(user schema.User, records []schema.ClusterEnvironmentRe
 		if run := a.Running; run.ID != "" {
 			live := row
 			live.Trigger, live.RunID = run.Trigger, run.ID
+			if run.Console() {
+				live.RunID = ""
+			}
 			live.automationResult = automationResult{State: run.State, Stage: run.Stage, At: run.Started}
 			running = append(running, live)
 		} else if row.State == "running" && row.At.After(a.LastEnded) {
@@ -159,6 +167,12 @@ func dashboardAutomation(user schema.User, records []schema.ClusterEnvironmentRe
 			failed := row
 			failed.Trigger, failed.RunID = run.Trigger, run.ID
 			failed.Reason, failed.Archive = run.Reason, run.Archive
+			if run.Console() {
+				failed.RunID = ""
+				if !run.CurrentConsole {
+					failed.Archive = "summary"
+				}
+			}
 			failed.automationResult = automationResult{
 				State: run.State, Stage: run.Stage, At: run.Ended, Case: run.Case, Exit: run.Exit,
 			}

@@ -16,6 +16,8 @@ export function scheduleResultTone(state) {
     return {passed:"success", failed:"danger", error:"danger", running:"info", timeout:"warning"}[state] || "secondary";
 }
 
+const isConsoleRun = run => run.trigger === "deployment" || run.trigger === "retry";
+
 function runReason(run) {
     let code = run.reason;
     if (code === "target_changed_or_expired" && run.expiredAt) code = "deployment_expired";
@@ -31,6 +33,7 @@ function runReason(run) {
 
 function resultDetails(run) {
     const details = [run.stage, run.case == null ? "" : "case rc=" + run.case, runReason(run)];
+    if (isConsoleRun(run) && run.exit) details.push("bootstrap rc=" + run.exit);
     if (run.state === "unknown") {
         if (run.ended) details.push(tr("reason collection stopped").replace("{time}", new Date(run.ended).toLocaleString()));
         details.push(run.exit == null ? tr("reason no exit") : "bootstrap rc=" + run.exit);
@@ -493,6 +496,11 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         else loadArchive();
     }
     function showLogs(run, button) {
+        if (isConsoleRun(run)) {
+            if (run.currentConsole) window.location.hash = view.detailHref + "?bootstrap=" + encodeURIComponent(run.uuid);
+            else find("[data-error]").text(tr("archive summary"));
+            return;
+        }
         activeRun = run;
         returnTo = button;
         find("#scheduleLogTitle").text([run.member, run.node, new Date(run.started).toLocaleString()].filter(Boolean).join(" · "));
@@ -541,7 +549,7 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         const body = find("tbody").empty();
         const term = find("[data-search]").val().trim().toLowerCase();
         const matches = term ? rows.filter(r => [r.id,r.member,r.node,r.project,r.auto,r.state,tr(r.state),r.started,
-            new Date(r.started).toLocaleString(),r.actor,r.reason,runReason(r)].join(" ").toLowerCase().includes(term)) : rows;
+            new Date(r.started).toLocaleString(),r.trigger,tr(r.trigger),r.actor,r.reason,runReason(r)].join(" ").toLowerCase().includes(term)) : rows;
         pageNumber = Math.max(1, Math.min(pageNumber, Math.ceil(matches.length / pageSize)));
         const start = (pageNumber - 1) * pageSize;
         updateListPager(find("#schedule-pager"), matches.length, pageNumber, pageSize);
@@ -560,7 +568,7 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
                 .on("change", updateSelection).appendTo(cell().addClass("cell-select"));
             const started = cell();
             $("<div>").addClass("font-weight-bold text-break").text([run.member, run.node].filter(Boolean).join(" · ")).appendTo(started);
-            started.append($("<div>").text(stamp.toLocaleString())).append($('<div class="text-muted small">').text(tr(run.trigger)+" · "+run.actor));
+            started.append($("<div>").text(stamp.toLocaleString())).append($('<div class="text-muted small">').text([tr(run.trigger),run.actor].filter(Boolean).join(" · ")));
             const versions = cell();
             for (const [label,sha] of [["project",run.project],["auto",run.auto]]) {
                 if (sha) $("<div>").text(tr(label)+" ").append($("<code>").text(sha.slice(0,8)).attr("title",sha)).appendTo(versions);
@@ -571,13 +579,15 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
             const result = cell().append($('<span class="badge badge-'+tone+'">').text(tr(run.state)));
             const info = resultDetails(run);
             if (info) $('<div class="small text-break">').attr("title", run.reason || "").text(info).appendTo(result);
-            if (run.archive && run.archive !== "complete") {
+            if (isConsoleRun(run) && !run.currentConsole) {
+                $('<div class="small text-muted">').text(tr("archive summary")).appendTo(result);
+            } else if (run.archive && run.archive !== "complete") {
                 $('<div class="small text-muted">').text(tr("archive "+run.archive)).appendTo(result);
             }
             const actions = cell().addClass("text-nowrap");
             const available = !!run.files?.length;
             $('<button type="button" class="btn btn-outline-dark btn-sm" data-log-preview>')
-                .prop("disabled", !available && !hasWorkspace(run))
+                .prop("disabled", isConsoleRun(run) ? !run.currentConsole : !available && !hasWorkspace(run))
                 .append('<i class="bi bi-eye" aria-hidden="true"></i>', tr("preview logs"))
                 .on("click", e => showLogs(run, e.currentTarget)).appendTo(actions);
             const download = $('<a class="btn btn-outline-dark btn-sm ml-1" data-log-archive download>')
