@@ -3026,7 +3026,7 @@ export class Schedules extends EnvironmentPage {
         if (this.formModal("#schedule-create-modal").length) return;
         const modal = $(this.compile(`
             <div id="schedule-create-modal" class="modal" role="dialog" tabindex="-1" aria-labelledby="schedule-create-title">
-                <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg" role="document">
+                <div class="modal-dialog modal-dialog-centered modal-lg create-modal create-modal-scrollable" role="document">
                     <div class="modal-content">
                         <div class="modal-header">
                             <h5 class="modal-title" id="schedule-create-title">{{'schedule create' | i}}</h5>

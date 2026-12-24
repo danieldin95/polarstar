@@ -3144,7 +3144,25 @@ checks: try {
         await waitFor("$('#table-body [data-schedule-detail]').length === 1");
         await click("#schedule-create");
         await waitFor("$('#bootstrapSchedule [data-target]:enabled').length === 2");
+        await waitFor("$('#bootstrapSchedule [data-preview]').text().includes('Next three runs')");
+        const creatorHeight = await evaluate("$('#schedule-create-modal .modal-content').outerHeight()");
         await click("#bootstrapSchedule summary");
+        await check("expanding the deployment picker keeps the creator height", `
+            $('#schedule-create-modal .modal-content').outerHeight() === ${creatorHeight}`);
+        await evaluate("$('#bootstrapSchedule [name=period]').val('monthly').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-preview]').text().includes('Next three runs')");
+        await check("monthly settings and the preview keep the creator height", `
+            $('#schedule-create-modal .modal-content').outerHeight() === ${creatorHeight}`);
+        await send("Emulation.setDeviceMetricsOverride", {width:390, height:420, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("the creator fits a short screen and scrolls to its actions", `(() => {
+            const body = document.querySelector('#schedule-create-modal .modal-body');
+            const frame = body.parentElement.getBoundingClientRect();
+            body.scrollTop = body.scrollHeight;
+            const save = body.querySelector('[type=submit]').getBoundingClientRect();
+            return frame.top >= 0 && frame.bottom <= innerHeight && body.scrollTop > 0 &&
+                save.top >= body.getBoundingClientRect().top && save.bottom <= frame.bottom;
+        })()`);
+        await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
         await check("deployment picker explains unavailable choices and links to existing plans", `
             $('[data-target-picker]').prop('open') && $('[data-target]:disabled').length === 4 &&
             $('[data-targets]').text().includes('Custom post-create command') &&
