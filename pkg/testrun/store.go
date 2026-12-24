@@ -248,6 +248,33 @@ func (s *Store) Get(id string) (Run, bool) {
 	return r, ok
 }
 
+// LatestRuns reads both states under one lock. A skipped or running retry
+// does not replace the last confirmed result.
+func (s *Store) LatestRuns(targets []Target) (finished, running map[Target]Run) {
+	finished = make(map[Target]Run, len(targets))
+	running = make(map[Target]Run)
+	for _, t := range targets {
+		finished[t] = Run{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, run := range s.data.Runs {
+		prev, selected := finished[run.Target]
+		if !selected {
+			continue
+		}
+		switch run.State {
+		case "running":
+			running[run.Target] = run
+		case "passed", "failed", "error", "timeout":
+			if run.Ended.After(prev.Ended) {
+				finished[run.Target] = run
+			}
+		}
+	}
+	return finished, running
+}
+
 func (s *Store) Pending() []Run {
 	s.mu.Lock()
 	defer s.mu.Unlock()

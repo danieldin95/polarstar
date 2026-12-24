@@ -24,7 +24,7 @@ type dashboardSample[T any] struct {
 }
 
 type dashboardSnapshot struct {
-	instances dashboardSample[schema.ListInstance]
+	instances dashboardSample[dashboardInventory]
 	usage     dashboardSample[guestUsageList]
 	facts     dashboardSample[schema.NodeFacts]
 	networks  dashboardSample[schema.ListNetwork]
@@ -133,7 +133,7 @@ func (c *dashboardCache) collect(node schema.ClusterNode, entry *dashboardEntry)
 
 	if node.Name == schema.LocalNodeName {
 		now := time.Now()
-		data.instances = dashboardSample[schema.ListInstance]{value: collectLocalInstances(), at: now}
+		data.instances = dashboardSample[dashboardInventory]{value: dashboardInventory{ListInstance: collectLocalInstances()}, at: now}
 		at, items := guestUsageSnapshot()
 		data.usage = dashboardSample[guestUsageList]{value: guestUsageList{At: at, Items: items}, at: now}
 		data.facts = dashboardSample[schema.NodeFacts]{value: collectLocalFactsWithOptions("catalog", false), at: now}
@@ -142,7 +142,7 @@ func (c *dashboardCache) collect(node schema.ClusterNode, entry *dashboardEntry)
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		data.instances.fetch(ctx, node, "/api/v1/node/instances")
+		data.instances.fetch(ctx, node, "/api/v1/node/instances?view=dashboard")
 		// The existing node sampler supplies all guests in one read.
 		data.usage.fetch(ctx, node, "/api/instance/usage")
 		data.facts.fetch(ctx, node, "/api/v1/node/facts?include=catalog")

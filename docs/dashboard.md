@@ -773,7 +773,19 @@ memory allocations can exceed 100% and exclude disabled and legacy nodes. Missin
 and percentage. The node health table shows live utilization.
 **Project Deployments** shows the visible total and counts by state. Click the row to open
 the deployment list. If the request fails, the dashboard shows that statistics are unavailable.
-Below it, **Node health**
+
+**Automation** shows separate **Failed** and **Running** counts for deployment
+owners and administrators. The panel appears when either count is nonzero.
+Running tasks appear first. A manual or scheduled rerun keeps the previous
+failure visible until a new result is confirmed. The dashboard compares initial
+bootstrap, diagnostic retries, manual runs and scheduled runs per instance. A failed
+case counts even when bootstrap exits with zero. Execution errors and timeouts
+also appear. A later pass clears the row. **Logs** opens the member's bootstrap
+log or the matching run preview. The manager supplies rerun history. Initial
+bootstrap and diagnostic results require a LightStar node that reads stage
+markers and the default `automation_RESULT` summary from the serial console tail.
+
+**Node health**
 lists each node's probe state, guest count, CPU usage, memory usage, combined
 datastore usage, version and last-seen time. A dash marks a missing measurement.
 A green dot marks each ready node. When the node list is current, complete and

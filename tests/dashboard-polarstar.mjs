@@ -61,6 +61,7 @@ let quotaUnavailable = false;
 let capacityUnavailable = false;
 let dashboardCold = process.argv.includes("--dashboard-capacity");
 let dashboardRefreshing = false;
+let automationFailures, automationRunning;
 let nodeBState = "ready";
 let nodeBURL;
 let nodeBReservation;
@@ -1278,6 +1279,7 @@ const server = createServer(async (req, res) => {
             nodes: [], instances: [], datastores: [],
         });
         return reply(res, {
+            automationFailures, automationRunning,
             metadata: {capturedAt: new Date().toISOString(), refreshing: dashboardRefreshing,
                 stale: dashboardRefreshing, partial: capacityUnavailable ? {facts: true, datastores: true} : {}},
             nodes: ["node-a", "node-b"].map(name => ({
@@ -2912,6 +2914,65 @@ checks: try {
         await click("[data-log-all]");
         await check("unchecking all hides the action bar", `
             !$('[data-log-select]:checked, [data-log-batch]:visible').length && $('[data-download-logs]').is(':disabled')`);
+        assert.equal(browserErrors, 0);
+        break checks;
+    }
+    if (process.argv.includes("--dashboard-failures")) {
+        const failed = {environment:"other", deployment:"run-c", node:"node-a", member:"env-1",
+            uuid:"g-1", trigger:"scheduled", state:"failed", case:2, exit:0, runId:scheduleRunId,
+            stage:"post-create", at:"2026-12-24T03:27:13Z"};
+        bootstrapRuns.push({id:scheduleRunId, member:"env-1", uuid:"g-1", node:"node-a", state:"failed",
+            trigger:"scheduled", case:2, exit:0, started:"2026-12-24T02:00:00Z", ended:failed.at,
+            files:[{name:"bootstrap.log"},{name:"star-auto.log"}]});
+        automationFailures = [failed, {...failed, node:"node-b", member:"env-1-b", uuid:"g-4", trigger:"automation",
+            runId:undefined, state:"error", case:undefined, exit:9, stage:"clone"}];
+        automationRunning = [{...failed, trigger:"manual", state:"running", runId:"sample", case:undefined, exit:undefined}];
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-failures li').length === 3");
+        await check("running retries and failures are counted separately from deployment power states", `
+            $('[data-automation-state=failed] strong').text() === '2' &&
+            $('[data-automation-state=running] strong').text() === '1' &&
+            $('#dashboard-failures li:first').is('[data-state=running]') &&
+            $('#dashboard-failures li:first .text-info').text() === 'Running' &&
+            $('#dashboard-failures li:first [data-failure-log]').attr('href').endsWith('?run=sample') &&
+            $('#dashboard-failures [data-trigger=scheduled]').text().includes('case rc=2') &&
+            $('#dashboard-failures [data-trigger=automation]').text().includes('bootstrap rc=9') &&
+            $('#dashboard-deployments [data-deployment-state=failed] strong').text() === '1'`);
+        await send("Emulation.setDeviceMetricsOverride", {width:375, height:812, deviceScaleFactor:1, mobile:false}, sessionId);
+        await check("failure details and log links fit a narrow screen", `
+            [...document.querySelectorAll('#dashboard-failures li')].every(el => el.scrollWidth <= el.clientWidth + 1) &&
+            $('#dashboard-failures-title')[0].scrollWidth <= $('#dashboard-failures .dash-card-head')[0].clientWidth &&
+            $('#dashboard-failures [data-failure-log]:visible').length === 3`);
+        await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+        await click('#dashboard-failures [data-trigger=scheduled] [data-failure-log]');
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('boot <b>literal</b>')");
+        await check("the link selects the failed run and its workspace",
+            `$('#bootstrapSchedule [data-log-path]').text().includes('${scheduleRunId}')`);
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-failures li').length === 3");
+        await click('#dashboard-failures [data-trigger=automation] [data-failure-log]');
+        await waitFor("$('#envLogModal [data-log-output]').text().includes('run-c / env-1-b')");
+        await check("the link opens the correct member bootstrap log", "$('#envLogModal [data-member-view=bootstrap]').hasClass('active')");
+        automationFailures = [];
+        automationRunning = [{...automationRunning[0], runId:scheduleRunId}];
+        bootstrapRuns.splice(0, 1, {...bootstrapRuns[0],id:"sample"},
+            {id:scheduleRunId, member:"env-1", uuid:"g-1", node:"node-a", state:"running", trigger:"manual", started:failed.at});
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-failures li').length === 1");
+        await check("automation remains visible with only a live run", `
+            $('[data-automation-state=failed] strong').text() === '0' &&
+            $('[data-automation-state=running] strong').text() === '1' &&
+            !$('#dashboard-failures .text-danger').length`);
+        await click('#dashboard-failures [data-state=running] [data-failure-log]');
+        await waitFor("$('#bootstrapSchedule [data-log-status]').text().includes('Waiting for log output')");
+        liveLog = "active automation output";
+        await evaluate("$('#bootstrapSchedule [data-log-file]').val('star-auto.log').trigger('change')");
+        await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('active automation output')");
+        await check("the running row opens its live preview",
+            `$('#bootstrapSchedule [data-log-path]').text().includes('${scheduleRunId}')`);
+        automationRunning = [];
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-deployments').length && !$('#dashboard-failures').length");
         assert.equal(browserErrors, 0);
         break checks;
     }

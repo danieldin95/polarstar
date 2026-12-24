@@ -540,6 +540,7 @@
   "networks": "网络",
   "dashboard refreshing": "正在后台刷新",
   "dashboard incomplete": "数据不完整",
+  "dashboard automation hint": "每台实例当前的运行任务和最近一次已确认的失败",
   "statistics unavailable": "统计信息暂不可用",
   "ssh access unavailable": "该虚拟机当前没有可用的 SSH 地址。",
   "network details": "网络详情",

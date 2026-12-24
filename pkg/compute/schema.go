@@ -142,6 +142,7 @@ func NewInstance(dom Domain) schema.Instance {
 		return obj
 	}
 	obj.Arch = xmlObj.OS.Type.Arch
+	obj.ConsoleLogPath = xmlObj.ConsoleLogFile()
 	obj.CpuMode = xmlObj.CPU.Mode
 	obj.Type = xmlObj.Type
 	for _, x := range xmlObj.Devices.Disks {

@@ -540,6 +540,7 @@
   "networks": "Networks",
   "dashboard refreshing": "Refreshing in background",
   "dashboard incomplete": "Partial data",
+  "dashboard automation hint": "Active runs and the latest confirmed failure per instance",
   "statistics unavailable": "Statistics unavailable",
   "ssh access unavailable": "SSH access is not available for this guest.",
   "network details": "Network details",

@@ -1,15 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/metrics"
 	"github.com/danieldin95/lightstar/pkg/schema"
+	"github.com/danieldin95/lightstar/pkg/testrun"
 )
 
 func TestClusterDashboard(t *testing.T) {
@@ -51,7 +54,11 @@ func TestClusterDashboard(t *testing.T) {
 			items := make([]schema.Instance, 1001)
 			items[0] = schema.Instance{UUID: "other", Name: "private", State: "running", Owner: "bob", Public: true}
 			items[1000] = schema.Instance{UUID: "uuid-1", Name: "lab-worker", Labels: map[string]string{EnvironmentLabel: "lab-worker"}, State: "running"}
-			writeTestJSON(t, w, schema.ListInstance{Items: items})
+			if r.URL.Query().Get("view") != "dashboard" {
+				t.Errorf("missing dashboard inventory view")
+			}
+			writeTestJSON(t, w, dashboardInventory{ListInstance: schema.ListInstance{Items: items},
+				Automation: map[string]automationResult{"uuid-1": {State: "error", Stage: "clone", At: time.Now().UTC()}}})
 		case "/api/instance/usage":
 			batches.Add(1)
 			writeTestJSON(t, w, guestUsageList{At: 123, Items: []metrics.GuestUsage{
@@ -115,6 +122,9 @@ func TestClusterDashboard(t *testing.T) {
 		view.ActiveNetworks != 1 || len(view.Datastores) != 1 || view.Deployments["running"] != 1 {
 		t.Fatalf("incomplete snapshot: %+v, %d guests, deployments %v", view.Metadata, len(view.Instances), view.Deployments)
 	}
+	if len(view.AutomationFailures) != 1 || view.AutomationFailures[0].Deployment != "lab" || view.AutomationFailures[0].Stage != "clone" {
+		t.Fatalf("missing automation result on running deployment: %+v", view.AutomationFailures)
+	}
 	if err := owners.Set("a", "uuid-1", "lab-worker", "bob", "admin"); err != nil {
 		t.Fatal(err)
 	}
@@ -125,18 +135,18 @@ func TestClusterDashboard(t *testing.T) {
 		t.Fatalf("incorrect filtered snapshot: %d guests, %d networks", len(own.Instances), own.Networks)
 	}
 	scoped := read(bearerTokenRequest("GET", path, token, ""))
-	if len(scoped.Instances) != 1 || scoped.Deployments["running"] != 1 || scoped.AttachedDeployments != 1 || scoped.Environments != 1 {
+	if len(scoped.AutomationFailures) != 1 || len(scoped.Instances) != 1 || scoped.Deployments["running"] != 1 || scoped.AttachedDeployments != 1 || scoped.Environments != 1 {
 		t.Fatal("env:rw includes access to the owner's guests and deployments")
 	}
 	catalog := createTokenAsAdmin(t, router, password, `{"name":"catalog","user":"bob","scopes":["catalog:rw"]}`).Token
 	limited := read(bearerTokenRequest("GET", path, catalog, ""))
-	if len(limited.Instances) != 0 || limited.Deployments != nil {
+	if len(limited.AutomationFailures) != 0 || len(limited.Instances) != 0 || limited.Deployments != nil {
 		t.Fatal("catalog scope exposed guests or deployments")
 	}
 	if err := owners.Set("a", "uuid-1", "lab-worker", "alice", "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if len(bob().Instances) != 0 {
+	if current := bob(); len(current.Instances) != 0 || len(current.AutomationFailures) != 0 {
 		t.Fatal("cached guest still visible after reassignment")
 	}
 	dashboard.mu.Lock()
@@ -172,5 +182,170 @@ func TestDashboardSampleLifetime(t *testing.T) {
 	sample.update(0, &probeError{code: "node_auth"})
 	if sample.read(meta, "instances") != 0 {
 		t.Fatal("retained data after the node denied access")
+	}
+}
+
+func TestDashboardAutomationInventory(t *testing.T) {
+	const start = "== star-bootstrap start 2026-12-23T09:00:00Z\n"
+	const end = "== star-bootstrap stage=post-create state=done rc=0 at=2026-12-23T09:44:07Z\n== star-bootstrap end 2026-12-23T09:44:07Z\n"
+	const failed = "automation_RESULT rc=2\r\n"
+	const passed = "automation_RESULT rc=0\n"
+	path := t.TempDir() + "/console.log"
+	if err := os.WriteFile(path, []byte(start+"private transcript\n"+failed+end), 0600); err != nil {
+		t.Fatal(err)
+	}
+	vm := schema.Instance{UUID: "vm", ConsoleLogPath: path, Labels: map[string]string{EnvironmentLabel: "lab-worker"}}
+	view := collectDashboardInventory(schema.ListInstance{Items: []schema.Instance{vm}})
+	got := view.Automation["vm"]
+	if got.State != "failed" || got.Case == nil || *got.Case != 2 || got.Exit == nil || *got.Exit != 0 {
+		t.Fatalf("case failure hidden by bootstrap success: %+v", got)
+	}
+	data, err := json.Marshal(view)
+	if err != nil || bytes.Contains(data, []byte(path)) || bytes.Contains(data, []byte("private transcript")) {
+		t.Fatal("inventory must contain only a summary")
+	}
+	const active = "== star-bootstrap stage=post-create state=running rc=0 at=2026-12-23T09:01:00Z\n"
+	if err := os.WriteFile(path, []byte(start+active), 0600); err != nil {
+		t.Fatal(err)
+	}
+	vm.State = "running"
+	got = collectDashboardInventory(schema.ListInstance{Items: []schema.Instance{vm}}).Automation["vm"]
+	if got.State != "running" || got.Stage != "post-create" || got.Exit != nil || got.Case != nil {
+		t.Fatalf("invalid bootstrap progress: %+v", got)
+	}
+	vm.State = "shutoff"
+	if len(collectDashboardInventory(schema.ListInstance{Items: []schema.Instance{vm}}).Automation) != 0 {
+		t.Fatal("stopped guest still reports a running stage")
+	}
+	for _, tc := range []struct{ log, want string }{
+		{failed + end, "failed"},
+		{start + failed + end + start + passed + end, "passed"},
+		{start + failed + end + start, ""},
+		{start + failed + passed + end, ""},
+		{start + end, ""},
+		{start + "== star-bootstrap stage=clone state=failed rc=9 at=2026-12-23T09:44:07Z\n", "error"},
+	} {
+		if result, ok := consoleAutomationResult(tc.log); ok != (tc.want != "") || result.State != tc.want {
+			t.Errorf("log %q: got %+v, want %q", tc.log, result, tc.want)
+		}
+	}
+}
+
+func TestDashboardLatestFailures(t *testing.T) {
+	clusterOwnersFixture(t)
+	store, err := testrun.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := environmentTestRecord()
+	rec.Public = true
+	rec.Environment = "app"
+	rec.CreatedAt = "2026-12-23T05:48:50Z"
+	rec.Members = append(rec.Members, schema.ClusterEnvironmentMember{Name: "db", Owner: "bob", State: "ready", Node: "b", Instance: "uuid-2", InstanceName: "lab-db"})
+	target := scheduleTarget(rec, rec.Members[0])
+	now := time.Now().UTC()
+	console := map[dashboardMember]automationResult{{"b", "uuid-2", "lab-db", "lab-db"}: {State: "error", At: now.Add(-time.Hour), Stage: "clone"}}
+	record := func(state, trigger string) string {
+		t.Helper()
+		run, err := store.Manual(target, testrun.Actor{Name: "bob", TokenID: "private-token"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+		run.State, run.Trigger, run.Ended = state, trigger, now
+		if err := store.Update(run, false); err != nil {
+			t.Fatal(err)
+		}
+		return run.ID
+	}
+	owner := schema.User{Name: "bob", Type: "guest"}
+	rows := func(u schema.User) []dashboardRun {
+		failures, _ := dashboardAutomation(u, []schema.ClusterEnvironmentRecord{rec}, console, store)
+		return failures
+	}
+	record("error", "manual")
+	last := record("failed", "scheduled")
+	record("skipped", "scheduled")
+	if got := rows(owner); len(got) != 2 || got[0].RunID != last || got[0].Trigger != "scheduled" || got[1].Member != "db" {
+		t.Fatalf("latest per member: %+v", got)
+	}
+	for _, u := range []schema.User{{Name: "alice", Type: "guest"}, {Name: "bob", Type: "guest", Token: "read", Scopes: []string{"cluster:r"}}} {
+		if len(rows(u)) != 0 {
+			t.Fatal("shared status or read-only scope exposed failures")
+		}
+	}
+	rec.CreatedAt = "2026-12-24T00:00:00Z"
+	if got := rows(owner); len(got) != 1 || got[0].Member != "db" {
+		t.Fatal("an earlier deployment shared its schedule history")
+	}
+	rec.CreatedAt = target.Created
+	record("passed", "manual")
+	if got := rows(owner); len(got) != 1 || got[0].Member != "db" {
+		t.Fatal("pass did not clear the previous failure")
+	}
+	record("timeout", "scheduled")
+	if got := rows(owner); len(got) != 2 || got[0].State != "timeout" {
+		t.Fatal("missing timeout")
+	}
+	console[dashboardMember{"a", "uuid-1", "lab-worker", "lab-worker"}] = automationResult{State: "passed", At: now.Add(time.Minute)}
+	if len(rows(owner)) != 1 {
+		t.Fatal("later bootstrap pass did not clear timeout")
+	}
+}
+
+func TestDashboardRunningAutomation(t *testing.T) {
+	clusterOwnersFixture(t)
+	store, err := testrun.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := environmentTestRecord()
+	rec.Public = true
+	target := scheduleTarget(rec, rec.Members[0])
+	owner := schema.User{Name: "bob", Type: "guest"}
+	now := time.Now().UTC()
+	key := dashboardMember{"a", "uuid-1", "lab-worker", "lab-worker"}
+	console := map[dashboardMember]automationResult{key: {State: "running", At: now, Stage: "clone"}}
+	rows := func(user schema.User) ([]dashboardRun, []dashboardRun) {
+		return dashboardAutomation(user, []schema.ClusterEnvironmentRecord{rec}, console, store)
+	}
+	if failed, active := rows(owner); len(failed) != 0 || len(active) != 1 || active[0].Trigger != "automation" || active[0].Stage != "clone" {
+		t.Fatalf("bootstrap in progress: %+v %+v", failed, active)
+	}
+	start := func(at time.Time) testrun.Run {
+		t.Helper()
+		r, err := store.Manual(target, testrun.Actor{Name: "bob"}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := start(now.Add(time.Minute))
+	first.State, first.Ended = "failed", now.Add(2*time.Minute)
+	if err := store.Update(first, false); err != nil {
+		t.Fatal(err)
+	}
+	if failed, active := rows(owner); len(failed) != 1 || len(active) != 0 {
+		t.Fatal("stale console progress survived a completed run")
+	}
+	retry := start(now.Add(3 * time.Minute))
+	retry.Stage, retry.Trigger = "post-create", "scheduled"
+	if err := store.Update(retry, false); err != nil {
+		t.Fatal(err)
+	}
+	if failed, active := rows(owner); len(failed) != 1 || failed[0].RunID != first.ID ||
+		len(active) != 1 || active[0].RunID != retry.ID || active[0].Trigger != "scheduled" ||
+		active[0].Stage != retry.Stage || !active[0].At.Equal(retry.Started) || active[0].State != "running" {
+		t.Fatalf("retry and preceding result: %+v %+v", failed, active)
+	}
+	if _, active := rows(schema.User{Name: "alice", Type: "guest"}); len(active) != 0 {
+		t.Fatal("public deployment exposed an active run")
+	}
+	retry.State, retry.Ended = "passed", now.Add(4*time.Minute)
+	if err := store.Update(retry, false); err != nil {
+		t.Fatal(err)
+	}
+	if failed, active := rows(owner); len(failed)+len(active) != 0 {
+		t.Fatal("successful run did not clear progress and failure")
 	}
 }

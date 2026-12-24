@@ -8,7 +8,7 @@ import {I18N} from "../../lib/i18n.js";
 const tr = key => I18N.i("schedule " + key);
 const pad = number => String(number).padStart(2, "0");
 
-export function openBootstrapSchedule(page, name, trigger) {
+export function openBootstrapSchedule(page, name, trigger, initialRun) {
     if ($("#bootstrapSchedule").length) return;
     const base = "/cluster/environments/" + encodeURIComponent(name) + "/bootstrap/";
     const query = "?scope=deployment";
@@ -421,6 +421,12 @@ export function openBootstrapSchedule(page, name, trigger) {
                 : plan ? tr("paused")+" "+(plan.reason || "") : tr("none");
             find("[data-next]").text(text+(data.expiresAt ? " · "+tr("expires")+" "+new Date(data.expiresAt).toLocaleString() : ""));
             renderRows();
+            if (initialRun) {
+                const run = rows.find(row => row.id === initialRun);
+                initialRun = null;
+                if (run) showLogs(run, find("[data-refresh]")[0]);
+                else find("[data-error]").text(tr("log unavailable"));
+            }
             const running = rows.some(r => r.state === "running");
             if (running || plan?.enabled || data.mixed) {
                 const delay = running ? 5000 : 30000;

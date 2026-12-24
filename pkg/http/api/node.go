@@ -127,7 +127,12 @@ func (Node) Instances(w http.ResponseWriter, r *http.Request) {
 		ResponseJson(w, list)
 		return
 	}
-	ResponseJson(w, collectLocalInstances())
+	list := collectLocalInstances()
+	if r.URL.Query().Get("view") == "dashboard" {
+		ResponseJson(w, collectDashboardInventory(list))
+		return
+	}
+	ResponseJson(w, list)
 }
 
 // Keep the same items/metadata shape as the full instance list. Only nodes

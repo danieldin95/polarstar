@@ -878,7 +878,7 @@ class EnvironmentPage extends PolarStarPage {
         });
     }
 
-    openMemberLog(name, trigger) {
+    openMemberLog(name, trigger, bootstrap = false) {
         if (this.formModal("#envLogModal").length) {
             return;
         }
@@ -934,7 +934,7 @@ class EnvironmentPage extends PolarStarPage {
             : this.api.environmentLog.bind(this.api);
         const sshPane = modal.find("[data-member-ssh]");
         let ssh;
-        let source = guestApi ? "console" : "bootstrap";
+        let source = guestApi && !bootstrap ? "console" : "bootstrap";
         let previous;
         let sequence = 0;
         const poll = () => {
@@ -1002,6 +1002,10 @@ class EnvironmentPage extends PolarStarPage {
             }
         };
         const buttons = modal.find("[data-member-view]");
+        if (bootstrap) {
+            buttons.removeClass("active").attr("aria-pressed", "false")
+                .filter('[data-member-view="bootstrap"]').addClass("active").attr("aria-pressed", "true");
+        }
         buttons.on("click", event => {
             const button = event.currentTarget;
             if (source === button.dataset.memberView) return;
@@ -3129,6 +3133,7 @@ export class EnvironmentDetail extends EnvironmentPage {
         }));
         this.name = String(props.name || "");
         this.environment = props.environment || "";
+        this.logLink = new URLSearchParams(window.location.hash.split("?")[1]);
         this.api = new ClusterApi({silent: true});
         this.deploymentActions = new DeploymentActions(this);
         this.view = null;
@@ -3223,6 +3228,7 @@ export class EnvironmentDetail extends EnvironmentPage {
                 if (!this.alive || seq !== this.seq) return;
                 this.view = view;
                 this.apply(view);
+                this.openLinkedLog(view);
                 this.trackDeploymentState(seq, (ok, fail) => this.readDeployment(ok, fail), next => {
                     if (JSON.stringify(next) === JSON.stringify(this.view)) return;
                     this.view = next;
@@ -3245,6 +3251,21 @@ export class EnvironmentDetail extends EnvironmentPage {
             }
             this.renderError(err);
         });
+    }
+
+    openLinkedLog(view) {
+        if (!this.logLink) return;
+        const run = this.logLink.get("run");
+        const uuid = this.logLink.get("bootstrap");
+        this.logLink = null;
+        if (run && view.canSchedule) {
+            const button = $(this.id('#env-actions [data-action="schedule"]'))[0];
+            if (button) openBootstrapSchedule(this, view.name, button, run);
+        } else if (uuid) {
+            const index = view.members.findIndex(member => member.instance === uuid);
+            const button = $(this.id(`#env-body [data-member-log][data-member-index="${index}"]`))[0];
+            if (button) this.openMemberLog(view.name, button, true);
+        }
     }
 
     renderError(err) {

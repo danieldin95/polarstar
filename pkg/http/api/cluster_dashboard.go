@@ -76,6 +76,9 @@ type dashboardView struct {
 	Environments        int              `json:"environments"`
 	AttachedDeployments int              `json:"attachedDeployments"`
 	Deployments         map[string]int   `json:"deployments"`
+
+	AutomationFailures []dashboardRun `json:"automationFailures,omitempty"`
+	AutomationRunning  []dashboardRun `json:"automationRunning,omitempty"`
 }
 
 func dashboardVisible(user schema.User, kind, node, id string) bool {
@@ -136,6 +139,7 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 	catalog := cluster || HasScope(user, service.ScopeCatalogR)
 	images := catalog || HasScope(user, service.ScopeImageR)
 	inventory := make(map[string][]schema.Instance)
+	results := make(map[dashboardMember]automationResult)
 	for _, node := range nodes {
 		entry := entries[node.Name]
 		data := entry.data
@@ -160,8 +164,16 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if guests || deployments {
-			items := data.instances.read(meta, "instances").Items
+			sample := data.instances.read(meta, "instances")
+			items := sample.Items
 			inventory[node.Name] = items
+			if deployments && len(sample.Automation) != 0 {
+				for _, vm := range items {
+					if result, ok := sample.Automation[vm.UUID]; ok {
+						results[dashboardMember{node.Name, vm.UUID, vm.Name, vm.Labels[EnvironmentLabel]}] = result
+					}
+				}
+			}
 			if guests {
 				view.addGuests(user, node.Name, items, data.usage.read(meta, "usage"))
 			}
@@ -218,6 +230,7 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		view.Environments = len(definitions)
 		runs := visibleDeployments(user)
+		view.AutomationFailures, view.AutomationRunning = dashboardAutomation(user, runs, results, bootstrapStore)
 		resolveDeploymentStates(r, runs, inventory)
 		for _, run := range runs {
 			view.Deployments[run.State]++

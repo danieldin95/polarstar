@@ -76,6 +76,8 @@ type Memory struct {
 }
 
 type Instance struct {
+	ConsoleLogPath string `json:"-"` // Host-only path from the domain XML.
+
 	UUID        string       `json:"uuid"`
 	Name        string       `json:"name"`
 	Title       string       `json:"title"`

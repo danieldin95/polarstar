@@ -328,7 +328,22 @@ export class Dashboard extends Container {
             available: true, total: Object.values(counts).reduce((sum, count) => sum + count, 0),
             states: Object.entries(counts).map(([label, count]) => ({label, count})),
         } : null;
-        return {cards, nodes, allNodesReady, runningGuests, guestUsagePartial, usageStatus, datastores, deployments};
+        const failures = deployments && data.automationFailures || [];
+        const activeRuns = deployments && data.automationRunning || [];
+        const automation = [...activeRuns, ...failures].map(run => {
+            const href = "#/deployments/" + encodeURIComponent(run.environment) + "/" + encodeURIComponent(run.deployment);
+            const query = new URLSearchParams(run.runId ? {run: run.runId} : {bootstrap: run.uuid});
+            const detail = [run.stage, run.case != null && "case rc=" + run.case,
+                run.exit && "bootstrap rc=" + run.exit, !run.stage && run.reason].filter(Boolean);
+            return {
+                ...run, href, logs: href + "?" + query,
+                source: run.runId ? I18N.i("schedule " + run.trigger) : I18N.i("automation"),
+                result: I18N.i("schedule " + run.state), detail: detail.join(" · "),
+                time: formatShortTime(run.at),
+            };
+        });
+        return {cards, nodes, allNodesReady, runningGuests, guestUsagePartial, usageStatus, datastores, deployments,
+            automation, failureCount: failures.length, runningCount: activeRuns.length};
     }
 
     renderView(view) {
@@ -364,6 +379,39 @@ export class Dashboard extends Container {
         </a>
         {{/if}}
         <div class="dash-panels">
+            {{if automation.length}}
+            <article id="dashboard-failures" class="dash-card dash-card-wide" aria-labelledby="dashboard-failures-title">
+                <div class="dash-card-head">
+                    <h2 class="dash-card-title" id="dashboard-failures-title">
+                        <i class="bi bi-terminal mr-2" aria-hidden="true"></i>{{'automation' | i}}
+                        <span class="ml-3 text-nowrap" data-automation-state="failed">{{'failed' | i}}
+                            <strong class="ml-1{{if failureCount}} text-danger{{/if}}">{{failureCount}}</strong></span>
+                        <span class="ml-3 text-nowrap" data-automation-state="running">{{'schedule running' | i}}
+                            <strong class="ml-1{{if runningCount}} text-info{{/if}}">{{runningCount}}</strong></span>
+                    </h2>
+                    <span class="dash-card-desc">{{'dashboard automation hint' | i}}</span>
+                </div>
+                <ul class="list-unstyled mb-0">
+                    {{each automation f}}
+                    <li data-trigger="{{f.trigger}}" data-state="{{f.state}}">
+                        <div class="text-break">
+                            <a href="{{f.href}}" class="font-weight-bold">{{f.deployment}}</a>
+                            <div class="text-muted">{{f.member}} · {{f.node}}</div>
+                        </div>
+                        <span><i class="bi {{if f.runId}}bi-clock{{else}}bi-terminal{{/if}} mr-1" aria-hidden="true"></i>{{f.source}}</span>
+                        <div class="text-break">
+                            <strong class="{{if f.state === 'running'}}text-info{{else}}text-danger{{/if}}">{{f.result}}</strong>
+                            <div class="text-muted">{{f.detail}}</div>
+                        </div>
+                        <time datetime="{{f.at}}" title="{{f.at}}" class="text-muted">{{f.time}}</time>
+                        <a href="{{f.logs}}" class="btn btn-outline-dark btn-sm" data-failure-log>
+                            <i class="bi bi-file-text" aria-hidden="true"></i>{{'logs' | i}}
+                        </a>
+                    </li>
+                    {{/each}}
+                </ul>
+            </article>
+            {{/if}}
             <article id="dashboard-node-health" class="dash-card dash-card-wide{{if allNodesReady}} is-healthy{{/if}}">
                 <div class="dash-card-head">
                     <div class="dash-card-heading">
