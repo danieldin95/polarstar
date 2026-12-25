@@ -9,14 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 var errUserMissing = errors.New("OpenLAN user does not exist")
 var vpnName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
+var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 type accessIdentity struct {
 	Name    string `json:"name"`
@@ -29,17 +32,65 @@ type accessIdentity struct {
 // IssueProfile rotates only the requesting manager user's dedicated VPN
 // identity. The password travels to the switch and the attachment, never
 // into the manager registry, a URL, the audit log or a JSON response.
-func (c *Client) IssueProfile(ctx context.Context, owner, public string) ([]byte, error) {
-	return c.issueProfile(ctx, owner, public, false)
+func (c *Client) IssueProfile(ctx context.Context, owner, public, polarHost string) ([]byte, error) {
+	return c.issueProfile(ctx, owner, public, polarHost, false)
 }
 
 // IssueCompatibleProfile packages prompt and file-based authentication with
 // one credential rotation for clients that cannot read inline credentials.
-func (c *Client) IssueCompatibleProfile(ctx context.Context, owner, public string) ([]byte, error) {
-	return c.issueProfile(ctx, owner, public, true)
+func (c *Client) IssueCompatibleProfile(ctx context.Context, owner, public, polarHost string) ([]byte, error) {
+	return c.issueProfile(ctx, owner, public, polarHost, true)
 }
 
-func (c *Client) issueProfile(ctx context.Context, owner, public string, compatible bool) ([]byte, error) {
+// The remote host is written directly into an OpenVPN directive.
+func validRemoteHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsGlobalUnicast() && ip.Zone() == ""
+	}
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > 253 || strings.EqualFold(host, "localhost") || strings.Trim(host, "0123456789.") == "" {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !dnsLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) profileRemote(listen, public, polarHost string) (string, uint16, error) {
+	if err := c.validateListener(listen); err != nil {
+		return "", 0, err
+	}
+	endpoint, _ := netip.ParseAddrPort(listen)
+	port := endpoint.Port()
+	// Docker may publish a different port while sharing PolarStar's host.
+	if public != "" {
+		host, rawPort, err := net.SplitHostPort(public)
+		p, parseErr := strconv.ParseUint(rawPort, 10, 16)
+		if err != nil || parseErr != nil || p == 0 || (host != "" && !validRemoteHost(host)) {
+			return "", 0, errors.New("invalid published OpenVPN endpoint")
+		}
+		port = uint16(p)
+		if host != "" {
+			return host, port, nil
+		}
+	}
+	if validRemoteHost(polarHost) {
+		return polarHost, port, nil
+	}
+	// Local access (e.g. through a tunnel) can still use the configured IP.
+	if c.host != nil {
+		return c.host.Listen.Addr().String(), port, nil
+	}
+	if endpoint.Addr().IsGlobalUnicast() {
+		return endpoint.Addr().String(), port, nil
+	}
+	return "", 0, errors.New("set POLARSTAR_OPENLAN_PUBLIC to the published VPN host:port")
+}
+
+func (c *Client) issueProfile(ctx context.Context, owner, public, polarHost string, compatible bool) ([]byte, error) {
 	if !vpnName.MatchString(owner) {
 		return nil, errors.New("unsupported VPN account name")
 	}
@@ -51,20 +102,9 @@ func (c *Client) issueProfile(ctx context.Context, owner, public string, compati
 	if vpn == nil || vpn.State != "running" || vpn.Protocol != "tcp" {
 		return nil, errors.New("OpenVPN is not running on polar")
 	}
-	if err := c.validateListener(vpn.Listen); err != nil {
+	host, port, err := c.profileRemote(vpn.Listen, public, polarHost)
+	if err != nil {
 		return nil, err
-	}
-	endpoint, _ := netip.ParseAddrPort(vpn.Listen)
-	if c.host != nil {
-		endpoint = netip.AddrPortFrom(c.host.Listen.Addr(), endpoint.Port())
-	} else if public != "" {
-		endpoint, err = netip.ParseAddrPort(public)
-		if err != nil {
-			return nil, errors.New("invalid published OpenVPN endpoint")
-		}
-	}
-	if !endpoint.Addr().Is4() || !endpoint.Addr().IsGlobalUnicast() || endpoint.Port() == 0 {
-		return nil, errors.New("set POLARSTAR_OPENLAN_PUBLIC to the published VPN IPv4:port")
 	}
 	var raw []byte
 	if err := c.request(ctx, "GET", "/ovpn", nil, &raw); err != nil {
@@ -147,7 +187,7 @@ verb 3
 <tls-auth>
 %s
 </tls-auth>
-`, identity.Lease, endpoint.Addr(), endpoint.Port(), ca, key)
+`, identity.Lease, host, port, ca, key)
 	credentials := id + "\n" + password + "\n"
 	if compatible {
 		return compatibleArchive(base, credentials)

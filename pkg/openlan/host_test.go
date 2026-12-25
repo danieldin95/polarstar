@@ -3,6 +3,7 @@ package openlan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
@@ -60,6 +61,57 @@ func TestHostPolicy(t *testing.T) {
 	}
 	if _, err := c.PlanNodes(names, prefixes, "disable", "10.11.0.0/24"); err == nil {
 		t.Fatal("accepted unapproved VPN pool")
+	}
+}
+
+func TestHostNetworkConflicts(t *testing.T) {
+	policy, err := loadHostPolicy(policyFile(t, policyJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ bridge, pool string }{
+		{"", "192.168.232.0/24"},
+		{"169.254.169.1/32", "192.168.232.0/24"},
+		{"192.168.236.1/24", "192.168.232.0/24"},
+		{"192.168.232.1/24", "192.168.232.0/24"},
+		{DefaultBridge, "192.168.251.0/24"},
+		{DefaultBridge, "0.0.0.0/0"},
+	} {
+		if _, err := policy.forNetwork(State{BridgeAddress: tc.bridge, OpenVPN: &VPN{Subnet: tc.pool}}); err == nil {
+			t.Errorf("accepted conflicting or unsafe network %+v", tc)
+		}
+	}
+}
+
+func TestHostBridgeChangesBeforeApply(t *testing.T) {
+	policy, err := loadHostPolicy(policyFile(t, policyJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := DefaultBridge
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Errorf("unexpected write %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"name": "polar", "config": map[string]any{
+			"bridge": map[string]string{"address": bridge}, "snat": "openvpn"}})
+	})
+	client.host = policy
+	ctx := context.Background()
+	_, live, err := client.ReadNetwork(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := live.Plan([]netip.Prefix{policy.Nodes["local"].Prefix}, "openvpn", policy.VPN.String())
+	if err != nil || want.Routes[0].NextHop != "169.254.169.254" {
+		t.Fatal("missing live bridge next hop", err)
+	}
+	bridge = "10.94.0.1/24"
+	if _, err := live.Apply(ctx, want); !errors.Is(err, ErrPlanChanged) {
+		t.Fatal("stale bridge was not rejected", err)
+	}
+	if client.HostPolicy().Bridge.String() != "192.168.231.1/24" {
+		t.Fatal("live addresses replaced the creation defaults")
 	}
 }
 

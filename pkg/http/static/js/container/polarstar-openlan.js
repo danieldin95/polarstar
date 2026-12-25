@@ -69,7 +69,7 @@ export class OpenLAN extends Container {
             if (!this.busy) editOpenLAN(this, () => {
                 this.root.find("#ol-refresh").prop("hidden", false);
                 this.load(true);
-            }, this.missingNetwork);
+            });
         });
         if (document.documentElement.dataset.openlanEnabled === "true") {
             this.load();
@@ -94,7 +94,6 @@ export class OpenLAN extends Container {
     }
 
     load(saved = false) {
-        this.missingNetwork = false;
         const refresh = this.root.find("#ol-refresh,#ol-edit").prop("disabled", true);
         this.root.find("#ol-body").empty();
         this.message(I18N.i("loading"));
@@ -112,9 +111,9 @@ export class OpenLAN extends Container {
         }, (e, reason) => {
             if (this.dead) return;
             refresh.prop("disabled", false);
-            this.missingNetwork = e.responseJSON?.error?.code === "openlan_network_missing";
-            if (e.status === 404 && !this.missingNetwork) return this.showSetup();
-            this.message(this.missingNetwork ? I18N.i("ol missing") : reason, "warning");
+            const missing = e.responseJSON?.error?.code === "openlan_network_missing";
+            if (e.status === 404 && !missing) return this.showSetup();
+            this.message(missing ? I18N.i("ol missing") : reason, "warning");
         });
     }
 

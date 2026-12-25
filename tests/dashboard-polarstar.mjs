@@ -271,7 +271,7 @@ let olConfigured = true;
 let olEnabled = true;
 let olLease = {account:"admin@polar", exists:false, expired:false};
 let guestLease = {account:"guest@polar", exists:false, expired:false, canDownload:true};
-const olConnection = {url: "https://127.0.0.1:10000", network: "polar", bridge: "192.168.231.1/24"};
+const olConnection = {url: "https://127.0.0.1:10000", network: "polar", createBridge: "192.168.231.1/24"};
 let memberLog = "booting\n".repeat(100);
 const memberBundles = new Map();
 let failSecondCapture = true;
@@ -432,14 +432,16 @@ const server = createServer(async (req, res) => {
         }});
     }
     if (pathname.startsWith("/api/v1/cluster/openlan/connection")) {
-        if (req.method === "GET") reply(res, olEnabled ? olConnection : {...olConnection, manual: true, url: ""});
+        if (req.method === "GET") reply(res, !olEnabled ? {...olConnection, manual: true, url: ""} :
+            {...olConnection, networkMissing: olMissing, bridge: olConfigured && !olMissing ? olCurrent.bridgeAddress : ""});
         else if (pathname.endsWith("/create")) {
             olMissing = false;
-            reply(res, {connected: true});
+            olCurrent.bridgeAddress = olConnection.createBridge;
+            reply(res, {connected: true, bridge: olCurrent.bridgeAddress});
         } else if (olMissing) reply(res, {error: {code: "openlan_network_missing"}}, 422);
         else {
             if (req.method === "PUT") olEnabled = olConfigured = true;
-            reply(res, {connected: true});
+            reply(res, {connected: true, bridge: olCurrent.bridgeAddress});
         }
         return;
     }
@@ -4590,6 +4592,47 @@ checks: try {
         ]);
         assert.equal(count(requests,"POST","/deployments"),0);
         console.log("PASS retry preserves edits and excludes successful and unselected files");
+        await click("#on-all");
+        await check("the batch export action is labelled Export parameters",
+            "$('[data-batch-action=export]').text().trim() === 'Export parameters'");
+        await click('[data-batch-action="export"]');
+        const batchFile = resolve(profile, "downloads", "environments.json");
+        await waitRequests(() => existsSync(batchFile), "environment parameter export");
+        const exported = JSON.parse(await readFile(batchFile, "utf8"));
+        const sharedDraft = exported.find(item => item.name === "shared");
+        const linkedDraft = exported.find(item => item.name === "other");
+        assert.equal(exported.length, 2);
+        assert.deepEqual(Object.keys(sharedDraft).sort(), ["name", "parameters"]);
+        assert.deepEqual(sharedDraft.parameters.members[1].dataDisks, []);
+        assert.equal(sharedDraft.parameters.project.auth.secretRef, "ci-key");
+        assert.equal(linkedDraft.source.path, "env.other.json");
+        await click("#env-import");
+        await waitFor("$('#env-import-local:visible').length");
+        await evaluate(`(() => {
+            const data = new DataTransfer();
+            data.items.add(new File([${JSON.stringify(JSON.stringify(exported))}], 'environments.json'));
+            data.items.add(new File(['{"template":"test","public":true,"node":"old","members":[{"name":"a","node":"old"}]}'], 'env.raw.json'));
+            data.items.add(new File(['{'], 'broken.json'));
+            data.items.add(new File(['{"project":{"url":"https://user:pass@example.org/app"}}'], 'unsafe.json'));
+            const input = document.querySelector('#env-import-input');
+            input.files = data.files;
+            input.dispatchEvent(new Event('change'));
+        })()`);
+        await waitFor("$('#env-import-files [data-import-row]').length === 5");
+        await check("local JSON import previews valid definitions and rejects invalid or sensitive files", `
+            $('[data-import-check]:checked').length === 3 &&
+            $('#env-import-check-3:disabled,#env-import-check-4:disabled').length === 2 &&
+            $('#env-import-files').text().includes('env.other.json') && !$('#env-import-files').text().includes('user:pass')`);
+        assert.equal(imported().length, 4);
+        await evaluate("$('#env-import-prefix').val('copy-').trigger('input')");
+        await click("#env-import-modal [type=submit]");
+        await waitFor("!$('#env-import-modal').length && $('#table-body tr[data-name=shared]').length");
+        assert.deepEqual(imported().slice(4), [
+            ...exported.map(item => ({...item, name: "copy-" + item.name})),
+            {name: "copy-raw", parameters: {template: "test", members: [{name: "a"}]}},
+        ]);
+        assert.equal(count(requests, "POST", "/deployments"), 0);
+        console.log("PASS local JSON round trip preserves Git sources and overrides without deploying");
         await click("#create");
         await waitFor("$('#create-modal.show #create-env-project-node:enabled option').length === 3");
         await click("#create-env-steps [data-step='1']");
@@ -4683,6 +4726,12 @@ checks: try {
         await waitFor(`$('#table-body a[href="#/environments/shared"]').length === 1`);
         await click('#table-body a[href="#/environments/shared"]');
         await waitFor("$('#env-actions [data-action=deploy]').length");
+        await check("the detail export action is labelled Export parameters",
+            "$('#env-actions [data-action=export]').text().trim() === 'Export parameters'");
+        await click("#env-actions [data-action=export]");
+        const singleFile = resolve(profile, "downloads", "env.shared.json");
+        await waitRequests(() => existsSync(singleFile), "single environment export");
+        assert.deepEqual(JSON.parse(await readFile(singleFile, "utf8")), sharedDraft);
         assert.equal(count(requests, "GET", "/envs/shared/deployments"), 0);
         await check("public parameters show their own visibility without deployments", `
             $('#env-parameters .badge').text() === 'Public' && $('#env-actions [data-action=visibility]').length &&
@@ -5146,7 +5195,8 @@ checks: try {
         await send("Page.navigate", {url: new URL("/guest#/environments/shared", url).href}, sessionId);
         await waitFor("$('#env-title').text() === 'shared' && $('#env-parameter-instances').length");
         await check("guests can deploy and clone another owner's public parameters without managing them", `
-            $('#env-actions [data-action]').length === 2 && $('#env-actions [data-action=deploy]').is(':visible') &&
+            $('#env-actions [data-action]').length === 3 && $('#env-actions [data-action=export]').is(':visible') &&
+            $('#env-actions [data-action=deploy]').is(':visible') &&
             $('#env-actions [data-action=clone]').is(':visible')`);
         await openPlacement();
         await check("guest deployment from public parameters starts private", `
@@ -5423,20 +5473,32 @@ checks: try {
         $('.ol-overview > div:contains("Current bridge address") strong').text() === '192.168.231.1/24' &&
         !$('.ol-overview').prev().text().includes('192.168.231.1/24')`);
     await checkAccessButtons("#openlan");
+    olCurrent.bridgeAddress = "169.254.169.254/32";
     await click("#ol-edit");
     await waitFor("$('#ol-url').val() === 'https://127.0.0.1:10000'");
     await check("connection settings identify polar without disclosing stored credentials", `
         $('#ol-token').val() === '' && $('#ol-token').attr('type') === 'password' &&
-        $('#ol-access-fields').text().includes('polar') && $('#ol-access-fields code').text() === '192.168.231.1/24' &&
-        $('#ol-access-fields').text().includes('169.254.169.254/32')`);
-    await evaluate("$('#ol-token').val('test.replace')");
+        $('#ol-access-fields').text().includes('polar') && $('#ol-current-bridge:visible code').text() === '169.254.169.254/32' &&
+        !$('#ol-access-fields').text().includes('192.168.231.1/24') && !$('#ol-create-box:visible').length`);
+    await evaluate("$('#ol-url').val('https://switch.example.org:10000').trigger('input')");
+    await check("a URL-only change explains token reuse", "$('#ol-reuse-token:visible').length === 1 && !$('#ol-token').prop('required')");
+    await click("#ol-test");
+    await waitFor("$('#ol-feedback').text().includes('Connected to polar')");
+    assert.deepEqual(JSON.parse(requests.findLast(r => r.path.endsWith("/openlan/connection/test")).body),
+        {url: "https://switch.example.org:10000", token: "", ca: "", insecure: false});
+    await evaluate("$('#ol-token').val('test.replace').trigger('input')");
+    await check("an explicit replacement clears the reuse notice", "!$('#ol-reuse-token:visible').length");
+    await check("editing connection details clears the previous bridge", "!$('#ol-current-bridge:visible').length");
     olMissing = true;
     await click("#ol-test");
     await waitFor("$('#ol-create').is(':visible')");
+    await check("only a missing network offers the creation address",
+        "!$('#ol-current-bridge:visible').length && $('#ol-create').text().includes('192.168.231.1/24')");
     assert.equal(count(requests, "POST", "/connection/create"), 0);
     await checkAccessButtons("#ol-connection");
     await click("#ol-create");
     await waitFor("$('#ol-feedback').text().includes('Network created')");
+    await check("the created network shows its verified bridge", "$('#ol-current-bridge:visible code').text() === '192.168.231.1/24'");
     await click("#ol-save");
     await waitFor("!$('#ol-connection').length && $('#ol-form input:checked').length === 2");
     assert.equal(JSON.parse(requests.findLast(r => r.method === "PUT" && r.path.endsWith("/openlan/connection")).body).token, "test.replace");
@@ -5603,6 +5665,8 @@ checks: try {
     assert.equal(count(requests, "GET", "/cluster/openlan/lease"), leaseRequests);
     await click("#access-edit");
     await waitFor("$('#ol-url').val() === 'https://127.0.0.1:10000'");
+    await check("unavailable settings show neither a stale bridge nor creation actions",
+        "!$('#ol-current-bridge:visible,#ol-create-box:visible').length && $('#ol-test').is(':enabled')");
     await evaluate("$('#ol-token').val('test.setup')");
     await click("#ol-save");
     await waitFor("!$('#ol-connection').length && $('#access-console:visible').length && $('#access-lease time').length");

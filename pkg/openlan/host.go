@@ -30,7 +30,31 @@ func loadHostPolicy(dir string) (*HostPolicy, error) {
 		return nil, errors.New("missing host OpenLAN policy")
 	}
 	p := HostPolicy{Bridge: netip.MustParsePrefix(DefaultBridge)}
-	if json.Unmarshal(data, &p) != nil || !p.Listen.Addr().Is4() || !p.Listen.Addr().IsGlobalUnicast() ||
+	if json.Unmarshal(data, &p) != nil {
+		return nil, errors.New("invalid host OpenLAN policy")
+	}
+	return p.validate()
+}
+
+// Resolve only Switch-owned addresses on a copy. The mounted policy still
+// controls node prefixes, remote next hops and permitted host bindings.
+func (p HostPolicy) forNetwork(state State) (*HostPolicy, error) {
+	bridge, err := netip.ParsePrefix(state.BridgeAddress)
+	if err != nil || !validBridge(bridge) {
+		return nil, errors.New("invalid OpenLAN bridge address")
+	}
+	p.Bridge = bridge
+	if state.OpenVPN != nil {
+		p.VPN, err = netip.ParsePrefix(state.OpenVPN.Subnet)
+		if err != nil {
+			return nil, errors.New("invalid OpenVPN subnet")
+		}
+	}
+	return p.validate()
+}
+
+func (p *HostPolicy) validate() (*HostPolicy, error) {
+	if !p.Listen.Addr().Is4() || !p.Listen.Addr().IsGlobalUnicast() ||
 		p.Listen.Port() < 1024 || !validBridge(p.Bridge) ||
 		!p.VPN.Addr().Is4() || !p.VPN.Addr().IsPrivate() || p.VPN != p.VPN.Masked() ||
 		p.VPN.Bits() < 16 || p.VPN.Bits() > 28 || p.Bridge.Overlaps(p.VPN) ||
@@ -65,11 +89,10 @@ func loadHostPolicy(dir string) (*HostPolicy, error) {
 			}
 		}
 	}
-	return &p, nil
+	return p, nil
 }
 
-// Preserve explicitly pinned private bridges on existing installations. The
-// only permitted link-local bridge is the dedicated single-host default.
+// The only permitted link-local bridge is the dedicated single-host default.
 func validBridge(p netip.Prefix) bool {
 	return p.String() == DefaultBridge || (p.Addr().Is4() && p.Addr().IsPrivate() &&
 		p.Bits() >= 16 && p.Bits() <= 30 && p.Masked().Addr() != p.Addr())

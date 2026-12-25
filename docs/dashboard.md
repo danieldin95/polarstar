@@ -1003,15 +1003,19 @@ selected. Use **← Networks** to return to the list. Check the VPN listener, cu
 mode and published routes. Select all nodes whose routes should be published and click **Apply**. Clients may need to
 reconnect. Disabling OpenVPN withdraws all routes on the dedicated network.
 New networks use `snat=openvpn` by default. Host mode locks the pool, next hops
-and SNAT selector. Manage firewall rules and SSH grants in OpenLAN. See the
+and SNAT selector. Refresh after changing the bridge or VPN pool in OpenLAN.
+Local routes use the current bridge IP. Manage firewall rules and SSH grants in OpenLAN. See the
 [deployment guide (Chinese)](openlan.md).
 
 The management page shows the OpenLAN network `polar`. Open
 **Connection settings** to test and save the HTTPS URL, token and optional CA.
-Leave the token blank to keep it. Re-enter the token if you change the URL or CA or enable **Insecure**.
-If the test confirms that `polar` is missing, create it there and then select
-**Create OpenVPN**. New networks default to a single bridge address,
-`169.254.169.254/32`. Existing networks keep their configured address.
+When changing only the URL, leave the token blank to reuse it. Check that you trust
+the new address before testing or saving. Re-enter the token if you change the CA or enable **Insecure**.
+Opening **Connection settings** checks the current bridge address of `polar`.
+You can still edit settings if the check fails. The create button and proposed
+bridge address appear only when OpenLAN confirms that the network is missing.
+The default is `169.254.169.254/32`. Host mode can override it with `bridge` in
+`host.json`. After creation, save the connection and select **Create OpenVPN**.
 The TCP listener accepts `IPv4:port` or `:1194` for all
 IPv4 interfaces. Ports range from 1024 to 65535.
 
@@ -1154,7 +1158,21 @@ choose a deployment node, the wizard checks its catalog for the selected templat
 image and deploy keys. Login public keys are copied into the VM, so their source
 nodes do not restrict placement.
 
-In **Environment Parameters**, choose **Import from Git**. Enter an HTTPS
+In **Environment Parameters**, select one or more rows and choose **Export parameters**.
+You can also export one definition from its detail page. The browser saves a
+single definition as `env.<name>.json` or an array as `environments.json`.
+Each entry contains `name`, `parameters` and an optional Git manifest `source`.
+Exports include deploy key names and SSH public keys. They omit catalog secrets,
+ownership, visibility, node assignments and allocated VNIs. Review repository URLs,
+labels and post-create commands before sharing.
+
+Choose **Import → Choose JSON files** to load these files or individual `env.json`
+manifests. Each batch supports up to 1,000 definitions and 16 MiB. Review selections
+and key references, rename entries or set a prefix, then choose **Import Selected**.
+Imports create private definitions without deploying. Name conflicts can be renamed
+and retried. Entries with a `source` still read that Git manifest at deployment time.
+
+To import from Git, choose **Import** and enter an HTTPS
 repository URL and an optional branch or tag, then select **Scan Repository**.
 PolarStar lists `env.json` and `env.<project>.json` in the repository root.
 It skips subdirectories and symbolic links. Check one or more

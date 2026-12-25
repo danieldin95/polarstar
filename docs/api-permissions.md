@@ -235,7 +235,7 @@ Dashboard 将编辑后的完整 `defaults` 作为 `parameters` 提交，携带�
 可用 `overrides.node` 指定默认节点，或用 `memberNodes` 按实例名选择节点，例如 `{"db":"node-a","web":"node-b"}`。
 指定节点不会替换原有实例参数。
 环境参数与项目部署各自保存顶层布尔字段 `public` 和可选的单个账号名 `sharedTo`，默认私有且不共享。
-复制参数、从 Git 导入和新建部署均不继承来源的可见性。替换参数时同时省略两个字段会保留原来的可见性。
+复制参数、从 Git 或本地 JSON 导入和新建部署均不继承来源的可见性。替换参数时同时省略两个字段会保留原来的可见性。
 单独修改可见性时，提交 `{"public":false,"sharedTo":"bob"}` 可授予一个账号只读权限。
 提交 `{"public":false}` 撤销共享，`{"public":true}` 公开并清除接收者。以下操作不增加参数版本。
 参见[资源可见性与定向共享](visibility.md)。
@@ -501,8 +501,8 @@ Guest 无法查看控制台、连接设置和发布路由，资源范围的 Toke
 | 接口 | 操作 |
 | --- | --- |
 | `GET /connection` | 查看 HTTPS 地址、网络名称、网桥地址、凭据来源及 `insecure` 状态。首次手动配置只需 URL 和 Token，CA 可选。不会返回密钥或证书内容 |
-| `POST /connection/test` | 验证候选连接，不写入配置。与保存和创建接口一样，支持远程 HTTPS 地址和可选的 `ca`、`insecure` |
-| `PUT /connection` | 验证后保存连接。默认校验证书，`insecure=true` 跳过校验。修改 URL、CA 或开启 `insecure` 须重新传入 Token。传 `{"reset":true}` 恢复部署配置 |
+| `POST /connection/test` | 验证候选连接，不写入配置。与保存和创建接口一样，仅修改 URL 时省略或留空 `token` 会向新地址发送当前 Token |
+| `PUT /connection` | 验证后保存连接。默认校验证书，`insecure=true` 跳过校验。仅修改 URL 可沿用 Token。更换 CA 或开启 `insecure` 须重新传入 Token。传 `{"reset":true}` 恢复部署配置 |
 | `POST /connection/create` | 确认缺失后创建专用网络，默认网桥 `169.254.169.254/32`，开启 `snat=openvpn`。可选的 `createToken` 仅本次使用 |
 | `GET /lease` | 只查询当前登录名对应的 `用户名@polar`，返回 `account`、`exists`、`expired` 和可选的 RFC 3339 时间 `leaseTime`。账户存在时返回 `client.state`（`online`、`offline` 或 `unknown`），在线时可含 VPN 地址 `client.address` 和 RFC 3339 登录时间 `client.connectedAt`。可续期时 `renewal` 提供 `baseDate`、`defaultDate`、`maxDate` |
 | `POST /lease/renew` | 提交查询到的 `leaseTime` 和 `renewDate`（`YYYY-MM-DD`）。日期必须晚于基准日，最远为今天后 365 天，越界返回 `422`。默认日期顺延 7 天并受上限约束。账户缺失或租期已变化返回 `409 openlan_lease_changed` |

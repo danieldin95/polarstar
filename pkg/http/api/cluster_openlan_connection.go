@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/danieldin95/lightstar/pkg/openlan"
 	"github.com/danieldin95/lightstar/pkg/service"
@@ -52,13 +53,27 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 			ErrorJson(w, 503, "openlan_unavailable", "host mode requires a mounted OpenLAN policy")
 			return
 		}
-		bridge, err := openlan.BridgeAddress(dir, gateway)
+		createBridge, err := openlan.BridgeAddress(dir, gateway)
 		if err != nil {
 			ErrorJson(w, 503, "openlan_unavailable", err.Error())
 			return
 		}
-		ResponseJson(w, map[string]any{"url": currentURL, "defaultURL": defaultURL, "network": "polar", "bridge": bridge,
-			"manual": dir == "", "insecure": settings.Insecure, "custom": settings != (service.OpenLANConnection{}), "customCA": settings.CA != ""})
+		info := map[string]any{"url": currentURL, "defaultURL": defaultURL, "network": "polar", "createBridge": createBridge,
+			"manual": dir == "", "insecure": settings.Insecure, "custom": settings != (service.OpenLANConnection{}), "customCA": settings.CA != ""}
+		// Settings must remain editable even if the saved connection fails.
+		// Only a confirmed missing network should offer creation.
+		if client, err := openLANClient(settings); err == nil {
+			defer client.Close()
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			state, err := client.Read(ctx)
+			if err == nil {
+				info["bridge"] = state.BridgeAddress
+			} else if errors.Is(err, openlan.ErrNetworkMissing) {
+				info["networkMissing"] = true
+			}
+		}
+		ResponseJson(w, info)
 		return
 	}
 	var body openLANConnectionRequest
@@ -79,12 +94,12 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		token := strings.TrimSpace(body.Token)
 		ca := strings.TrimSpace(body.CA)
-		insecure := settings.Insecure && endpoint == currentURL
+		insecure := settings.Insecure
 		if body.Insecure != nil {
 			insecure = *body.Insecure
 		}
-		if (endpoint != currentURL || (ca != "" && ca != settings.CA) || (insecure && !settings.Insecure)) && token == "" {
-			ErrorJson(w, 422, "openlan_token_required", "re-enter the token when changing the endpoint or CA or enabling Insecure")
+		if token == "" && ((ca != "" && ca != settings.CA) || (insecure && !settings.Insecure)) {
+			ErrorJson(w, 422, "openlan_token_required", "re-enter the token when changing the CA or enabling Insecure")
 			return
 		}
 		if ca != "" {
@@ -97,8 +112,10 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 		if token != "" {
 			settings.Token = token
 		}
-		if endpoint != defaultURL || settings.Token != "" || settings.CA != "" {
-			settings.URL = endpoint
+		settings.URL = endpoint
+		if endpoint == defaultURL && settings.Token == "" && settings.CA == "" {
+			// Returning to the mounted URL must clear a previous URL-only override.
+			settings.URL = ""
 		}
 		settings.Insecure = insecure
 		settings.Manual = dir == ""
@@ -111,14 +128,14 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(r.Context(), clusterWriteTimeout)
 	defer cancel()
-	_, err = client.Read(ctx)
+	state, err := client.Read(ctx)
 	if create {
 		if err == nil {
 			ErrorJson(w, 409, "openlan_exists", "polar already exists")
 			return
 		}
 		if errors.Is(err, openlan.ErrNetworkMissing) {
-			err = client.CreateNetwork(ctx, strings.TrimSpace(body.CreateToken))
+			state, err = client.CreateNetwork(ctx, strings.TrimSpace(body.CreateToken))
 		}
 	}
 	if errors.Is(err, openlan.ErrNetworkMissing) {
@@ -135,5 +152,5 @@ func (Cluster) OpenLANConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ResponseJson(w, map[string]bool{"connected": true})
+	ResponseJson(w, map[string]any{"connected": true, "bridge": state.BridgeAddress})
 }

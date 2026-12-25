@@ -87,7 +87,7 @@ export class Networks extends PolarStarPage {
                 </div>
               </section>`, {configurable, guestAccess: this.guestAccess})).insertBefore(this.id("#page-card"));
             this.access.find("#access-edit").on("click", () =>
-                editOpenLAN(this, () => this.refresh(), this.missingNetwork));
+                editOpenLAN(this, () => this.refresh()));
         }
         super.loading();
         if (!this.writer) {
@@ -563,7 +563,6 @@ export class Networks extends PolarStarPage {
         if (!this.access || document.documentElement.dataset.openlanEnabled !== "true") return;
         const status = this.access.find("#access-status");
         const seq = this.seq;
-        this.missingNetwork = false;
         const setup = this.access.find("#access-setup").prop("hidden", true);
         const consoleLink = this.access.find("#access-console").prop("hidden", true).removeAttr("href");
         status.addClass("d-flex").prop("hidden", false).text(I18N.i("loading"));
@@ -612,7 +611,6 @@ export class Networks extends PolarStarPage {
             if (!this.alive || seq !== this.seq) return;
             const code = e.responseJSON?.error?.code;
             const missing = code === "openlan_network_missing";
-            this.missingNetwork = missing;
             if (e.status === 404 && !missing) {
                 status.removeClass("d-flex").prop("hidden", true);
                 setup.prop("hidden", false);

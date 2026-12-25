@@ -251,6 +251,13 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 }
 
 func (c *Client) Read(ctx context.Context) (State, error) {
+	state, _, err := c.ReadNetwork(ctx)
+	return state, err
+}
+
+// ReadNetwork returns a client scoped to this snapshot for planning. It shares
+// the original transport and leaves the configured creation defaults intact.
+func (c Client) ReadNetwork(ctx context.Context) (State, *Client, error) {
 	var doc struct {
 		Name   string `json:"name"`
 		Config *struct {
@@ -261,16 +268,20 @@ func (c *Client) Read(ctx context.Context) (State, error) {
 		} `json:"config"`
 	}
 	if err := c.request(ctx, "GET", "", nil, &doc); err != nil {
-		return State{}, err
+		return State{}, nil, err
 	}
 	if doc.Name != "polar" || doc.Config == nil || doc.Config.SNAT == "" {
-		return State{}, errors.New("invalid OpenLAN polar network")
-	}
-	if c.host != nil && doc.Config.Bridge.Address != c.host.Bridge.String() {
-		return State{}, errors.New("OpenLAN polar bridge does not match host policy")
+		return State{}, nil, errors.New("invalid OpenLAN polar network")
 	}
 	doc.Config.State.BridgeAddress = doc.Config.Bridge.Address
-	return doc.Config.State, nil
+	if c.host != nil {
+		policy, err := c.host.forNetwork(doc.Config.State)
+		if err != nil {
+			return State{}, nil, err
+		}
+		c.host = policy
+	}
+	return doc.Config.State, &c, nil
 }
 
 // Plan is the complete desired configuration of the dedicated network.
@@ -360,12 +371,24 @@ type Preview struct {
 // Preview rechecks the switch before a write. Include the resolved prefixes
 // so a private network change since confirmation also invalidates the plan.
 func (c *Client) Preview(ctx context.Context, want State) (Preview, error) {
-	have, err := c.Read(ctx)
+	have, live, err := c.ReadNetwork(ctx)
 	if err != nil {
 		return Preview{}, err
 	}
-	if c.host != nil && have.OpenVPN != nil && (have.OpenVPN.Subnet != c.host.VPN.String() || have.OpenVPN.Protocol != "tcp" || c.validateListener(have.OpenVPN.Listen) != nil) {
-		return Preview{}, errors.New("existing OpenVPN listener does not match host policy")
+	if live.host != nil {
+		if have.OpenVPN != nil && (have.OpenVPN.Protocol != "tcp" || live.validateListener(have.OpenVPN.Listen) != nil) {
+			return Preview{}, errors.New("existing OpenVPN listener does not match host policy")
+		}
+		// A Switch edit between planning and applying must not restore a
+		// stale pool or the former bridge IP used for a local route.
+		if want.OpenVPN != nil && want.OpenVPN.Subnet != live.host.VPN.String() {
+			return Preview{}, ErrPlanChanged
+		}
+		for _, route := range want.Routes {
+			if route.NextHop == "" || route.NextHop != live.nextHop(route.Prefix) {
+				return Preview{}, ErrPlanChanged
+			}
+		}
 	}
 	if want.OpenVPN != nil {
 		if err := c.validateListener(want.OpenVPN.Listen); err != nil {
@@ -386,7 +409,7 @@ func (c *Client) Preview(ctx context.Context, want State) (Preview, error) {
 	}
 	for _, r := range have.Routes {
 		p, e := netip.ParsePrefix(r.Prefix)
-		if e != nil || !p.Addr().Is4() || !p.Addr().IsPrivate() || p.Bits() < 16 || r.NextHop == "" || r.NextHop != c.nextHop(r.Prefix) || r.FindHop != "" || r.Metric != 600 {
+		if e != nil || !p.Addr().Is4() || !p.Addr().IsPrivate() || p.Bits() < 16 || r.NextHop == "" || r.NextHop != live.nextHop(r.Prefix) || r.FindHop != "" || r.Metric != 600 {
 			return Preview{}, errors.New("unmanaged route on OpenLAN polar network")
 		}
 	}

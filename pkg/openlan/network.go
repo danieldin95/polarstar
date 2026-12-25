@@ -24,19 +24,19 @@ func BridgeAddress(dir, gateway string) (string, error) {
 
 // CreateNetwork creates only the dedicated polar network. A global token, if
 // required by the switch, is used just for this operation and never stored.
-func (c *Client) CreateNetwork(ctx context.Context, createToken string) error {
+func (c *Client) CreateNetwork(ctx context.Context, createToken string) (State, error) {
 	creator := *c
 	if createToken != "" {
 		if strings.ContainsAny(createToken, " \t\r\n") {
-			return errors.New("invalid creation token")
+			return State{}, errors.New("invalid creation token")
 		}
 		creator.token = createToken
 	}
 	if _, err := creator.Read(ctx); !errors.Is(err, ErrNetworkMissing) {
 		if err != nil {
-			return err
+			return State{}, err
 		}
-		return errors.New("OpenLAN network polar already exists")
+		return State{}, errors.New("OpenLAN network polar already exists")
 	}
 	bridge := DefaultBridge
 	if c.host != nil {
@@ -46,17 +46,17 @@ func (c *Client) CreateNetwork(ctx context.Context, createToken string) error {
 		"name": "polar", "provider": "openlan", "bridge": map[string]string{"address": bridge}, "snat": DefaultSNAT,
 	}}
 	if err := creator.do(ctx, "POST", "/api/network", body, nil); err != nil {
-		return err
+		return State{}, err
 	}
 	if err := creator.request(ctx, "PUT", "", nil, nil); err != nil {
-		return err
+		return State{}, err
 	}
 	state, err := c.Read(ctx)
 	if err != nil {
-		return err
+		return State{}, err
 	}
 	if state.SNAT != DefaultSNAT {
-		return errors.New("OpenLAN polar network did not enable OpenVPN SNAT")
+		return State{}, errors.New("OpenLAN polar network did not enable OpenVPN SNAT")
 	}
-	return nil
+	return state, nil
 }

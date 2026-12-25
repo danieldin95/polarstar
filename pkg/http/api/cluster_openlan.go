@@ -50,9 +50,10 @@ func (Cluster) OpenLAN(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), clusterWriteTimeout)
 	defer cancel()
 	var state openlan.State
-	if r.Method == "GET" {
-		state, err = client.Read(ctx)
-	} else {
+	if r.Method == http.MethodGet || client.HostPolicy() != nil {
+		state, client, err = client.ReadNetwork(ctx)
+	}
+	if err == nil && r.Method != http.MethodGet {
 		var body openLANRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		dec.DisallowUnknownFields()
@@ -82,6 +83,10 @@ func (Cluster) OpenLAN(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Method == http.MethodPost {
 			preview, previewErr := client.Preview(ctx, plan)
+			if errors.Is(previewErr, openlan.ErrPlanChanged) {
+				ErrorJson(w, 409, "openlan_changed", previewErr.Error())
+				return
+			}
 			if previewErr != nil {
 				ErrorJson(w, 502, "openlan_error", previewErr.Error())
 				return
@@ -243,7 +248,10 @@ func (Cluster) OpenLANProfile(w http.ResponseWriter, r *http.Request) {
 			issue = client.IssueCompatibleProfile
 			contentType, filename = "application/zip", "polar.zip"
 		}
-		profile, err := issue(ctx, user.Name, os.Getenv("POLARSTAR_OPENLAN_PUBLIC"))
+		// Use the manager's request host without its HTTPS port. A reverse
+		// proxy should preserve Host rather than relying on forwarded headers.
+		polarHost := (&url.URL{Host: r.Host}).Hostname()
+		profile, err := issue(ctx, user.Name, os.Getenv("POLARSTAR_OPENLAN_PUBLIC"), polarHost)
 		if err != nil {
 			ErrorJson(w, 502, "openlan_profile_error", err.Error())
 			return
@@ -299,8 +307,9 @@ func RunHostOpenLAN(op string) (openlan.State, error) {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), clusterWriteTimeout)
 	defer cancel()
-	if op == "status" {
-		return client.Read(ctx)
+	state, client, err := client.ReadNetwork(ctx)
+	if err != nil || op == "status" {
+		return state, err
 	}
 	policy := client.HostPolicy()
 	if policy == nil || (op != "plan" && op != "apply") {

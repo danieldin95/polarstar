@@ -336,6 +336,7 @@ func TestOpenLANAuthRotationAndFailedReadback(t *testing.T) {
 
 func TestOpenLANConnectionSettings(t *testing.T) {
 	missing := true
+	unavailable := false
 	creates := 0
 	password, _ := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		token := r.Header.Get("Authorization")
@@ -345,11 +346,15 @@ func TestOpenLANConnectionSettings(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/network/polar":
+			if unavailable {
+				http.Error(w, "offline", 502)
+				return
+			}
 			if missing {
 				http.Error(w, "polar", 404)
 				return
 			}
-			writeTestJSON(t, w, map[string]any{"name": "polar", "config": map[string]string{"snat": "openvpn"}})
+			io.WriteString(w, `{"name":"polar","config":{"snat":"openvpn","bridge":{"address":"169.254.169.254/32"}}}`)
 		case "POST /api/network":
 			b, _ := io.ReadAll(r.Body)
 			if token != "Bearer create-secret" || !strings.Contains(string(b), `"snat":"openvpn"`) ||
@@ -377,16 +382,26 @@ func TestOpenLANConnectionSettings(t *testing.T) {
 		return data
 	}
 	url := os.Getenv("POLARSTAR_OPENLAN_URL")
-	if !strings.Contains(call("GET", "", "", 200), url) {
-		t.Error("missing URL")
+	info := call("GET", "", "", 200)
+	if !strings.Contains(info, url) || !strings.Contains(info, `"networkMissing":true`) || strings.Contains(info, `"bridge":`) {
+		t.Error("missing network should only offer creation", info)
 	}
+	unavailable = true
+	info = call("GET", "", "", 200)
+	if strings.Contains(info, "networkMissing") || strings.Contains(info, `"bridge":`) {
+		t.Error("failed probe should not claim a missing network or show an address", info)
+	}
+	unavailable = false
 	desired := `{"url":"` + url + `","token":"fresh-secret"}`
 	call("POST", "/test", desired, 422)
 	call("PUT", "", desired, 422)
 	if creates != 0 {
 		t.Fatal("implicit create")
 	}
-	call("POST", "/create", strings.TrimSuffix(desired, "}")+`,"createToken":"create-secret"}`, 200)
+	created := call("POST", "/create", strings.TrimSuffix(desired, "}")+`,"createToken":"create-secret"}`, 200)
+	if !strings.Contains(created, `"bridge":"169.254.169.254/32"`) {
+		t.Error("missing bridge readback", created)
+	}
 	call("POST", "/create", desired, 409)
 	if creates != 1 {
 		t.Fatal(creates)
@@ -401,10 +416,9 @@ func TestOpenLANConnectionSettings(t *testing.T) {
 	call("GET", "", "", 200)
 	call("PUT", "", `{"url":"`+url+`","token":"invalid-secret"}`, 502)
 	call("PUT", "", `{"url":"http://example.org","token":"fresh-secret"}`, 422)
-	if !strings.Contains(call("PUT", "", `{"url":"https://example.org"}`, 422), "openlan_token_required") {
-		t.Fatal("remote endpoint must require a fresh token")
+	if !strings.Contains(call("PUT", "", `{"url":"https://127.0.0.1:9999","insecure":true}`, 422), "openlan_token_required") {
+		t.Fatal("enabling Insecure must require a fresh token")
 	}
-	call("PUT", "", `{"url":"https://127.0.0.1:9999"}`, 422)
 	call("PUT", "", `{"url":"`+url+`","ca":"other"}`, 422)
 	call("PUT", "", `{"url":"`+url+`","token":""}`, 200)
 	got, err := registry.OpenLANConnection()
@@ -420,6 +434,133 @@ func TestOpenLANConnectionSettings(t *testing.T) {
 		w := serveAPI(router, basicRequest(tc.method, openLANURL+"/connection"+tc.path, "bob", "bob-secret", desired))
 		if w.Code != 403 {
 			t.Errorf("guest %s %s: %d", tc.method, tc.path, w.Code)
+		}
+	}
+}
+
+func TestOpenLANChangeURLKeepToken(t *testing.T) {
+	for _, source := range []string{"mounted", "saved"} {
+		t.Run(source, func(t *testing.T) {
+			want := "test.credential"
+			if source == "saved" {
+				want = "saved-token"
+			}
+			accept := true
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/api/network/polar" || r.Header.Get("Authorization") != "Bearer "+want {
+					t.Error("wrong request or token source")
+				}
+				if !accept {
+					http.Error(w, "access denied", 401)
+					return
+				}
+				io.WriteString(w, `{"name":"polar","config":{"snat":"openvpn"}}`)
+			}
+			password, dir := openLANFixture(t, handler)
+			original := os.Getenv("POLARSTAR_OPENLAN_URL")
+			next := httptest.NewTLSServer(http.HandlerFunc(handler))
+			defer next.Close()
+			registry := service.SERVICE.Cluster
+			if source == "saved" {
+				ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("POLARSTAR_OPENLAN_DIR", "")
+				t.Setenv("POLARSTAR_OPENLAN_URL", "")
+				err = registry.SaveOpenLANConnection(service.OpenLANConnection{Manual: true, URL: original, Token: want, CA: string(ca)})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			router := federationRouter()
+			call := func(method, suffix, body string, code int) {
+				t.Helper()
+				w := serveAPI(router, basicRequest(method, openLANURL+"/connection"+suffix, "admin", password, body))
+				if w.Code != code || strings.Contains(w.Body.String(), want) {
+					t.Fatalf("unexpected response or exposed token, status %d", w.Code)
+				}
+			}
+			before, err := registry.OpenLANConnection()
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(expected service.OpenLANConnection) {
+				t.Helper()
+				if got, err := registry.OpenLANConnection(); err != nil || got != expected {
+					t.Fatal("unexpected saved URL or credential change", err)
+				}
+			}
+			body := `{"url":"` + next.URL + `","token":"  "}`
+			call("POST", "/test", body, 200)
+			check(before)
+			accept = false
+			call("PUT", "", body, 502)
+			check(before)
+			accept = true
+			call("PUT", "", `{"url":"`+next.URL+`"}`, 200)
+			changed := before
+			changed.URL = next.URL
+			check(changed)
+			call("PUT", "", `{"url":"`+original+`","token":""}`, 200)
+			check(before)
+		})
+	}
+}
+
+func TestOpenLANHostNetworkRefresh(t *testing.T) {
+	bridge, pool := "169.254.169.254/32", "192.168.232.0/24"
+	password, dir := openLANFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/network/polar" {
+			t.Errorf("unexpected switch request %s %s", r.Method, r.URL.Path)
+			return
+		}
+		hop, _, _ := strings.Cut(bridge, "/")
+		writeTestJSON(t, w, map[string]any{"name": "polar", "config": map[string]any{
+			"bridge": map[string]string{"address": bridge}, "snat": "openvpn",
+			"openvpn": map[string]string{"subnet": pool, "protocol": "tcp", "state": "running", "listen": "0.0.0.0:1194"},
+			"routes":  []map[string]any{{"prefix": "10.88.0.0/26", "nexthop": hop, "metric": 600}},
+		}})
+	})
+	t.Setenv("POLARSTAR_OPENLAN_GATEWAY", "host")
+	const policy = `{"bridge":"192.168.231.1/24","listen":"100.100.5.254:1194","vpn":"192.168.232.0/24",
+		"nodes":{"a":{"prefix":"10.88.0.0/26","nexthop":"local"},"b":{"prefix":"10.88.0.64/26","nexthop":"100.100.5.250"}}}`
+	if err := os.WriteFile(filepath.Join(dir, "host.json"), []byte(policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture's loopback certificate does not include the Switch's localhost SAN.
+	if err := service.SERVICE.Cluster.SaveOpenLANConnection(service.OpenLANConnection{Insecure: true}); err != nil {
+		t.Fatal(err)
+	}
+	router := federationRouter()
+	for _, next := range []struct{ bridge, pool string }{
+		{bridge, pool}, {"10.94.0.1/24", "10.95.0.0/24"},
+	} {
+		bridge, pool = next.bridge, next.pool
+		settings := serveAPI(router, basicRequest("GET", openLANURL+"/connection", "admin", password, ""))
+		var info struct{ Bridge, CreateBridge string }
+		if settings.Code != 200 || json.Unmarshal(settings.Body.Bytes(), &info) != nil ||
+			info.Bridge != bridge || info.CreateBridge != "192.168.231.1/24" {
+			t.Fatalf("connection settings mixed up live and creation addresses: %s", settings.Body)
+		}
+		w := serveAPI(router, basicRequest("GET", openLANURL, "admin", password, ""))
+		var state struct {
+			BridgeAddress string
+			HostPolicy    struct{ Bridge, VPN string }
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &state) != nil || state.BridgeAddress != bridge ||
+			state.HostPolicy.Bridge != bridge || state.HostPolicy.VPN != pool {
+			t.Fatalf("unexpected Access Network state %d %s", w.Code, w.Body)
+		}
+		body := `{"nodes":["a","b"],"snat":"openvpn","listen":":1194","openvpnSubnet":"` + pool + `"}`
+		w = serveAPI(router, basicRequest("POST", openLANURL+"/plan", "admin", password, body))
+		var preview struct {
+			Desired struct{ Routes []struct{ NextHop string } }
+		}
+		hop, _, _ := strings.Cut(bridge, "/")
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || len(preview.Desired.Routes) != 2 ||
+			preview.Desired.Routes[0].NextHop != hop || preview.Desired.Routes[1].NextHop != "100.100.5.250" {
+			t.Fatalf("unexpected host routes %d %s", w.Code, w.Body)
 		}
 	}
 }
@@ -470,10 +611,12 @@ func TestOpenLANProfile(t *testing.T) {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
 	})
-	t.Setenv("POLARSTAR_OPENLAN_PUBLIC", "100.100.5.254:1194")
+	t.Setenv("POLARSTAR_OPENLAN_PUBLIC", "")
 	router := federationRouter()
 	call := func(name, pass string, confirm bool, query string) *httptest.ResponseRecorder {
 		req := basicRequest("POST", openLANURL+"/profile"+query, name, pass, "")
+		req.Host = "polar.example.org:10011"
+		req.Header.Set("X-Forwarded-Host", "untrusted.example.org")
 		if confirm {
 			req.Header.Set("X-PolarStar-Profile", "rotate")
 		}
@@ -534,7 +677,7 @@ func TestOpenLANProfile(t *testing.T) {
 	data := w.Body.String()
 	if w.Code != 200 || rotations != 1 || w.Header().Get("Content-Type") != "application/x-openvpn-profile" ||
 		w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Disposition"), "polar.ovpn") ||
-		!strings.Contains(data, "remote 100.100.5.254 1194") || !strings.Contains(data, "<auth-user-pass>\nadmin@polar\n"+identity["password"]+"\n") ||
+		!strings.Contains(data, "\nremote polar.example.org 1194\n") || !strings.Contains(data, "<auth-user-pass>\nadmin@polar\n"+identity["password"]+"\n") ||
 		!checked || strings.Contains(data, "test.credential") || strings.Contains(data, "/unsafe") {
 		t.Fatal("incorrect or unsafe profile", w.Code)
 	}
@@ -685,7 +828,7 @@ func TestOpenLANGuestAccount(t *testing.T) {
 		t.Fatal("reading an unissued lease should only offer download")
 	}
 	profile := call("POST", "/profile", "")
-	if !strings.Contains(profile, "<auth-user-pass>\nbob@polar\n"+account["password"]+"\n") {
+	if !strings.Contains(profile, "\nremote 192.0.2.1 1194\n") || !strings.Contains(profile, "<auth-user-pass>\nbob@polar\n"+account["password"]+"\n") {
 		t.Fatal("profile does not belong to guest")
 	}
 	data := call("GET", "/lease?account=admin@polar", "")

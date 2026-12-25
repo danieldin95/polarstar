@@ -3,6 +3,77 @@ import {Widget} from "../widget.js";
 import {Alert} from "../../lib/alert.js";
 import {I18N} from "../../lib/i18n.js";
 
+// Keep the original parameter document, including explicit empty arrays. The
+// display model fills defaults and loses the distinction between [] and unset.
+const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const maxBatchBytes = 16 * 1024 * 1024;
+const parameterFields = ["template", "image", "clone", "labels", "links", "project", "sshKeys",
+    "resources", "dataDisks", "members", "networks", "ttl", "expiresAt"];
+
+function portableDefinition(item, fallback = "") {
+    const invalid = () => { throw new Error(I18N.i("invalid environment json")); };
+    if (!isObject(item)) invalid();
+    const raw = Object.hasOwn(item, "parameters") ? item.parameters : item;
+    if (!isObject(raw) || item.spec || item.deployment) invalid();
+    const parameters = structuredClone(Object.fromEntries(parameterFields
+        .filter(key => Object.hasOwn(raw, key)).map(key => [key, raw[key]])));
+    const name = (typeof item.name === "string" && item.name.trim()) || fallback;
+    const draft = {name, parameters};
+    if (item.source != null) {
+        const {url, ref, path} = item.source;
+        if (typeof url !== "string" || !url || typeof path !== "string" || !path ||
+            (ref !== undefined && typeof ref !== "string")) invalid();
+        draft.source = {url, ref, path};
+    } else if (!Object.keys(parameters).length) invalid();
+    for (const [field, omit] of [
+        ["members", ["node", "owner", "instance", "instanceName", "state", "error", "bootstrap"]],
+        ["networks", ["owner", "public", "vni", "segments", "remotes"]],
+    ]) {
+        if (parameters[field] === undefined) continue;
+        if (!Array.isArray(parameters[field])) invalid();
+        for (const entry of parameters[field]) {
+            if (!isObject(entry)) invalid();
+            for (const key of omit) delete entry[key];
+        }
+    }
+    for (const repo of [draft.source, parameters.project, parameters.project?.auto]) {
+        if (repo === undefined) continue;
+        if (!isObject(repo) || (repo.url !== undefined && typeof repo.url !== "string")) invalid();
+        const url = repo.url?.trim() || "";
+        if (/^https?:\/\/[^/]*@|^\w+:\/\/[^/]*:[^/]*@|[?&](?:access_token|token|password)=/i.test(url)) {
+            throw new Error(I18N.i("environment file credentials"));
+        }
+        if (repo.auth) {
+            const {type, secretRef} = repo.auth;
+            repo.auth = {type, secretRef};
+        }
+    }
+    if (/PRIVATE KEY-----|"(password|token|privateKey|accessToken)"\s*:/i.test(JSON.stringify(draft))) {
+        throw new Error(I18N.i("environment file credentials"));
+    }
+    return draft;
+}
+
+export function exportEnvironmentFiles(records, tasks) {
+    if (!records.length) return;
+    try {
+        const drafts = records.map(item => portableDefinition(item));
+        const single = drafts.length === 1;
+        const body = JSON.stringify(single ? drafts[0] : drafts, null, 2) + "\n";
+        const file = new Blob([body], {type: "application/json"});
+        if (file.size > maxBatchBytes) throw new Error(I18N.i("environment file limit"));
+        const link = document.createElement("a");
+        link.download = single ? `env.${drafts[0].name}.json` : "environments.json";
+        link.href = URL.createObjectURL(file);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (err) {
+        Alert.danger(tasks, err.message);
+    }
+}
+
 export class EnvironmentImportWid extends Widget {
     constructor(props) {
         super(props);
@@ -13,12 +84,20 @@ export class EnvironmentImportWid extends Widget {
           <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
             <form class="modal-content">
               <div class="modal-header">
-                <h5 id="env-import-title" class="modal-title">{{'import from git' | i}}</h5>
+                <h5 id="env-import-title" class="modal-title">{{'import environment parameters' | i}}</h5>
                 <button class="close" type="button" data-dismiss="modal" aria-label="{{'cancel' | i}}">&times;</button>
               </div>
               <div class="modal-body">
                 <div data-import-error class="alert alert-danger d-none" role="alert"></div>
                 <fieldset data-import-source>
+                  <div class="mb-3 pb-3 border-bottom">
+                    <button type="button" id="env-import-local" class="btn btn-sm btn-outline-dark">
+                      <i class="bi bi-upload" aria-hidden="true"></i>{{'choose environment json' | i}}
+                    </button>
+                    <input id="env-import-input" type="file" accept=".json,application/json" multiple hidden>
+                    <small class="form-text text-muted">{{'local import hint' | i}}</small>
+                  </div>
+                  <h6>{{'import from git' | i}}</h6>
                   <div class="form-group">
                     <label for="env-import-url">{{'git repository' | i}}</label>
                     <input id="env-import-url" type="url" required pattern="https://.+" class="form-control form-control-sm"
@@ -44,7 +123,7 @@ export class EnvironmentImportWid extends Widget {
                     <small data-import-count aria-live="polite"></small>
                   </div>
                   <div id="env-import-files"></div>
-                  <small class="form-text text-muted">{{'git import review' | i}}</small>
+                  <small class="form-text text-muted" data-import-hint></small>
                 </fieldset>
               </div>
               <div class="modal-footer">
@@ -57,6 +136,13 @@ export class EnvironmentImportWid extends Widget {
         </div>`)).appendTo($(this.id));
         this.error = this.modal.find("[data-import-error]");
         this.source = this.modal.find("[data-import-source]");
+        const input = this.modal.find("#env-import-input");
+        this.modal.find("#env-import-local").on("click", () => input[0].click());
+        input.on("change", () => {
+            const files = Array.from(input[0].files);
+            input.val("");
+            if (files.length) this.run(() => this.readLocal(files));
+        });
         this.review = this.modal.find("[data-import-review]");
         this.prefix = this.modal.find("#env-import-prefix");
         this.prefix.on("input", () => this.eligible().forEach(row => this.previewName(row)));
@@ -138,9 +224,48 @@ export class EnvironmentImportWid extends Widget {
         };
         const {files} = await this.request("importEnvironment", this.repository);
         if (!files.length) throw new Error(I18N.i("no environment files"));
+        this.reviewFiles(files, false);
+    }
+
+    async readLocal(files) {
+        if (files.reduce((sum, file) => sum + file.size, 0) > maxBatchBytes) {
+            throw new Error(I18N.i("environment file limit"));
+        }
+        const rows = [];
+        for (const file of files) {
+            let items;
+            try {
+                const data = JSON.parse(await file.text());
+                items = Array.isArray(data) ? data : [data];
+            } catch {
+                items = [];
+            }
+            if (!items.length) {
+                rows.push({path: file.name, error: I18N.i("invalid environment json")});
+                continue;
+            }
+            if (rows.length + items.length > 1000) throw new Error(I18N.i("environment file limit"));
+            const fallback = file.name.replace(/\.json$/i, "").replace(/^env\./, "");
+            items.forEach((item, i) => {
+                const path = items.length === 1 ? file.name : `${file.name} [${i + 1}]`;
+                try {
+                    const name = items.length === 1 ? fallback : `${fallback}-${i + 1}`;
+                    rows.push({path, draft: portableDefinition(item, name)});
+                } catch (err) {
+                    rows.push({path, error: err.message});
+                }
+            });
+        }
+        this.reviewFiles(rows, true);
+    }
+
+    reviewFiles(files, local) {
+        this.local = local;
+        this.review.find("[data-import-hint]").text(I18N.i(local ? "local import review" : "git import review"));
         this.prefix.val("");
         const list = this.modal.find("#env-import-files").empty();
         this.rows = files.map((file, i) => this.renderFile(list, file, i));
+        if (local) this.eligible().forEach(row => row.check.prop("checked", true));
         list.scrollTop(0);
         this.step(true);
     }
@@ -155,6 +280,7 @@ export class EnvironmentImportWid extends Widget {
               <button type="button" class="btn btn-sm btn-outline-dark" data-import-edit
                   aria-controls="env-import-json-{{index}}" aria-expanded="false">{{'edit' | i}} JSON</button>
               <small data-import-preview hidden class="text-muted"></small>
+              {{if source}}<small class="text-muted text-break" style="grid-column:2/-1">{{source.url}} · {{source.path}} {{source.ref}}</small>{{/if}}
               <textarea id="env-import-json-{{index}}" hidden data-import-json rows="8" spellcheck="false"
                   class="form-control form-control-sm text-monospace" aria-label="{{path}} · JSON"></textarea>
               <div data-import-credentials="project" hidden>
@@ -166,7 +292,7 @@ export class EnvironmentImportWid extends Widget {
                 <select id="import-auto-key-{{index}}" class="form-control form-control-sm"></select>
               </div>
               <small data-import-status role="status" class="text-danger"></small>
-            </fieldset>`, {index, path: file.path})).appendTo(list);
+            </fieldset>`, {index, path: file.path, source: file.draft?.source})).appendTo(list);
         const row = {container, file, check: container.find("[data-import-check]"),
             name: container.find("[data-import-name]"), preview: container.find("[data-import-preview]"),
             editor: container.find("[data-import-json]"),
@@ -263,7 +389,8 @@ export class EnvironmentImportWid extends Widget {
                 } catch {
                     throw new Error(I18N.i("invalid environment json"));
                 }
-                if (!parameters || typeof parameters !== "object" || Array.isArray(parameters) || !Object.keys(parameters).length) {
+                const source = row.file.draft.source;
+                if (!isObject(parameters) || (!source && !Object.keys(parameters).length)) {
                     throw new Error(I18N.i("invalid environment json"));
                 }
                 const project = parameters.project;
@@ -273,9 +400,10 @@ export class EnvironmentImportWid extends Widget {
                     const secretRef = row.container.find(`[data-import-credentials="${id}"] select`).val();
                     if (secretRef) repo.auth = {type: "ssh_deploy_key", secretRef};
                     else if (id === "auto" && project.auth?.secretRef) delete repo.auth;
-                    else throw new Error(I18N.i("ssh deploy key required"));
+                    else if (!source) throw new Error(I18N.i("ssh deploy key required"));
                 }
-                await this.request("createEnvironment", {name, parameters});
+                const draft = {name, parameters, source};
+                await this.request("createEnvironment", this.local ? portableDefinition(draft) : draft);
                 row.name.val(name);
                 row.preview.prop("hidden", true);
                 row.check.prop("checked", false);

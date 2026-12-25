@@ -102,9 +102,11 @@ docker exec "$sw" bash -ec '
 }
 ```
 
-以上示例省略了 `bridge`，采用单地址默认值。对接使用其他地址的已有网络时，
-务必在 `host.json` 顶层增加 `bridge`，值与 Switch 的实际网桥 CIDR 一致。
-`local` 让 OpenLAN 发布本机直连网段，内核保留直连路由。远端填写实际下一跳。
+新建网络时使用 `host.json` 的 `bridge`（省略时为 `169.254.169.254/32`），新建 OpenVPN 时使用 `vpn`。
+已有网络以 Switch 实际网桥和 VPN 地址池为准。在 OpenLAN 后台修改后，刷新「接入网络」即可，
+无需改写 `host.json`。PolarStar 会校验地址范围及其与节点私网、监听地址、远端下一跳的冲突。
+`local` 使用当前网桥 IP 发布本机直连网段，内核保留直连路由。远端下一跳仍由宿主策略指定。
+如后台同时修改了路由，请确认本机路由的下一跳与新网桥 IP 一致。PolarStar 不会自动覆盖不匹配的路由。
 
 ### 挂载到 PolarStar
 
@@ -158,7 +160,9 @@ docker compose -f docker/docker-compose.polarstar.yml \
 
 两端的 `OPENLAN_API_PORT`、`OPENLAN_TRANSIT` 和 `OPENLAN_GATEWAY` 需一致。
 默认 Switch 地址为 `172.31.255.2`，网关为 `172.31.255.1`。远端节点需能经管理宿主
-返回 Switch 地址。将管理端的 `OPENLAN_PUBLIC` 设为 VPN 客户端可达的 IPv4 地址和端口。
+返回 Switch 地址。网桥模式默认使用 PolarStar 的访问主机和 `OPENLAN_PORT` 发布端口。
+如果 VPN 有独立入口，可在管理端设置 `OPENLAN_PUBLIC=vpn.example.org:1194`
+（对应容器内的 `POLARSTAR_OPENLAN_PUBLIC`），覆盖下载配置中的主机和端口。
 
 ## 开通访问
 
@@ -168,10 +172,14 @@ docker compose -f docker/docker-compose.polarstar.yml \
 2. 在 OpenLAN 的 `polar` 网络中配置并保存默认拒绝策略。**防火墙规则由 OpenLAN 管理**。
    PolarStar 不安装宿主防火墙服务，也不按用户维护放行列表。
 3. 在管理页新建或编辑 OpenVPN。TCP 可填 `:1194` 监听全部 IPv4 接口，
-   或使用具体的 `IPv4:端口`。端口范围为 1024–65535。宿主模式下载配置时使用策略中的主机 IP。
+   或使用具体的 `IPv4:端口`。端口范围为 1024–65535。宿主模式仍按 `host.json` 限制监听地址。
    选择要发布的全部节点，确认 SNAT 显示 `scope · openvpn`，点击「应用」。
    漏选已发布的节点会撤回其路由。监听或路由变更可能需要客户端重连。
 4. 点击「下载配置」，选择格式并点击「生成新口令并下载」。管理员可从「接入网络」面板首次下载。
+   两种格式的 `remote` 默认使用访问 PolarStar 的域名或 IP 和 VPN 端口。
+   例如通过 `https://polar.example.org:10011` 下载，VPN 端口为 `1194` 时，
+   配置中会写入 `remote polar.example.org 1194`。使用反向代理时请保留原始 `Host`，
+   并确保该地址的 VPN 端口可达。通过 `localhost` 下载时，优先回退到宿主策略 IP 或具体的监听 IP。
    使用密码登录的 Guest 可在「网络 → 接入网络」查看自己的 VPN 状态、下载配置和续期。
    连接设置、路由管理和 OpenLAN 控制台仅对管理员开放。
    默认的 **内嵌（Inline）** 将账号和口令写入 `polar.ovpn` 的 `<auth-user-pass>` 段。
@@ -204,7 +212,8 @@ PolarStar 通过 `GET /api/vpn/client/polar` 查询当前账户的 OpenVPN 客�
 PolarStar 管理，系统会拒绝覆盖。
 
 自定义连接使用 `cluster.key` 加密，保存到 `cluster/openlan.enc`，优先于只读挂载。
-Token 留空沿用原值，修改 URL、CA 或开启 `Insecure` 需重新输入 Token。轮换时更新对应来源，
+仅修改 URL 时，Token 留空会沿用已保存或挂载的 Token。测试和保存都会将 Token 发送到新地址，
+请先核对地址。验证失败时保留原配置。更换 CA 或开启 `Insecure` 需重新输入 Token。轮换时更新对应来源，
 验证成功再吊销旧 Token。两个容器应使用相同时区。
 
 ## 跨节点路径

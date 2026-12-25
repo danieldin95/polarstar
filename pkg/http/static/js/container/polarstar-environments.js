@@ -19,7 +19,7 @@ import {Utils} from "../lib/utils.js";
 import {ansiToHtml} from "../lib/ansilog.js";
 import {markdownToHtml} from "../lib/markdown.js";
 import {diagnosticsDialog, LOG_REFRESH_MS} from "../widget/instance/diagnostics.js";
-import {EnvironmentImportWid} from "../widget/automation/environmentimport.js";
+import {EnvironmentImportWid, exportEnvironmentFiles} from "../widget/automation/environmentimport.js";
 import {EnvironmentBundlesWid} from "../widget/automation/environmentbundles.js";
 import {SavedSSHKeysWid} from "../widget/automation/savedsshkeys.js";
 import {OwnerDialog} from "../widget/common/ownerdialog.js";
@@ -213,6 +213,7 @@ function deploymentExpiry(remaining) {
 // links, and only http(s) project URLs become anchors.
 function normalizeEnvironment(item) {
     item = item || {};
+    const record = item;
     if (item.parameters && typeof item.parameters === "object") {
         item = Object.assign({}, item.parameters, {
             name: item.name,
@@ -325,6 +326,7 @@ function normalizeEnvironment(item) {
         source: item.source || null,
         writable,
         canUseParameters,
+        exportRecord: canUseParameters ? record : null,
         canClone: item.definition ? canUseParameters : managed && writable && !item.deployment,
         public: item.public === true, sharedTo: item.sharedTo || "", version: item.version,
         visibilityText,
@@ -1402,7 +1404,7 @@ export class Environments extends EnvironmentPage {
         if (!this.canCreate) return "";
         return `<div class="env-toolbar-actions">
             <button id="env-import" type="button" class="btn btn-outline-dark btn-sm">
-                <i class="bi bi-cloud-download" aria-hidden="true"></i>{{'import from git' | i}}
+                <i class="bi bi-upload" aria-hidden="true"></i>{{'import' | i}}
             </button>
             <button id="create" type="button" class="btn btn-outline-info btn-sm">
                 <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'create environment' | i}}
@@ -1455,7 +1457,7 @@ export class Environments extends EnvironmentPage {
         }
         if (this.canCreate) {
             this.renderCreate();
-            $(this.id("#env-import")).on("click", () => this.openGitImport());
+            $(this.id("#env-import")).on("click", () => this.openImport());
             $(this.id("#create")).off("click").on("click", () => this.openCreate());
         }
         this.bindCloneModal();
@@ -1496,6 +1498,9 @@ export class Environments extends EnvironmentPage {
             return [];
         }
         return [{
+            action: "export", label: "export environment parameters", icon: "bi-download",
+            filter: item => !!item.exportRecord,
+        }, {
             action: "delete", label: "delete", icon: "bi-trash", danger: true,
             filter: (item) => item.managed === true &&
                 item.state !== "creating" && item.state !== "deleting",
@@ -1513,7 +1518,16 @@ export class Environments extends EnvironmentPage {
     rowValue(row) {
         const value = super.rowValue(row);
         value.managed = row.attr("data-managed") === "true";
+        value.exportRecord = this.items.find(item => item.name === value.name)?.exportRecord;
         return value;
+    }
+
+    runBatch(def, items, skipped) {
+        if (def.action === "export") {
+            exportEnvironmentFiles(items.map(item => item.exportRecord), this.api.tasks);
+            return;
+        }
+        super.runBatch(def, items, skipped);
     }
 
     fetch(done, fail) {
@@ -1829,7 +1843,7 @@ export class Environments extends EnvironmentPage {
                 </div>`, {...item, canDelete, facts});
     }
 
-    openGitImport() {
+    openImport() {
         if (!this.canCreate || this.formModal("#env-import-modal").length) return;
         new EnvironmentImportWid({
             id: this.id("#page-card"), api: this.api,
@@ -3563,6 +3577,9 @@ export class EnvironmentDetail extends EnvironmentPage {
                 <button data-action="clone" type="button" class="btn btn-outline-info btn-sm">
                     <i class="bi bi-files" aria-hidden="true"></i>{{'clone environment' | i}}
                 </button>
+                <button data-action="export" type="button" class="btn btn-outline-dark btn-sm">
+                    <i class="bi bi-download" aria-hidden="true"></i>{{'export environment parameters' | i}}
+                </button>
             {{/if}}
             {{if writable}}
                 {{if deployment && state === 'failed'}}
@@ -3655,6 +3672,10 @@ export class EnvironmentDetail extends EnvironmentPage {
 
     onAction(button) {
         const action = String(button.attr("data-action") || "");
+        if (action === "export" && this.view?.exportRecord) {
+            exportEnvironmentFiles([this.view.exportRecord], this.api.tasks);
+            return;
+        }
         if (action === "visibility") {
             this.openVisibility(this.view);
             return;

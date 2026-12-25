@@ -3,7 +3,7 @@ import {formatTime} from "../../lib/time.js";
 
 // Connection settings remain reachable even when the current token is expired.
 // Only the operator's input ever populates the two password fields.
-export function editOpenLAN(page, saved, missing = false) {
+export function editOpenLAN(page, saved) {
     const parent = $(page.parent);
     if (parent.find("#ol-connection").length) return;
     const modal = $('<div id="ol-connection" class="modal" role="dialog" tabindex="-1" aria-labelledby="ol-title"></div>')
@@ -38,10 +38,10 @@ export function editOpenLAN(page, saved, missing = false) {
         if (!modal[0].isConnected) return;
         const first = info.manual && !info.custom;
         modal.find("#ol-access-fields").html(page.compile(`
-          <p class="mb-1">{{'ol belongs' | i}} <strong>{{network}}</strong> · {{'ol policy bridge' | i}} <code>{{bridge}}</code></p>
-          <p class="small text-muted mb-1">{{'ol bridge hint' | i}}</p>
+          <p>{{'ol belongs' | i}} <strong>{{network}}</strong>
+            <span id="ol-current-bridge" hidden> · {{'ol bridge' | i}} <code></code></span>
+          </p>
           {{if manual}}<p class="small text-muted mb-1">{{'ol isolated setup' | i}}</p>{{/if}}
-          <p class="small text-muted">{{'ol create hint' | i}}</p>
           <div class="form-group">
             <label for="ol-url">OpenLAN API URL</label>
             <input type="url" id="ol-url" class="form-control form-control-sm" autocomplete="off"
@@ -52,6 +52,7 @@ export function editOpenLAN(page, saved, missing = false) {
             <label for="ol-token">Token · network-admin</label>
             <input id="ol-token" class="form-control form-control-sm" type="password"
                 autocomplete="new-password" {{if first}}required{{else}}placeholder="{{'ol keep' | i}}"{{/if}}>
+            <small id="ol-reuse-token" class="text-warning" role="status" hidden>{{'ol reuse token' | i}}</small>
           </div>
           <div class="form-group">
             <label class="mb-0"><input type="checkbox" id="ol-insecure" {{if insecure}}checked{{/if}}> {{'ol insecure' | i}}</label>
@@ -66,17 +67,23 @@ export function editOpenLAN(page, saved, missing = false) {
             <label class="mb-3"><input id="ol-reset" type="checkbox"> {{'ol reset' | i}} · {{defaultURL}}</label>
           {{/if}}
           <div id="ol-create-box" class="alert alert-warning" hidden>
-            <strong>{{'ol missing' | i}}</strong>
+            <strong>{{'ol create hint' | i}}</strong>
             <p class="small mb-2">{{'ol elevated' | i}}</p>
             <label for="ol-once">{{'ol temporary' | i}}</label>
             <input type="password" id="ol-once" class="form-control form-control-sm mb-2" autocomplete="new-password">
             <button type="button" id="ol-create" class="btn btn-sm btn-outline-dark">
-                {{'ol create' | i}} · {{network}} · {{bridge}}
+                {{'ol create' | i}} · {{network}} · <span></span>
             </button>
           </div>`, {...info, first}));
-        const createBox = modal.find("#ol-create-box").prop("hidden", !missing);
+        const showNetwork = ({bridge, networkMissing} = {}) => {
+            modal.find("#ol-current-bridge").prop("hidden", !bridge).find("code").text(bridge || "");
+            modal.find("#ol-create-box").prop("hidden", !networkMissing);
+            modal.find("#ol-create span").text(networkMissing ? info.createBridge : "");
+        };
+        showNetwork(info);
         const reset = () => modal.find("#ol-reset").is(":checked");
         const insecure = () => modal.find("#ol-insecure").is(":checked");
+        const input = id => modal.find(id).val().trim();
         let busy = false;
         const lock = active => {
             busy = active;
@@ -88,14 +95,17 @@ export function editOpenLAN(page, saved, missing = false) {
         message("");
         modal.find("#ol-url,#ol-token,#ol-ca,#ol-insecure,#ol-reset").on("input change", () => {
             lock(false);
-            createBox.prop("hidden", true);
+            showNetwork();
+            const url = input("#ol-url");
+            const reuse = !first && !reset() && url && url !== info.url && !input("#ol-token") &&
+                !(insecure() && !info.insecure) && (insecure() || !input("#ol-ca"));
+            modal.find("#ol-reuse-token").prop("hidden", !reuse);
             modal.find("#ol-once").val("");
             message("");
         });
         modal.find("#ol-test,#ol-save,#ol-create").on("click", e => {
             if (busy) return;
             const action = e.currentTarget.id;
-            const input = id => modal.find(id).val().trim();
             const body = reset() ? {reset: true} :
                 {url: input("#ol-url"), token: input("#ol-token"), insecure: insecure(), ca: insecure() ? "" : input("#ol-ca")};
             if (first && (!body.url || !body.token)) {
@@ -107,7 +117,7 @@ export function editOpenLAN(page, saved, missing = false) {
                 "ol-create":"createOpenLANNetwork"}[action];
             lock(true);
             message(I18N.i("loading"));
-            page.api[call](body, () => {
+            page.api[call](body, result => {
                 if (!modal[0].isConnected) return;
                 if (action === "ol-save") {
                     document.documentElement.dataset.openlanEnabled = "true";
@@ -116,7 +126,7 @@ export function editOpenLAN(page, saved, missing = false) {
                     return;
                 }
                 lock(false);
-                createBox.prop("hidden", true);
+                showNetwork(result);
                 modal.find("#ol-once").val("");
                 message(I18N.i(action === "ol-create" ? "ol created" : "ol tested"), "success");
             }, (err, reason) => {
@@ -124,8 +134,8 @@ export function editOpenLAN(page, saved, missing = false) {
                 lock(false);
                 modal.find("#ol-once").val("");
                 const code = err.responseJSON?.error?.code;
+                showNetwork({networkMissing: code === "openlan_network_missing"});
                 if (code === "openlan_network_missing") {
-                    createBox.prop("hidden", false);
                     message("");
                 } else if (code === "openlan_token_required") {
                     message(I18N.i("ol token required"), "danger");
