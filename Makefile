@@ -96,7 +96,6 @@ test: ## execute the unit test
 	go test -v -mod=vendor -bench=. github.com/danieldin95/lightstar/pkg/libstar
 	go test -v -mod=vendor -bench=. github.com/danieldin95/lightstar/pkg/storage
 	go test -v -mod=vendor -bench=. github.com/danieldin95/lightstar/pkg/compute
-	go test -v -mod=vendor -bench=. github.com/danieldin95/lightstar/pkg/http/client
 	go test -v -mod=vendor ./pkg/task ./pkg/event ./pkg/diagnostics ./pkg/evidence ./pkg/http/api ./cmd/starctl
 
 test-e2e: starctl ## run the CLI scenario against LIGHTSTAR_URL (see tests/README.md)

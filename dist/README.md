@@ -10,7 +10,7 @@ Build the self-extracting installer on a Linux build host:
 
 ```bash
 make bin
-sudo ./build/lightstar-<distribution>-2.1.1-rc.bin
+sudo ./build/lightstar-<distribution>-2.1.2-beta.bin
 ```
 
 The `dist/resource/cert` submodule only supplies the default self-signed
@@ -20,8 +20,8 @@ serves plain HTTP until you drop a `crt`/`key` pair into `/var/lightstar/cert`).
 To use a tarball, or to stage the files into another root:
 
 ```bash
-sudo ./dist/install.sh --tar build/lightstar-<distribution>-2.1.1-rc.tar.gz
-./dist/install.sh --tar build/lightstar-<distribution>-2.1.1-rc.tar.gz \
+sudo ./dist/install.sh --tar build/lightstar-<distribution>-2.1.2-beta.tar.gz
+./dist/install.sh --tar build/lightstar-<distribution>-2.1.2-beta.tar.gz \
   --target /path/to/rootfs
 ```
 
@@ -45,10 +45,10 @@ place:
 Useful flags:
 
 ```bash
-sudo ./lightstar-<distribution>-2.1.1-rc.bin --dry-run    # show the actions only
-sudo ./lightstar-<distribution>-2.1.1-rc.bin --no-restart # update files, keep the service stopped
-sudo ./lightstar-<distribution>-2.1.1-rc.bin --nodeps     # skip libvirt/qemu dependency installation
-sudo ./lightstar-<distribution>-2.1.1-rc.bin --version    # print the packaged version
+sudo ./lightstar-<distribution>-2.1.2-beta.bin --dry-run    # show the actions only
+sudo ./lightstar-<distribution>-2.1.2-beta.bin --no-restart # update files, keep the service stopped
+sudo ./lightstar-<distribution>-2.1.2-beta.bin --nodeps     # skip libvirt/qemu dependency installation
+sudo ./lightstar-<distribution>-2.1.2-beta.bin --version    # print the packaged version
 ```
 
 `--target <dir>` installs into a staging rootfs: it copies files, seeds missing

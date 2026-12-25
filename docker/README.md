@@ -60,18 +60,18 @@ configuration for settings that must survive a reboot.
 ### Build
 
 On Linux amd64, download the image archive and `SHA256SUMS` from the
-[2.1.1-rc prerelease](https://github.com/danieldin95/polarstar/releases/tag/v2.1.1-rc).
+[2.1.2-beta prerelease](https://github.com/danieldin95/polarstar/releases/tag/v2.1.2-beta).
 Run these commands in the download directory.
 
 ```bash
 sha256sum -c SHA256SUMS
-docker load -i lightstar-2.1.1-rc-linux-amd64.tar.gz
+docker load -i lightstar-2.1.2-beta-linux-amd64.tar.gz
 ```
 
-To build the same version from source, check out `v2.1.1-rc` and run
+To build the same version from source, check out `v2.1.2-beta` and run
 
 ```bash
-docker build -f docker/Dockerfile -t lightstar:2.1.1-rc .
+docker build -f docker/Dockerfile -t lightstar:2.1.2-beta .
 ```
 
 The build stage uses the vendored dependencies (`-mod=vendor`) with
@@ -132,7 +132,7 @@ docker run -d --name lightstar \
   -v /opt/lightstar/data:/lightstar \
   -v /var/lib/libvirt/images:/var/lib/libvirt/images \
   -v /sys/devices:/sys/devices:rw \
-  lightstar:2.1.1-rc
+  lightstar:2.1.2-beta
 ```
 
 or the compose file, which reads the same layout from `LIGHTSTAR_ROOT`
@@ -179,7 +179,7 @@ docker run -d --name lightstar --restart unless-stopped \
   -v /opt/lightstar/cert:/var/lightstar/cert \
   -v /lightstar:/lightstar \
   -v /sys/devices:/sys/devices:rw \
-  lightstar:2.1.1-rc
+  lightstar:2.1.2-beta
 
 # 3. Take over :10010 from the systemd unit.
 systemctl stop lightstar && systemctl disable lightstar
