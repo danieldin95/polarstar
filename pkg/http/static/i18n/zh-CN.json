@@ -110,6 +110,7 @@
   "schedule reason log_unavailable": "管理面连续超过 5 分钟无法从节点读取运行日志。",
   "schedule reason log_storage_error": "管理面无法读取或保存已采集的日志。",
   "schedule reason invalid_chunk": "节点返回的日志块或文件总大小超过采集上限。",
+  "schedule reason runner_exited": "客户机上的运行进程已退出，但没有写回退出码。",
   "schedule reason missing_case_result": "引导已结束，但未收到用例退出码。",
   "schedule reason missing_project_revision": "引导已结束，但未收到项目提交号。",
   "schedule reason collection stopped": "采集于 {time} 结束。",

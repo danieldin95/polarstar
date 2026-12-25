@@ -110,6 +110,7 @@
   "schedule reason log_unavailable": "The manager could not read run logs from the node for over 5 minutes.",
   "schedule reason log_storage_error": "The manager could not read or save the collected logs.",
   "schedule reason invalid_chunk": "The log chunk or total file size exceeded the collection limit.",
+  "schedule reason runner_exited": "The runner process on the guest exited without writing an exit code.",
   "schedule reason missing_case_result": "Bootstrap completed without a test exit code.",
   "schedule reason missing_project_revision": "Bootstrap completed without a project commit ID.",
   "schedule reason collection stopped": "Collection ended at {time}.",

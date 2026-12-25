@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/bootstrap"
 	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
@@ -57,7 +58,7 @@ func TestScheduledBootstrap(t *testing.T) {
 			}
 			return "", 0, nil
 		}
-		return "0\n7\npost-create\n" + strings.Repeat("a", 40) + "\n\nYm9vdAo=\nY2FzZQo=\n" + base64.StdEncoding.EncodeToString([]byte(report)) + "\n0\nshort\n", 0, nil
+		return "0\n7\npost-create\n" + strings.Repeat("a", 40) + "\n\nrunning\nYm9vdAo=\nY2FzZQo=\n" + base64.StdEncoding.EncodeToString([]byte(report)) + "\n0\nshort\n", 0, nil
 	}
 	s, err := testrun.Open(t.TempDir())
 	if err != nil {
@@ -564,5 +565,25 @@ func TestScheduledBootstrapUnconfirmed(t *testing.T) {
 	r.Environment = "absent"
 	if _, reason := currentTarget(&r); reason != "deployment_missing" {
 		t.Fatalf("missing deployment: %s", reason)
+	}
+}
+
+func TestRunnerExitedGrace(t *testing.T) {
+	start := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	if got, lost := runnerExited(time.Time{}, bootstrap.RunnerRunning, start); lost || !got.IsZero() {
+		t.Fatalf("running state = %v, %t", got, lost)
+	}
+	got, lost := runnerExited(time.Time{}, bootstrap.RunnerExited, start)
+	if lost || !got.Equal(start) {
+		t.Fatalf("dead runner start = %v, %t", got, lost)
+	}
+	if got, lost = runnerExited(got, bootstrap.RunnerExited, start.Add(runnerExitGrace-time.Second)); lost || !got.Equal(start) {
+		t.Fatalf("dead runner before grace = %v, %t", got, lost)
+	}
+	if _, lost = runnerExited(got, bootstrap.RunnerExited, start.Add(runnerExitGrace+time.Second)); !lost {
+		t.Fatal("dead runner was never declared lost")
+	}
+	if _, lost = runnerExited(got, bootstrap.RunnerUnknown, start.Add(runnerExitGrace+time.Second)); lost {
+		t.Fatal("legacy node declared the runner lost")
 	}
 }

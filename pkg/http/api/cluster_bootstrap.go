@@ -707,6 +707,7 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 	}
 	lastOK := time.Now()
 	lastStage, lastShort := r.Stage, r.ShortWorkDir
+	runnerGoneSince := time.Time{}
 	for {
 		if time.Since(r.Started) > 13*time.Hour {
 			r.Archive = "partial"
@@ -789,6 +790,16 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 			}
 			return
 		}
+		var lost bool
+		runnerGoneSince, lost = runnerExited(runnerGoneSince, c.Runner, time.Now())
+		if lost {
+			if err := s.Append(r.ID, testrun.Report, []byte(runnerLostReport)); err != nil {
+				libstar.Warn("save runner-exit report %s: %v", r.ID, err)
+			}
+			r.Archive = "partial"
+			finish("unknown", "runner_exited", false)
+			return
+		}
 		if lastStage != r.Stage || lastShort != r.ShortWorkDir {
 			if err := s.Update(r, false); err != nil {
 				libstar.Warn("bootstrap progress: %v", err)
@@ -798,4 +809,25 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 		}
 		time.Sleep(5 * time.Second)
 	}
+}
+
+const runnerExitGrace = 15 * time.Second
+
+const runnerLostReport = "# AI 复核未完成 · UNCONFIRMED\n\n" +
+	"客户机上的 runner 进程在写回最终退出码并启动 AI 复核前退出。" +
+	"已收到的日志仍可用于判断执行进度，但本次没有独立的 Codex 结论。\n\n" +
+	"请检查运行日志或重跑本轮；运行记录已标记为“未确认”。\n"
+
+// A node reports "exited" only after the worker PID is gone. Keep a short
+// grace period because the exit marker can appear between two reads of the
+// same chunk. This prevents a crash without exit.rc from pinning a run as
+// running until the multi-hour collection deadline.
+func runnerExited(since time.Time, state string, now time.Time) (time.Time, bool) {
+	if state != bootstrap.RunnerExited {
+		return time.Time{}, false
+	}
+	if since.IsZero() {
+		return now, false
+	}
+	return since, !now.Before(since.Add(runnerExitGrace))
 }

@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -19,6 +21,11 @@ func TestScheduledSocketPaths(t *testing.T) {
 	project := "/opt/psr/" + id[:24] + "/work/project"
 	if !strings.Contains(cmd, project) {
 		t.Fatalf("missing short checkout %s", project)
+	}
+	for _, want := range []string{"runner.v2", "runner.pid", "signal_exit 143", "setsid /bin/bash runner.sh"} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("detached runner missing %q", want)
+		}
 	}
 	for _, socket := range []string{
 		"013/reject.sock", "015/workaround.sock",
@@ -85,7 +92,7 @@ shift; exec "$@"`,
 		t.Fatal(err)
 	}
 	write(project+"/.star/ai-report.md", "stale checkout report")
-	for n := 1; n <= 4; n++ {
+	for n := 1; n <= 5; n++ {
 		t.Setenv("LIGHTSTAR_ANALYZE", "1")
 		switch n {
 		case 1:
@@ -96,9 +103,16 @@ shift; exec "$@"`,
 			t.Setenv("LIGHTSTAR_ANALYZE", "0")
 		case 4:
 			write(auto+"/10-prepare.sh", "exit 9\n")
+		case 5:
+			t.Setenv("LIGHTSTAR_ANALYZE", "0")
+			write(auto+"/10-prepare.sh", "exit 0\n")
 		}
 		write(project+"/version", fmt.Sprintf("project-%d\n", n))
-		write(auto+"/30-case.sh", fmt.Sprintf("cat version; echo script-%d; exit %d\n", n, 7*(n-1)))
+		if n == 5 {
+			write(auto+"/30-case.sh", "sleep 30\n")
+		} else {
+			write(auto+"/30-case.sh", fmt.Sprintf("cat version; echo script-%d; exit %d\n", n, 7*(n-1)))
+		}
 		for _, repo := range []string{project, auto} {
 			git(repo, "add", ".")
 			git(repo, "-c", "user.name=ci", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "fixture")
@@ -127,8 +141,25 @@ shift; exec "$@"`,
 			data, _ := os.ReadFile(filepath.Join(work, name))
 			return strings.TrimSpace(string(data))
 		}
+		if n == 5 {
+			until := time.Now().Add(10 * time.Second)
+			for (read("runner.pid") == "" || read("env") == "") && time.Now().Before(until) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			fields := strings.Fields(read("runner.pid"))
+			if len(fields) == 0 {
+				t.Fatal("runner PID was not published")
+			}
+			pid, err := strconv.Atoi(fields[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+		}
 		until := time.Now().Add(10 * time.Second)
-		for read("exit.rc") == "" && time.Now().Before(until) {
+		for (read("exit.rc") == "" || read("runner.pid") != "") && time.Now().Before(until) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if !strings.Contains(read("env"), "BOOT_REPO="+target+"/work/project\n") ||
@@ -156,8 +187,8 @@ shift; exec "$@"`,
 			if _, err := os.Stat(work + "/work"); !os.IsNotExist(err) {
 				t.Fatal("successful run retained its temporary checkout")
 			}
-		} else if read("work/project/version") != fmt.Sprintf("project-%d", n) ||
-			!strings.Contains(read("work/automation/30-case.sh"), fmt.Sprintf("script-%d", n)) {
+		} else if n < 5 && (read("work/project/version") != fmt.Sprintf("project-%d", n) ||
+			!strings.Contains(read("work/automation/30-case.sh"), fmt.Sprintf("script-%d", n))) {
 			t.Fatalf("run %d lost its failed checkout: %s", n, read("bootstrap.log"))
 		}
 		if n == 2 && gnuFind {
@@ -169,6 +200,13 @@ shift; exec "$@"`,
 		if n == 4 {
 			if read("exit.rc") != "9" || read("case.rc") != "" {
 				t.Fatalf("unexpected prepare failure result: %s", read("bootstrap.log"))
+			}
+			continue
+		}
+		if n == 5 {
+			if read("exit.rc") != "143" || read("case.rc") != "" || read("runner.pid") != "" {
+				t.Fatalf("terminated runner did not finalize: exit=%q case=%q pid=%q log=%s",
+					read("exit.rc"), read("case.rc"), read("runner.pid"), read("bootstrap.log"))
 			}
 			continue
 		}
@@ -185,7 +223,7 @@ shift; exec "$@"`,
 			t.Fatal(err)
 		}
 		chunk, err := ParseChunk(string(out))
-		if err != nil || !chunk.ShortWorkDir || chunk.Case == nil || *chunk.Case != 7*(n-1) || chunk.Exit == nil || *chunk.Exit != 0 || chunk.Truncated || strings.TrimSpace(string(chunk.Automation)) != read("star-auto.log") {
+		if err != nil || !chunk.ShortWorkDir || chunk.Runner != "exited" || chunk.Case == nil || *chunk.Case != 7*(n-1) || chunk.Exit == nil || *chunk.Exit != 0 || chunk.Truncated || strings.TrimSpace(string(chunk.Automation)) != read("star-auto.log") {
 			t.Fatal("guest log chunk", err, string(out))
 		}
 		report := string(chunk.Report)
@@ -203,12 +241,69 @@ func TestRunLogProtocol(t *testing.T) {
 	if _, err := ReadCommand(strings.Repeat("a", 32), -1, 0, 0); err == nil {
 		t.Fatal("invalid offset accepted")
 	}
-	c, err := ParseChunk("\n\nclone\n\n\nYWJj\n\n\n0\n")
-	if err != nil || c.Exit != nil || c.Case != nil || string(c.Bootstrap) != "abc" {
+	c, err := ParseChunk("\n\nclone\n\n\nunknown\nYWJj\n\n\n0\n")
+	if err != nil || c.Exit != nil || c.Case != nil || c.Runner != "unknown" || string(c.Bootstrap) != "abc" {
 		t.Fatal(c, err)
 	}
 	if _, err := ParseChunk("0\n0\npost-create\n\n\nYWJj\n"); err == nil {
 		t.Fatal("partial data accepted")
+	}
+}
+
+func TestRunLogRunnerState(t *testing.T) {
+	root := t.TempDir()
+	id := strings.Repeat("c", 32)
+	dir := filepath.Join(root, id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pidLine := fmt.Sprintf("%d ", os.Getpid())
+	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", os.Getpid())); err == nil {
+			fields := strings.Fields(string(raw))
+			if len(fields) > 21 {
+				pidLine = fmt.Sprintf("%d %s %s", os.Getpid(), strings.TrimSpace(string(boot)), fields[21])
+			}
+		}
+	}
+	for name, content := range map[string]string{
+		"bootstrap.log": "", "star-auto.log": "", "runner.v2": "2\n",
+		"runner.pid": pidLine + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() Chunk {
+		t.Helper()
+		cmd, err := ReadCommand(id, 0, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("/bin/sh", "-c", strings.ReplaceAll(cmd, runRoot, root)).Output()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		chunk, err := ParseChunk(string(out))
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return chunk
+	}
+	if got := read().Runner; got != "running" {
+		t.Fatalf("live runner = %q", got)
+	}
+	if err := os.WriteFile(dir+"/runner.pid", []byte("99999999 \n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := read().Runner; got != "exited" {
+		t.Fatalf("dead runner = %q", got)
+	}
+	if err := os.Remove(dir + "/runner.v2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read().Runner; got != "unknown" {
+		t.Fatalf("legacy runner = %q", got)
 	}
 }
 

@@ -319,7 +319,12 @@ LIGHTSTAR_AI_PROMPT
 # after the case stage completed (TESTS_DONE=1), so a failed prepare/build never
 # starts an AI review and a failed case still gets its conclusion verified.
 TESTS_DONE=0
+LIGHTSTAR_FINALIZING=0
 on_exit() {
+  if [ "$LIGHTSTAR_FINALIZING" = 1 ]; then
+    return
+  fi
+  LIGHTSTAR_FINALIZING=1
   run_optional post "$T_POST" || printf 'warn: post rc=%s\n' "$?" >>"$LOG" 2>/dev/null
   if [ "${TESTS_DONE:-0}" = "1" ]; then
     _fresh_report=
@@ -333,7 +338,15 @@ on_exit() {
     fi
   fi
 }
+on_signal() {
+  trap - HUP INT TERM
+  say "warn: received signal; running finalizers"
+  exit "$1"
+}
 trap on_exit EXIT
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 # Install the harness CLIs before the project's auto scripts (best effort).
 install_harness
