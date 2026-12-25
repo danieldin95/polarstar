@@ -34,6 +34,11 @@ export class ClusterApi extends V1Api {
         this.getJSON("/cluster/dashboard" + (refresh ? "?refresh=1" : ""), done, fail);
     }
 
+    dashboardHistory(node, range, width, done, fail) {
+        const query = new URLSearchParams(node ? {node, range, width} : {scope:"all", range, width});
+        this.getJSON("/cluster/dashboard/history?" + query, done, fail);
+    }
+
     // Registered nodes plus the built-in localhost node.
     nodes(done, fail) {
         this.getJSON("/nodes", done, fail);
@@ -48,6 +53,10 @@ export class ClusterApi extends V1Api {
     // insecure=false is sent explicitly to turn TLS verification back on.
     updateNode(name, body, done, fail) {
         this.request("PATCH", `/nodes/${segment(name)}`, body, done, fail);
+    }
+
+    setHistoryInterval(name, interval, done, fail) {
+        this.putJSON(`/nodes/${segment(name)}/history/interval`, {interval}, done, fail);
     }
 
     deleteNode(name, force, done, fail) {

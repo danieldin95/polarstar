@@ -98,6 +98,9 @@ func main() {
 		cfg.LogFile = ""
 	}
 	libstar.Init(cfg.LogFile, cfg.Verbose)
+	if err := metrics.HOST.LoadSampling(cfg.ConfDir); err != nil {
+		libstar.Warn("host history configuration: %v, using default interval", err)
+	}
 	metrics.Start()
 	// Initialize storage
 	if err := service.SERVICE.Load(cfg.ConfDir); err != nil {

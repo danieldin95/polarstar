@@ -153,9 +153,11 @@ curl -sk -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 - 克隆是 `--depth 1` 且不取子模块；依赖子模块的项目要在 postCreate 里 `git submodule update --init`。
 - 目标路径已存在且非空时（常见于从已引导客户机导出镜像后再建环境，或模板里自带 `/home/<user>/repo`），首次引导会先把旧路径移到 `<路径>.bak-<UTC 时间戳>` 再执行 clone，不会因 `destination path ... already exists and is not an empty directory` 失败；bootstrap rerun 遇到完整 `.git` 工作区仍直接复用。
 
-## 项目 hook：`.star/auto/`
+## 项目 hook：`.star/auto/`（兼容旧版 `start/auto/`）
 
 平台 postCreate 是固定的（基础依赖 + 扫描执行），项目只在项目仓库或独立自动化仓库里提供阶段脚本，不改平台逻辑；两种模式使用同一套模板。
+
+新项目统一使用 `.star/auto/`。旧项目只在 `start/auto/` 保留脚本时，PolarStar 定时重跑会在缺少 `.star/auto/` 时回退到它；两者按同一套规范开发。
 
 | 项 | 约定 |
 | --- | --- |
@@ -179,6 +181,18 @@ curl -sk -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 - 每个脚本统一套 `timeout`，默认 prepare 30 min、build 60 min、case 4 h、post 10 min，可用 `LIGHTSTAR_TIMEOUT_<STAGE>` 覆盖。
 - **业务结果 = `case` 脚本的退出码**；详细报告（run.md、junit、tar 等）由项目自己写到它习惯的位置，路径写进 `PROJECT.md`，回收时从客户机取，平台不读项目文件。
 - 同一环境可重跑；清理只删自己标签的资源，不做全局 prune。
+
+### 定时重跑与资源隔离
+
+阶段脚本必须把当前工作目录当作本轮输入，不能假设项目路径在所有运行间保持不变。诊断重跑可能复用原检出，而定时重跑每轮会在客户机 `/opt/psr/<runId 前 24 位>/work/project` 重新检出；成功收尾后平台删除该轮 `work/`，失败时保留现场供排查。脚本必须在路径变化和复用原目录两种情况下都能执行。
+
+- 不写死 `/home/ubuntu/repo`、`/opt/psr/...` 或上一轮生成的文件。用相对路径或 `pwd -P` 取得本轮项目目录，所有挂载、构建参数和缓存键都从本轮目录或运行身份计算。
+- 不把容器、卷、网络、镜像标签、锁或临时目录当作跨构建共享的固定单例。Docker 容器的挂载在创建时固定，同名容器不能通过 `start` 或 `exec` 换成本轮目录。
+- 修改已有构建脚本前，先盘点所有依赖固定名的位置，包括创建、`inspect`/`start`/`exec`、Makefile 或辅助脚本、清理逻辑和测试。再选定由本轮构建身份派生的隔离名（例如项目物理路径摘要或项目自己的 job ID），并把它贯穿传给所有相关命令；只改创建处而遗漏 `exec` 或构建目标，仍会命中旧容器。
+- 发现同名资源属于另一 checkout 或另一轮运行时，保留它并在隔离名称下继续构建，或明确失败；不要 `rm -f`、`--force` 删除、重建或复用它，否则会破坏并发构建。清理只处理本轮明确拥有且有名称或标签约束的资源，禁止按 `openbui*` 等宽前缀横扫或执行全局 prune。成功轮应在本轮 `work/` 被删除前释放仍挂载它的自建资源；失败轮按项目策略保留现场，并让陈旧资源能够按标签和年龄回收。
+- 回归测试至少覆盖：已有同名容器挂载旧路径（如 `/home/ubuntu/repo`）、连续两轮工作目录变化、两个 checkout 并发构建，以及清理不会影响外来资源。
+
+例如 OpenLAN 曾使用固定容器名 `openbui`，`setup-builder.sh` 发现同名容器挂载旧路径 `/home/ubuntu/repo` 时会退出，而定时重跑已切到 `/opt/psr/.../work/project`。修复时应先梳理 Makefile、构建脚本和测试中的所有 `openbui` 引用，再按本轮检出路径派生隔离名并传给 builder、image 等后续命令；不要只在脚本里加一次“遇到旧容器就 `rm -f`”的补救。
 
 可直接复制的平台骨架：[`templates/postcreate-debian.sh`](templates/postcreate-debian.sh)（Debian/Ubuntu）、[`templates/postcreate-centos.sh`](templates/postcreate-centos.sh)（CentOS/RHEL）。它们已经实现上述生命周期、`die` 双通道标记与超时，项目只需补 `.star/auto/` 脚本。
 

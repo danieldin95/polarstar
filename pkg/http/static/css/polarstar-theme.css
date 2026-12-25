@@ -186,7 +186,11 @@
     --fill: transparent;
     border: 0 !important;
 }
-:root :is(.btn, .polarstar-tab, .polarstar-collapse, .polarstar-side-user, .dash-kpi, #dashboard-deployments):focus-visible {
+:root #dashboard-deployments:focus-visible {
+    outline: 2px solid var(--ps-link);
+    outline-offset: -2px;
+}
+:root :is(.btn, .polarstar-tab, .polarstar-collapse, .polarstar-side-user, .dash-kpi):focus-visible {
     outline: 2px solid var(--ps-link);
     outline-offset: 2px;
 }

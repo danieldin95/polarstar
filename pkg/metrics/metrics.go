@@ -109,6 +109,7 @@ var once sync.Once
 func Start() {
 	once.Do(func() {
 		go HISTORY.loop()
+		go HOST.loop()
 		go GUESTS.loop()
 		go DATASTORES.loop()
 	})
@@ -475,7 +476,8 @@ func readCPU(path string) (cpuTimes, error) {
 		values = append(values, value)
 	}
 	times := cpuTimes{}
-	for _, value := range values {
+	// Linux includes guest and guest_nice in user and nice already.
+	for _, value := range values[:min(len(values), 8)] {
 		times.total += value
 	}
 	// idle and iowait are the fourth and fifth fields.
@@ -534,22 +536,18 @@ func bridgeNICs(root string) []string {
 func readCounters(root string, names []string) map[string]netCounters {
 	counters := make(map[string]netCounters, len(names))
 	for _, name := range names {
-		counters[name] = netCounters{
-			rx: readUint(filepath.Join(root, name, "statistics", "rx_bytes")),
-			tx: readUint(filepath.Join(root, name, "statistics", "tx_bytes")),
-		}
+		dir := filepath.Join(root, name, "statistics")
+		rx, _ := readUint(filepath.Join(dir, "rx_bytes"))
+		tx, _ := readUint(filepath.Join(dir, "tx_bytes"))
+		counters[name] = netCounters{rx: rx, tx: tx}
 	}
 	return counters
 }
 
-func readUint(path string) uint64 {
+func readUint(path string) (uint64, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	value, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
-	if err != nil {
-		return 0
-	}
-	return value
+	return strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
 }

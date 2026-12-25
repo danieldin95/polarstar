@@ -875,18 +875,16 @@
 }
 
 /* Bootstrap 4 sets display: block on every dialog, even when closed. */
-#scheduleDelete:not([open]) {
+#scheduleDelete:not([open]),
+#scheduleLog:not([open]) {
     display: none;
 }
 
+#scheduleLog,
 #scheduleDelete {
-    /* Shift the warning above center, leaving room on short screens. */
-    --bottom-inset: clamp(0px, 100dvh - 24rem, 24dvh);
     position: fixed;
-    inset: 0 0 var(--bottom-inset);
-    width: min(28rem, 92vw);
-    max-height: calc(100dvh - var(--bottom-inset) - 2rem);
     overflow-y: auto;
+    overscroll-behavior: contain;
     margin: auto;
     padding: 1.25rem;
     border: 1px solid var(--ps-panel-border);
@@ -895,7 +893,15 @@
     color: var(--ps-text);
     box-shadow: 0 1rem 3rem rgba(0, 0, 0, .25);
 }
+#scheduleLog::backdrop,
 #scheduleDelete::backdrop { background: rgba(0, 0, 0, .55); }
+#scheduleDelete {
+    /* Shift the warning above center, leaving room on short screens. */
+    --bottom-inset: clamp(0px, 100dvh - 24rem, 24dvh);
+    inset: 0 0 var(--bottom-inset);
+    width: min(28rem, 92vw);
+    max-height: calc(100dvh - var(--bottom-inset) - 2rem);
+}
 #scheduleDeleteTitle {
     margin-bottom: 1rem;
     color: var(--ps-danger);
@@ -1005,11 +1011,31 @@
 #bootstrapSchedule .table :is(td, th):last-child {
     width: 1%;
 }
+#scheduleLog {
+    display: flex;
+    flex-direction: column;
+    inset: 0;
+    width: min(960px, 94vw);
+    height: min(78dvh, 620px);
+    padding: clamp(.75rem, 2vw, 1.25rem);
+}
+#scheduleLog.summary-only {
+    height: fit-content;
+}
+#scheduleLog.summary-only [data-log-output],
+#scheduleLog.summary-only [data-log-actions],
+#scheduleLog [data-ssh-status]:empty {
+    display: none;
+}
 #bootstrapSchedule [data-log-toolbar] {
     flex-wrap: nowrap;
 }
-#bootstrapSchedule [data-log-back] {
+#scheduleLog [data-log-close] {
     flex-shrink: 0;
+    width: 2rem;
+    height: 2rem;
+    color: inherit;
+    text-shadow: none;
 }
 #bootstrapSchedule [data-log-actions],
 #bootstrapSchedule #scheduleLogTitle {
@@ -1023,7 +1049,8 @@
     min-width: 0;
 }
 #bootstrapSchedule [data-log-output] {
-    height: min(52vh, 34rem);
+    flex: 1 1 0;
+    min-height: 6rem;
     max-height: none;
 }
 #bootstrapSchedule [data-log-status]:not(:empty) {
@@ -1040,13 +1067,13 @@
 @media (max-width: 767px) {
     #bootstrapSchedule [data-log-toolbar] {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-    }
-    #bootstrapSchedule #scheduleLogTitle {
-        grid-area: 2 / 1 / 3 / -1;
+        grid-template-columns: minmax(0, 1fr) auto;
     }
     #bootstrapSchedule [data-log-actions] {
-        max-width: 100%;
+        grid-area: 2 / 1 / 3 / -1;
+    }
+    #bootstrapSchedule [data-log-file] {
+        flex: 1 1 auto;
     }
     #bootstrapSchedule .list-toolbar-right {
         flex: 1 1 100%;

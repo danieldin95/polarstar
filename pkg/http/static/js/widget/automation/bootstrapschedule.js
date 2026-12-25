@@ -329,40 +329,46 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
                     </div>
                 </section>
             </div>
-            <section class="d-none" data-log-view aria-labelledby="scheduleLogTitle">
-                <div class="schedule-controls mb-2" data-log-toolbar>
-                    <button type="button" class="btn btn-outline-dark btn-sm" data-log-back>
-                        <i class="bi bi-arrow-left" aria-hidden="true"></i>${tr("history")}
-                    </button>
-                    <strong class="text-break" id="scheduleLogTitle"></strong>
-                    <div class="schedule-controls flex-nowrap ml-auto" data-log-actions>
-                        <select class="form-control form-control-sm" data-log-file aria-label="${tr("logs")}"></select>
+            <dialog id="scheduleLog" data-log-view aria-labelledby="scheduleLogTitle">
+                <header class="schedule-controls mb-3" data-log-toolbar>
+                    <div class="mr-auto text-break" id="scheduleLogTitle">
+                        <strong><i class="bi bi-terminal mr-2" aria-hidden="true"></i>${tr("logs")}</strong>
+                        <div class="small text-muted" data-log-run></div>
+                    </div>
+                    <div class="schedule-controls flex-nowrap" data-log-actions>
+                        <select class="form-control form-control-sm" data-log-file aria-label="${tr("logs")}" autofocus></select>
                         <a class="btn btn-outline-dark btn-sm text-nowrap" data-log-download download
                            aria-label="${tr("download file")}" title="${tr("download file")}">
                             <i class="bi bi-download" aria-hidden="true"></i><span class="d-none d-sm-inline">${tr("download file")}</span>
                         </a>
                     </div>
-                </div>
+                    <button type="button" class="close" data-log-close aria-label="${I18N.i("close")}">&times;</button>
+                </header>
                 <div class="small text-break mb-2 d-none" data-log-reason role="status"></div>
-                <div class="schedule-controls small text-muted mb-2 d-none" data-log-work>
-                    <span><i class="bi bi-folder2-open mr-1" aria-hidden="true"></i>${tr("workspace")}</span>
-                    <span class="d-inline-flex align-items-center mw-100">
-                        <code class="text-break" data-log-path></code>
-                        <button type="button" class="btn btn-link btn-sm flex-shrink-0 p-0 ml-1" data-log-path-copy
-                                title="${tr("copy path")}" aria-label="${tr("copy path")}">
-                            <i class="bi bi-clipboard" aria-hidden="true"></i>
+                <div class="schedule-controls small text-muted">
+                    <div class="schedule-controls mw-100 mb-2 d-none" data-log-work>
+                        <span><i class="bi bi-folder2-open mr-1" aria-hidden="true"></i>${tr("workspace")}</span>
+                        <span class="d-inline-flex align-items-center mw-100">
+                            <code class="text-break" data-log-path></code>
+                            <button type="button" class="btn btn-link btn-sm flex-shrink-0 p-0 ml-1" data-log-path-copy
+                                    title="${tr("copy path")}" aria-label="${tr("copy path")}">
+                                <i class="bi bi-clipboard" aria-hidden="true"></i>
+                            </button>
+                        </span>
+                    </div>
+                    <div class="schedule-controls ml-auto mb-2 d-none" data-log-connection>
+                        <span data-ssh-status role="status"></span>
+                        <a class="btn btn-outline-dark btn-sm text-nowrap" data-ssh-local rel="noopener">
+                            <i class="bi bi-terminal" aria-hidden="true"></i>${I18N.i("open local ssh")}
+                        </a>
+                        <button type="button" class="btn btn-outline-dark btn-sm text-nowrap" data-log-ssh>
+                            <i class="bi bi-clipboard" aria-hidden="true"></i>${tr("workspace ssh")}
                         </button>
-                    </span>
-                    <a class="btn btn-outline-dark btn-sm text-nowrap ml-auto d-none" data-ssh-local rel="noopener">
-                        <i class="bi bi-terminal" aria-hidden="true"></i>${I18N.i("open local ssh")}
-                    </a>
-                    <button type="button" class="btn btn-outline-dark btn-sm text-nowrap d-none" data-log-ssh>
-                        <i class="bi bi-clipboard" aria-hidden="true"></i>${tr("workspace ssh")}
-                    </button>
+                    </div>
                 </div>
                 <div class="small text-muted" data-log-status role="status"></div>
                 <div class="bootstrap-log diag-log" data-log-output tabindex="0" aria-labelledby="scheduleLogTitle"></div>
-            </section>
+            </dialog>
         <dialog id="scheduleDelete" role="alertdialog" aria-labelledby="scheduleDeleteTitle"
                 aria-describedby="scheduleDeleteScope scheduleDeleteRisk scheduleDeleteHistory">
             <h5 id="scheduleDeleteTitle">
@@ -384,13 +390,12 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
     const runsPath = "/cluster/bootstrap/runs";
     const runPath = run => runsPath + "/" + encodeURIComponent(run.id);
     const logURL = (run, file) => "/api/v1" + runPath(run) + "/logs/" + encodeURIComponent(file);
-    const scheduleView = find("[data-schedule-body], [data-next]");
-    const logView = find("[data-log-view]");
+    const logDialog = find("#scheduleLog")[0];
     const logFile = find("[data-log-file]");
     const logOutput = find("[data-log-output]");
     const logStatus = find("[data-log-status]");
     const logDownload = find("[data-log-download]");
-    let activeRun, live, logRequest, logTimer, returnTo, lastText;
+    let activeRun, live, logRequest, logTimer, lastText;
     function stopLog() {
         clearTimeout(logTimer);
         logRequest?.abort();
@@ -417,33 +422,53 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         return ["running", "failed", "unknown"].includes(run.state) ||
             (run.exit != null && ["error", "timeout"].includes(run.state));
     }
-    let workspaceSeq = 0;
+    function canSSH(run) {
+        return !!run.uuid && view.bundleMembers.some(m => m.instance === run.uuid && m.node === run.node && m.canSSH);
+    }
+    const local = find("[data-ssh-local]");
+    const ssh = find("[data-log-ssh]");
+    const sshStatus = find("[data-ssh-status]");
+    let directory, sshDestination;
+    function updateCommand() {
+        if (!sshDestination) return;
+        let command = "ssh " + sshDestination;
+        if (directory) {
+            const path = directory === "~/repo" || /^\/[a-zA-Z0-9_./-]+$/.test(directory) ? directory : shellQuote(directory);
+            // A retained log can outlive its checkout. Keep the login usable if cd fails.
+            const remote = shellQuote(`cd -P ${path}; exec "$SHELL" -i`);
+            command = `ssh -t ${sshDestination} ${remote}`;
+        }
+        ssh.attr("title", command).prop("disabled", false);
+    }
+    ssh.on("click", () => copyValue(ssh.attr("title")));
     function showWorkspace(run) {
-        const seq = ++workspaceSeq;
-        const work = find("[data-log-work]").addClass("d-none");
-        const local = find("[data-ssh-local]").addClass("d-none").removeAttr("href");
-        const ssh = find("[data-log-ssh]").addClass("d-none").off("click").removeAttr("title");
-        if (!run) return;
-        const dir = workDirectory(run, view.projectPath);
-        if (!dir || /[\x00-\x1f\x7f]/.test(dir)) return;
-        work.removeClass("d-none").find("[data-log-path]").text(dir);
-        const member = view.bundleMembers.find(m => m.instance === run.uuid && m.node === run.node);
-        if (!member?.canSSH) return;
+        directory = run ? workDirectory(run, view.projectPath) : "";
+        if (/[\x00-\x1f\x7f]/.test(directory)) directory = "";
+        find("[data-log-work]").toggleClass("d-none", !directory).find("[data-log-path]").text(directory);
+        updateCommand();
+    }
+    function showAccess(run) {
+        sshDestination = "";
+        local.addClass("disabled").attr("aria-disabled", "true").removeAttr("href");
+        ssh.prop("disabled", true).removeAttr("title");
+        showWorkspace(hasWorkspace(run) ? run : null);
+        const allowed = canSSH(run);
+        find("[data-log-connection]").toggleClass("d-none", !allowed);
+        if (!allowed) return;
+        sshStatus.text(I18N.i("loading"));
+        const unavailable = () => {
+            if (!closed && activeRun === run) sshStatus.text(I18N.i("ssh access unavailable"));
+        };
         page.api.instanceSSH(run.uuid, run.node, info => {
-            if (closed || seq !== workspaceSeq || activeRun !== run || (info?.uuid && info.uuid !== run.uuid)) return;
+            if (closed || activeRun !== run) return;
             const {host, user, port} = sshTarget(info);
-            // Build the local command only from validated endpoint fields.
-            if (!/^[a-z0-9:][a-z0-9.:-]*$/i.test(host) || (user && !/^[a-z_][a-z0-9_.-]*$/i.test(user)) ||
-                !Number.isInteger(port) || port > 65535) return;
-            const dest = user ? user + "@" + host : host;
-            const path = dir === "~/repo" || /^\/[a-zA-Z0-9_./-]+$/.test(dir) ? dir : shellQuote(dir);
-            const remote = shellQuote(`cd -P ${path} && exec "$SHELL" -i`);
-            const command = `ssh -t ${port === 22 ? "" : "-p " + port + " "}${dest} ${remote}`;
-            local.attr("href", localSSHURL(info)).removeClass("d-none");
-            ssh.attr("title", command).removeClass("d-none").on("click", () => copyValue(command));
-        }, () => {
-            // The directory remains visible even if SSH information is unavailable.
-        });
+            if ((info?.uuid && info.uuid !== run.uuid) || !/^[a-z0-9:][a-z0-9.:-]*$/i.test(host) ||
+                (user && !/^[a-z_][a-z0-9_.-]*$/i.test(user)) || !Number.isInteger(port) || port > 65535) return unavailable();
+            sshStatus.empty();
+            local.attr("href", localSSHURL(info)).removeClass("disabled").removeAttr("aria-disabled");
+            sshDestination = (port === 22 ? "" : "-p " + port + " ") + (user ? user + "@" : "") + host;
+            updateCommand();
+        }, unavailable);
     }
     function showReason(run) {
         const text = run.state === "unknown" ?
@@ -511,41 +536,40 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         else loadArchive();
     }
     function showLogs(run, button) {
-        if (isConsoleRun(run) && !run.currentConsole) {
-            find("[data-error]").text(tr("archive summary"));
-            return;
-        }
-        activeRun = run;
-        returnTo = button;
-        find("#scheduleLogTitle").text([run.member, run.node, new Date(run.started).toLocaleString()].filter(Boolean).join(" · "));
+        // Give each opening a distinct identity, even when reopening the same row.
+        activeRun = {...run};
+        find("[data-log-run]").text([run.member, run.node, new Date(run.started).toLocaleString()].filter(Boolean).join(" · "));
         live = run.state === "running";
         showReason(run);
-        showWorkspace(hasWorkspace(run) ? run : null);
+        showAccess(activeRun);
         logDownload.addClass("d-none").removeAttr("href");
-        const names = isConsoleRun(run) ? ["bootstrap.log"] :
+        const names = isConsoleRun(run) ? (run.currentConsole ? ["bootstrap.log"] : []) :
             live ? ["bootstrap.log", "star-auto.log"] : (run.files || []).map(f => f.name);
         setFiles(names);
-        scheduleView.addClass("d-none");
-        logView.removeClass("d-none").scrollTop(0);
-        logFile.trigger("focus");
+        logDialog.classList.toggle("summary-only", !names.length);
+        button.focus({preventScroll:true});
+        logDialog.showModal();
+        logDialog.scrollTop = 0;
         if (names.length) loadLog();
-        else logStatus.text(tr("log unavailable"));
+        else if (isConsoleRun(run)) logStatus.text(tr("archive summary"));
+        else logStatus.text(tr(run.archive === "expired" ? "archive expired" : "log unavailable"));
     }
-    function backToHistory() {
+    function closeLogs() {
         stopLog();
         const refresh = activeRun.state === "running";
         activeRun = null;
         lastText = null;
         logOutput.empty();
-        logView.addClass("d-none");
-        scheduleView.removeClass("d-none");
-        if (returnTo.isConnected) returnTo.focus();
-        else find("[data-refresh]").trigger("focus");
+        logDialog.close();
         if (refresh) request("GET", undefined, false);
     }
     logFile.on("change", () => loadLog());
     find("[data-log-path-copy]").on("click", () => copyValue(find("[data-log-path]").text()));
-    find("[data-log-back]").on("click", backToHistory);
+    find("[data-log-close]").on("click", closeLogs);
+    logDialog.addEventListener("cancel", e => {
+        e.preventDefault();
+        closeLogs();
+    });
     const selectedRuns = () => find("[data-select-run]:checked").map((_, el) => $(el).data("run")).get();
     const selectAll = find("[data-select-runs]");
     function updateSelection() {
@@ -561,7 +585,9 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
     find("[data-delete-selected]").on("click", e => confirmDelete(e.currentTarget, selectedRuns()));
     const renderRows = () => {
         const selected = new Set(selectedRuns().map(run => run.id));
-        const body = find("tbody").empty();
+        const body = find("[data-schedule-body] tbody");
+        const focusedRun = body.find("[data-log-preview]:focus").closest("tr").attr("title");
+        body.empty();
         const term = find("[data-search]").val().trim().toLowerCase();
         const matches = term ? rows.filter(r => [r.id,r.member,r.node,r.project,r.auto,r.state,tr(r.state),r.started,
             new Date(r.started).toLocaleString(),r.trigger,tr(r.trigger),r.actor,r.reason,runReason(r)].join(" ").toLowerCase().includes(term)) : rows;
@@ -601,10 +627,12 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
             }
             const actions = cell().addClass("text-nowrap");
             const available = !!run.files?.length;
-            $('<button type="button" class="btn btn-outline-dark btn-sm" data-log-preview>')
-                .prop("disabled", isConsoleRun(run) ? !run.currentConsole : !available && !hasWorkspace(run))
+            const hasLogs = isConsoleRun(run) ? run.currentConsole : available || run.state === "running";
+            const previewButton = $('<button type="button" class="btn btn-outline-dark btn-sm" data-log-preview aria-haspopup="dialog">')
+                .prop("disabled", !hasLogs && !hasWorkspace(run) && !canSSH(run))
                 .append('<i class="bi bi-eye" aria-hidden="true"></i>', tr("preview logs"))
                 .on("click", e => showLogs(run, e.currentTarget)).appendTo(actions);
+            if (run.id === focusedRun) previewButton[0].focus({preventScroll:true});
             const download = $('<a class="btn btn-outline-dark btn-sm ml-1" data-log-archive download>')
                 .attr("title", tr("zip")).append('<i class="bi bi-download" aria-hidden="true"></i>', tr("download"))
                 .appendTo(actions);
@@ -689,12 +717,6 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         renderRows();
         find(".card-body-hdl")[0].scrollIntoView({block:"nearest"});
     });
-    root.on("keydown", e => {
-        if (e.key === "Escape" && activeRun) {
-            e.stopImmediatePropagation();
-            backToHistory();
-        }
-    });
     find("form").on("submit",e=>{
         e.preventDefault();
         request("PUT",{enabled:true,...calendar()});
@@ -719,8 +741,8 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         deleteDialog.showModal();
     }
     find("[data-delete-plan]").on("click", e => confirmDelete(e.currentTarget));
-    // Escape dismisses only the warning, leaving the schedule and history intact.
-    find("#scheduleDelete").on("keydown", e => {
+    // Escape dismisses only the active dialog.
+    find("#scheduleDelete, #scheduleLog").on("keydown", e => {
         if (e.key === "Escape") e.stopPropagation();
     });
     find("[data-cancel-delete]").on("click", () => deleteDialog.close());
@@ -738,6 +760,7 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
     return () => {
         closed = true;
         if (deleteDialog.open) deleteDialog.close();
+        if (logDialog.open) logDialog.close();
         stopLog();
         stopPreview();
         clearTimeout(timer);

@@ -133,7 +133,7 @@ Token。管理面在服务端保存凭据，调用节点时按目标选择。管
 | 镜像 | `image:r` / `image:rw` | 镜像只读/读写、上传/下载 |
 | 部署密钥与 Agent 认证 | `secret:r` / `secret:rw` | deploy key 读写；`/api/v1/catalog/auth*`：状态读取按 `secret:r/rw`、`catalog:r/rw`、`cluster:r/rw`；**修改/测试/导出/下载明文凭据还要求 admin 角色 + `admin` scope（token）或管理员会话** |
 | 节点身份 | `node:identity:r` | 节点身份读取 |
-| 节点事实 | `node:facts:r` | 节点 facts 读取 |
+| 节点事实 | `node:facts:r` | 节点 facts 和节点资源趋势读取 |
 | 节点实例联邦 | `node:instances:r` / `node:instances:rw` | 节点实例联邦读/写 |
 | 节点网络联邦 | `node:networks:r` / `node:networks:rw` | 节点网络联邦读/写 |
 | 节点存储联邦 | `node:datastores:r` / `node:datastores:rw` | 节点存储联邦读/写、删除 |
@@ -343,6 +343,8 @@ TTL 与回收（LS-1a/1b）：创建/批量/集群创建接受 `ttl`（如 `30m`
 ```text
 /api/v1/node/identity
 /api/v1/node/facts
+/api/v1/node/history
+/api/v1/node/history/interval
 /api/v1/node/instances
 /api/v1/node/instances/{id}
 /api/v1/node/instances/{id}/action
@@ -463,6 +465,8 @@ token 且有 env:rw                      -> 本账号托管环境读写、引导
 | POST | `/api/v1/nodes/{node}/maintenance` | 维护模式 | cluster:rw / admin |
 | POST | `/api/v1/nodes/{node}/quarantine` | 隔离 | cluster:rw / admin |
 | POST | `/api/v1/nodes/{node}/release` | 解除隔离 | cluster:rw / admin |
+| PUT | `/api/v1/nodes/{node}/history/interval` | 修改节点资源采样间隔，请求体 `{"interval":30}`，可选 5、10、15、30、60 秒；节点写入配置目录的 `host-history.json` 并立即唤醒采集循环 | cluster:rw / admin |
+| GET | `/api/v1/cluster/dashboard/history?node={node}&range=2h&width=600` | 单节点资源趋势。将 `node={node}` 换为 `scope=all` 汇总可见节点，返回参与数 `reporting` 和总数 `total`。仪表盘提供 2h（默认）、8h、24h、48h，接口兼容 15m、1h、6h，图宽支持 120–1000。返回当前采样间隔（默认 10 秒）、绘图步长、各段峰值和最新值，网络收发和磁盘读写（`diskRead`、`diskWrite`）单位为 B/s，磁盘使用率 `disk` 为百分比，负值代表缺失 | 与仪表盘和节点可见性一致，节点端需 node:facts:r |
 | GET | `/api/v1/nodes/{node}/facts` | 节点事实 | cluster:r / admin |
 | GET | `/api/v1/nodes/{node}/token` | 查看节点 service token 的 scope（不返回明文）；与 `/api/v1/nodes/{node}` 一样受节点可见性过滤（不可见返回 404 `node_not_found`） | cluster:r / admin（或可见该节点的资源 scope token） |
 

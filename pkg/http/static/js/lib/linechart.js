@@ -188,8 +188,17 @@ export function chartGeometry(points, series, opts = {}) {
         }
         return (t - times[lo] <= times[hi] - t) ? lo : hi;
     };
+    // Peak timestamps are the first samples in clock-aligned buckets.
+    // Their separation alone cannot tell us whether a bucket was skipped.
+    const gap = (i) => {
+        if (i <= 0 || i >= times.length) return true;
+        if (opts.bucketSeconds) {
+            return Math.floor(times[i] / opts.bucketSeconds) - Math.floor(times[i - 1] / opts.bucketSeconds) > 1;
+        }
+        return opts.maxGap && times[i] - times[i - 1] > opts.maxGap;
+    };
     return {
-        width, height, pad, plotW, plotH, t0, t1, span,
+        width, height, pad, plotW, plotH, t0, t1, span, gap,
         leftMax, rightMax, hasRight,
         x, leftY, rightY, timeAt, nearestIndex,
         withDate: span >= 12 * 60 * 60,
@@ -203,7 +212,8 @@ function seriesPath(points, s, geo) {
     for (let i = 0; i < points.length; i++) {
         let px = geo.x(points[i].t);
         let py = axisY(seriesValue(points[i], s.key));
-        d += `${i === 0 ? "M" : "L"}${px.toFixed(1)} ${py.toFixed(1)}`;
+        const start = geo.gap(i);
+        d += `${start ? "M" : "L"}${px.toFixed(1)} ${py.toFixed(1)}`;
     }
     return d;
 }
@@ -212,7 +222,7 @@ function seriesPath(points, s, geo) {
 // thin polyline per series and, when opts.hover is set, a crosshair and a
 // tooltip shell that bindChartHover fills in.
 export function lineChart(points, series, opts = {}) {
-    if (!Array.isArray(points) || points.length === 0) {
+    if (!Array.isArray(points) || (!points.length && !(opts.fixedWindow && opts.end > opts.start))) {
         return `<div class="line-chart-empty">${opts.empty || "No data"}</div>`;
     }
     series = Array.isArray(series) ? series : [];
@@ -262,7 +272,7 @@ export function lineChart(points, series, opts = {}) {
     // Clock-aligned x labels and vertical grid lines. A 24h window starts and
     // ends at the same clock time, so the date is added to the label then.
     const step = Number(opts.xTickStep) || tickStep(geo.span, number(opts.xTicks, 6));
-    const first = Math.ceil(geo.t0 / step) * step;
+    const first = opts.fixedWindow ? geo.t0 : Math.ceil(geo.t0 / step) * step;
     for (let t = first; t <= geo.t1; t += step) {
         let px = geo.x(t);
         let anchor = "middle";
@@ -278,6 +288,11 @@ export function lineChart(points, series, opts = {}) {
     // The axis reads in the browser's zone; name the offset once so the window
     // is never mistaken for another zone.
     out += `<text class="line-chart-axis" x="${width - pad.right}" y="${pad.top - 5}" text-anchor="end">${zoneOffset(new Date(geo.t1 * 1000))}</text>`;
+
+    if (!points.length) {
+        return out + `<text class="line-chart-axis" x="${pad.left + plotW / 2}" y="${pad.top + plotH / 2}"` +
+            ` text-anchor="middle">${escapeAttr(opts.empty || "No data")}</text></svg></div>`;
+    }
 
     // One thin polyline per series plus a dot for the newest sample.
     for (let s of series) {
@@ -373,7 +388,15 @@ export function bindChartHover(frame, points, series, opts = {}) {
             hide();
             return;
         }
-        const point = points[geo.nearestIndex(geo.timeAt(px))];
+        const time = geo.timeAt(px);
+        const index = geo.nearestIndex(time);
+        const point = points[index];
+        // Keep the hit area of an isolated dot without snapping across empty time.
+        if (opts.fixedWindow && geo.gap(time < point.t ? index : index + 1) &&
+            Math.abs(px - geo.x(point.t)) > DOT_RADIUS) {
+            hide();
+            return;
+        }
         const cx = geo.x(point.t);
         crosshair.setAttribute("x1", cx.toFixed(1));
         crosshair.setAttribute("x2", cx.toFixed(1));

@@ -39,7 +39,9 @@ func SetNodeStartedAt(value string) {
 
 func (Node) Router(router *mux.Router) {
 	router.HandleFunc("/api/v1/node/identity", Node{}.Identity).Methods("GET")
+	router.HandleFunc("/api/v1/node/history/interval", Node{}.SetHistoryInterval).Methods("PUT")
 	router.HandleFunc("/api/v1/node/facts", Node{}.Facts).Methods("GET")
+	router.HandleFunc("/api/v1/node/history", Node{}.DashboardHistory).Methods("GET")
 	router.HandleFunc("/api/v1/node/instances", Node{}.Instances).Methods("GET")
 	router.HandleFunc("/api/v1/node/instances/{id}", Node{}.Instance).Methods("GET")
 	router.HandleFunc("/api/v1/node/instances/{id}/action", Node{}.InstanceAction).Methods("POST")

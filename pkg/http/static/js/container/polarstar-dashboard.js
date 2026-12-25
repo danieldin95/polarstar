@@ -5,6 +5,7 @@ import {Permission} from "../lib/permission.js";
 import {I18N} from "../lib/i18n.js";
 import {formatClock, formatShortTime, formatTime} from "../lib/time.js";
 import {formatRate} from "../lib/linechart.js";
+import {NodeHistory} from "../widget/index/nodehistory.js";
 import {nodeStateClass} from "./cluster.js";
 
 // The manager-wide monitoring page shows cluster aggregates and per-node facts.
@@ -42,6 +43,42 @@ function nodeStateLabel(state) {
     const key = `node state ${state}`;
     const label = I18N.i(key);
     return label === key ? (state || "—") : label;
+}
+
+const deploymentStateIcons = {
+    running: "bi-play-circle-fill",
+    shutoff: "bi-stop-circle",
+    creating: "bi-plus-circle",
+    deleting: "bi-trash",
+    failed: "bi-x-circle-fill",
+    mixed: "bi-arrow-left-right",
+    unknown: "bi-question-circle",
+    paused: "bi-pause-circle",
+    crashed: "bi-exclamation-octagon-fill",
+    degraded: "bi-exclamation-triangle",
+    ready: "bi-check-circle-fill",
+    "other states": "bi-dash-circle",
+};
+
+const deploymentStateTones = {
+    running: "text-success",
+    creating: "text-info",
+    deleting: "text-danger",
+    failed: "text-danger",
+    crashed: "text-danger",
+    degraded: "text-warning",
+    mixed: "text-warning",
+    unknown: "text-warning",
+    paused: "text-warning",
+    ready: "text-success",
+};
+
+function deploymentStateIcon(label) {
+    return deploymentStateIcons[label] || "bi-dash-circle";
+}
+
+function deploymentStateTone(label, count) {
+    return count > 0 ? deploymentStateTones[label] || "" : "";
 }
 
 // Utilization cells and card borders share the same thresholds.
@@ -110,6 +147,7 @@ export class Dashboard extends Container {
         super(props);
         this.current = "#index";
         this.api = new ClusterApi({silent: true});
+        this.trends = new NodeHistory(this.api);
         this.alive = true;
         this.seq = 0;
         this.timer = 0;
@@ -166,6 +204,7 @@ export class Dashboard extends Container {
             updated.text(I18N.i("statistics unavailable"));
             if ([401, 403].includes(error.status) || !$(this.id(".dash-kpi")).length) {
                 $(this.id("#dashboard-body")).text(I18N.i("statistics unavailable"));
+                this.trends.stop();
                 updateDashboardStats(null);
             }
             this.schedule();
@@ -334,7 +373,9 @@ export class Dashboard extends Container {
         }
         const deployments = Permission.canReadEnvironments() && data.deployments ? {
             available: true, total: Object.values(counts).reduce((sum, count) => sum + count, 0),
-            states: Object.entries(counts).map(([label, count]) => ({label, count})),
+            states: Object.entries(counts).map(([label, count]) => ({
+                label, count, icon: deploymentStateIcon(label), tone: deploymentStateTone(label, count),
+            })),
         } : null;
         const now = Date.now();
         const expiryWarnings = (deployments && data.expiryWarnings || []).map(warning => {
@@ -384,6 +425,7 @@ export class Dashboard extends Container {
 
     renderView(view) {
         $(this.id("#dashboard-body")).html(this.compile(this.bodyTemplate, view));
+        this.trends.mount($(this.id("#dashboard-trends")), view.nodes);
     }
 
     get bodyTemplate() {
@@ -400,31 +442,33 @@ export class Dashboard extends Container {
             </a>
             {{/each}}
         </section>
-        {{if deployments}}
-        <a href="#/deployments" id="dashboard-deployments" class="dash-card">
-            <span class="dash-card-title"><i class="bi bi-play-circle mr-2" aria-hidden="true"></i>{{'project deployments' | i}}
-                {{if deployments.available}}<strong class="ml-2">{{deployments.total}}</strong>{{/if}}</span>
-            {{if deployments.available}}
-            {{each deployments.states state}}
-            <span class="text-muted" data-deployment-state="{{state.label}}">{{state.label | i}}
-                <strong class="ml-2 {{if state.label === 'failed' && state.count}}text-danger{{else if state.label === 'running' && state.count}}text-success{{/if}}">{{state.count}}</strong>
-            </span>
-            {{/each}}
-            {{else}}<span class="text-muted">{{'statistics unavailable' | i}}</span>{{/if}}
-            <i class="bi bi-chevron-right ml-auto" aria-hidden="true"></i>
-        </a>
-        {{/if}}
         <div class="dash-panels">
-            {{if expiryWarnings.length}}
-            <article id="dashboard-expiry" class="dash-card dash-card-wide" aria-labelledby="dashboard-expiry-title">
-                <div class="dash-card-head flex-wrap">
-                    <h2 class="dash-card-title" id="dashboard-expiry-title">
-                        <i class="bi bi-exclamation-triangle-fill text-warning mr-2" aria-hidden="true"></i>{{'deployment expiry warnings' | i}}
-                        <strong class="ml-2">{{expiryWarnings.length}}</strong>
-                    </h2>
-                    <span class="dash-card-desc">{{'expiry warning hint' | i}}</span>
-                </div>
-                <ul class="list-unstyled mb-0">
+            {{if deployments}}
+            <article class="dash-card dash-card-wide" aria-labelledby="dashboard-deployments-title">
+                <a href="#/deployments" id="dashboard-deployments">
+                    <span class="dash-card-title" id="dashboard-deployments-title">
+                        <i class="bi bi-play-circle mr-2" aria-hidden="true"></i>{{'project deployments' | i}}
+                        {{if deployments.available}}<strong class="ml-2">{{deployments.total}}</strong>{{/if}}
+                    </span>
+                    {{if deployments.available}}
+                    {{each deployments.states state}}
+                    <span class="dash-status-count{{if state.tone}} {{state.tone}}{{/if}}" data-deployment-state="{{state.label}}"
+                          title="{{state.label | i}} {{state.count}}" aria-label="{{state.label | i}} {{state.count}}">
+                        <i class="bi {{state.icon}}" aria-hidden="true"></i><strong>{{state.count}}</strong>
+                    </span>
+                    {{/each}}
+                    {{else}}<span class="text-muted">{{'statistics unavailable' | i}}</span>{{/if}}
+                    {{if expiryWarnings.length}}
+                    <span id="dashboard-expiry-title" class="dash-status-count text-warning"
+                          title="{{'deployment expiry warnings' | i}} {{expiryWarnings.length}}"
+                          aria-label="{{'deployment expiry warnings' | i}} {{expiryWarnings.length}}">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><strong>{{expiryWarnings.length}}</strong>
+                    </span>
+                    {{/if}}
+                    <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                </a>
+                {{if expiryWarnings.length}}
+                <ul id="dashboard-expiry" class="list-unstyled mb-0" aria-labelledby="dashboard-expiry-title">
                     {{each expiryWarnings item}}
                     <li data-expiry="{{item.level}}">
                         <div class="text-break">
@@ -438,6 +482,7 @@ export class Dashboard extends Container {
                     </li>
                     {{/each}}
                 </ul>
+                {{/if}}
             </article>
             {{/if}}
             {{if automation.length}}
@@ -445,10 +490,12 @@ export class Dashboard extends Container {
                 <div class="dash-card-head">
                     <h2 class="dash-card-title" id="dashboard-failures-title">
                         <i class="bi bi-terminal mr-2" aria-hidden="true"></i>{{'automation' | i}}
-                        <span class="ml-3 text-nowrap" data-automation-state="failed">{{'failed' | i}}
-                            <strong class="ml-1{{if failureCount}} text-danger{{/if}}">{{failureCount}}</strong></span>
-                        <span class="ml-3 text-nowrap" data-automation-state="running">{{'schedule running' | i}}
-                            <strong class="ml-1{{if runningCount}} text-info{{/if}}">{{runningCount}}</strong></span>
+                        <span class="dash-status-count ml-3{{if failureCount}} text-danger{{/if}}" data-automation-state="failed"
+                              title="{{'failed' | i}} {{failureCount}}" aria-label="{{'failed' | i}} {{failureCount}}">
+                            <i class="bi bi-x-octagon-fill" aria-hidden="true"></i><strong>{{failureCount}}</strong></span>
+                        <span class="dash-status-count ml-3{{if runningCount}} text-info{{/if}}" data-automation-state="running"
+                              title="{{'schedule running' | i}} {{runningCount}}" aria-label="{{'schedule running' | i}} {{runningCount}}">
+                            <i class="bi bi-arrow-repeat" aria-hidden="true"></i><strong>{{runningCount}}</strong></span>
                     </h2>
                     <span class="dash-card-desc">{{'dashboard automation hint' | i}}</span>
                 </div>
@@ -482,7 +529,7 @@ export class Dashboard extends Container {
             <article id="dashboard-node-health" class="dash-card dash-card-wide{{if allNodesReady}} is-healthy{{/if}}">
                 <div class="dash-card-head">
                     <div class="dash-card-heading">
-                        <h2 class="dash-card-title">{{'node health' | i}}</h2>
+                        <h2 class="dash-card-title"><i class="bi bi-hdd-rack mr-2" aria-hidden="true"></i>{{'node health' | i}}</h2>
                         <p class="dash-card-desc">{{'node health hint' | i}}</p>
                     </div>
                     <a class="dash-card-hint" href="#/cluster">{{'cluster' | i}}</a>
@@ -520,10 +567,14 @@ export class Dashboard extends Container {
                     </table>
                 </div>
             </article>
+            <article id="dashboard-trends" class="dash-card dash-card-wide" aria-labelledby="dashboard-trends-title" hidden></article>
             <article id="dashboard-guest-usage" class="dash-card" aria-labelledby="dashboard-guest-usage-title">
                 <div class="dash-card-head">
                     <div class="dash-card-heading">
-                        <h2 id="dashboard-guest-usage-title" class="dash-card-title">{{'running guest usage' | i}}</h2>
+                        <h2 id="dashboard-guest-usage-title" class="dash-card-title">
+                            <span class="guest-vm-icon mr-2" aria-hidden="true"></span>{{'running guest usage' | i}}
+                        </h2>
+                        <p class="dash-card-desc">{{'running guest usage hint' | i}}</p>
                     </div>
                 </div>
                 {{if runningGuests.length}}
@@ -559,10 +610,10 @@ export class Dashboard extends Container {
                 </div>
                 {{/if}}
             </article>
-            <article class="dash-card">
+            <article id="dashboard-datastore-usage" class="dash-card" aria-labelledby="dashboard-datastore-usage-title">
                 <div class="dash-card-head">
                     <div class="dash-card-heading">
-                        <h2 class="dash-card-title">{{'datastore usage' | i}}</h2>
+                        <h2 id="dashboard-datastore-usage-title" class="dash-card-title"><i class="bi bi-hdd-stack mr-2" aria-hidden="true"></i>{{'datastore usage' | i}}</h2>
                         <p class="dash-card-desc">{{'datastore usage hint' | i}}</p>
                     </div>
                 </div>
@@ -606,7 +657,6 @@ export class Dashboard extends Container {
                                     <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <span></span>
                                 </span>
                             </span>
-                            <span class="page-head-desc">{{'cluster dashboard description' | i}}</span>
                         </span>
                     </div>
                     <div class="col-auto d-flex align-items-center ml-auto">
@@ -636,6 +686,7 @@ export class Dashboard extends Container {
     }
 
     destroy() {
+        this.trends.stop();
         this.alive = false;
         this.seq += 1;
         window.clearTimeout(this.timer);

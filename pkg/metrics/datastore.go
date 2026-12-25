@@ -33,14 +33,7 @@ const (
 	datastoreInterval = 30 * time.Second
 )
 
-// datastoreRead is a variable so tests can feed a stub instead of virsh.
-var datastoreRead = readDatastores
-
-func readDatastores() ([]DatastoreUsage, error) {
-	pools, err := storage.ListPools()
-	if err != nil {
-		return nil, err
-	}
+func readDatastores(pools []storage.Pool) []DatastoreUsage {
 	usage := make([]DatastoreUsage, 0, len(pools))
 	for _, pool := range pools {
 		info, err := pool.GetInfo()
@@ -59,7 +52,7 @@ func readDatastores() ([]DatastoreUsage, error) {
 			Available:  info.Available,
 		})
 	}
-	return usage, nil
+	return usage
 }
 
 type datastoreSampler struct {
@@ -75,18 +68,45 @@ var DATASTORES = &datastoreSampler{
 	history: map[string][]DatastorePoint{},
 }
 
+// Read capacity on every host tick. Pool inventory and datastore-specific
+// charts keep their 30-second cadence, independent of the CPU and NIC worker.
 func (s *datastoreSampler) loop() {
+	interval, changed := HOST.schedule()
+	ticker := time.NewTicker(min(interval, datastoreInterval))
+	defer ticker.Stop()
+	var pools []storage.Pool
+	var next time.Time
+	sample := func(now time.Time) {
+		refresh := !now.Before(next)
+		if refresh {
+			var err error
+			pools, err = storage.ListPools()
+			if err != nil {
+				HOST.recordDisk(now, nil, 0)
+				return
+			}
+			next = now.Truncate(min(interval, datastoreInterval)).Add(datastoreInterval)
+		}
+		usage := readDatastores(pools)
+		HOST.recordDisk(now, usage, len(pools))
+		if refresh {
+			s.record(now, usage)
+		}
+	}
+	sample(time.Now())
 	for {
-		s.sampleAt(time.Now())
-		time.Sleep(datastoreInterval)
+		select {
+		case <-changed:
+			interval, changed = HOST.schedule()
+			ticker.Reset(min(interval, datastoreInterval))
+			sample(time.Now())
+		case now := <-ticker.C:
+			sample(now)
+		}
 	}
 }
 
-func (s *datastoreSampler) sampleAt(now time.Time) {
-	usage, err := datastoreRead()
-	if err != nil {
-		return
-	}
+func (s *datastoreSampler) record(now time.Time, usage []DatastoreUsage) {
 	at := now.Unix()
 	cut := at - int64(datastoreWindow.Seconds())
 	s.mu.Lock()

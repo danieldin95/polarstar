@@ -2829,16 +2829,74 @@ select {
     display: flex;
     flex-flow: row wrap;
     align-items: center;
-    gap: .5rem 1.8rem;
+    gap: .5rem 1.1rem;
     padding: .85rem 1rem;
-    margin-top: .85rem;
     color: inherit;
+    font-size: .82rem;
+    font-variant-numeric: tabular-nums;
     text-decoration: none;
 }
 
 #dashboard-deployments:hover,
-#dashboard-deployments:focus {
-    border-color: var(--ps-link);
+#dashboard-deployments:focus-visible {
+    background: var(--ps-hover);
+}
+
+#dashboard-deployments > .bi-chevron-right {
+    margin-left: auto;
+}
+
+#dashboard-deployments [data-deployment-state] {
+    text-transform: capitalize;
+    white-space: nowrap;
+}
+
+.dash-status-count {
+    display: inline-flex;
+    align-items: center;
+    gap: .28rem;
+    color: var(--ps-muted);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.dash-status-count > .bi {
+    width: auto;
+    font-size: 1rem;
+    line-height: 1;
+}
+
+.dash-status-count > strong {
+    color: inherit;
+    font-weight: inherit;
+}
+
+#dashboard-deployments .dash-status-count {
+    min-width: 1.75rem;
+    justify-content: center;
+}
+
+.dash-card-title > .guest-vm-icon {
+    margin-top: -.08rem;
+}
+
+#dashboard-expiry-title {
+    color: var(--ps-warn);
+    font-weight: 600;
+}
+
+@media (max-width: 767.98px) {
+    #dashboard-deployments .dash-card-title {
+        flex: 1 0 calc(100% - 2.5rem);
+        order: -2;
+    }
+    #dashboard-deployments > .bi-chevron-right {
+        order: -1;
+    }
+    #dashboard-expiry-title {
+        width: 100%;
+    }
 }
 
 #dashboard-body > .dash-panels {
@@ -2854,7 +2912,7 @@ select {
     font-size: inherit;
 }
 #dashboard-expiry {
-    border-left: 3px solid var(--ps-warn);
+    border-top: 1px solid var(--ps-panel-border);
 }
 #dashboard-expiry li {
     display: grid;
@@ -3059,7 +3117,9 @@ select {
     padding-block: .8rem;
 }
 
-#dashboard-node-health .dash-card-title {
+#dashboard-node-health .dash-card-title,
+#dashboard-guest-usage .dash-card-title,
+#dashboard-datastore-usage .dash-card-title {
     font-size: 1rem;
 }
 
@@ -5871,10 +5931,6 @@ select {
     }
 }
 
-#dashboard-deployments [data-deployment-state] {
-    text-transform: capitalize;
-}
-
 /* Device management page with Linux bridges / SR-IOV sub-navigation */
 .devices-subnav {
     flex-wrap: wrap;
@@ -6867,4 +6923,85 @@ input[type="file"]:focus-visible {
 }
 .size-presets [aria-pressed="true"] {
     font-weight: 600;
+}
+
+/* PolarStar node trends */
+#dashboard-trends .dash-card-title {
+    font-size: 1rem;
+}
+.trend-selectors, .trend-heading, .trend-values {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+    min-width: 0;
+}
+.trend-selectors {
+    gap: .5rem;
+    max-width: 100%;
+}
+.trend-selectors select {
+    padding-right: 1.8rem;
+    width: auto;
+    max-width: min(14rem, 100%);
+    min-width: 0;
+}
+.trend-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--card-border);
+}
+.trend-grid section {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: .85rem;
+    background: var(--card-bg-top);
+}
+.trend-grid [data-trend="network"] {
+    grid-column: 1 / -1;
+}
+.trend-plot {
+    margin-top: auto;
+}
+.trend-heading {
+    justify-content: space-between;
+    margin-bottom: .5rem;
+}
+.trend-heading h3 {
+    color: var(--ps-heading);
+    font-size: .86rem;
+    font-weight: 600;
+    margin: 0;
+}
+.trend-values {
+    color: var(--ps-muted);
+    font-size: .75rem;
+    font-variant-numeric: tabular-nums;
+}
+.trend-values i {
+    display: inline-block;
+    width: .52rem;
+    height: .52rem;
+    border-radius: 50%;
+    margin-right: .2rem;
+}
+.trend-values b {
+    color: var(--ps-heading);
+    font-size: .88rem;
+}
+.trend-plot .line-chart-empty {
+    height: 176px;
+}
+.trend-plot .line-chart-axis {
+    font-size: 11px;
+}
+.trend-plot .line-chart-line {
+    stroke-width: 1.65;
+}
+@media (max-width: 1060px) {
+    .trend-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }

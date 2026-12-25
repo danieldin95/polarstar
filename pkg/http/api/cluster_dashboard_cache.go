@@ -37,6 +37,7 @@ type dashboardEntry struct {
 	started              time.Time
 	pending              bool
 	data                 dashboardSnapshot
+	history              *nodeHistoryCache
 }
 
 type dashboardCache struct {
@@ -95,6 +96,15 @@ func dashboardExcluded(node schema.ClusterNode) bool {
 		node.Status.State == schema.NodeStateDisabled || node.Status.State == schema.NodeStateLegacy
 }
 
+func (c *dashboardCache) entryLocked(node schema.ClusterNode) *dashboardEntry {
+	entry := c.entries[node.Name]
+	if entry == nil || entry.url != node.URL || entry.nodeID != node.NodeID || entry.created != node.CreatedAt {
+		entry = &dashboardEntry{url: node.URL, nodeID: node.NodeID, created: node.CreatedAt, history: new(nodeHistoryCache)}
+		c.entries[node.Name] = entry
+	}
+	return entry
+}
+
 // read copies immutable snapshots without waiting for queued or in-flight
 // node calls. Each node publishes independently, so a slow node cannot hold
 // back updates from other nodes.
@@ -107,11 +117,7 @@ func (c *dashboardCache) read(nodes []schema.ClusterNode, force bool) map[string
 			node.Status.State == schema.NodeStateQuarantined || node.Status.State == schema.NodeStateUnreachable {
 			continue
 		}
-		entry := c.entries[node.Name]
-		if entry == nil || entry.url != node.URL || entry.nodeID != node.NodeID || entry.created != node.CreatedAt {
-			entry = &dashboardEntry{url: node.URL, nodeID: node.NodeID, created: node.CreatedAt}
-			c.entries[node.Name] = entry
-		}
+		entry := c.entryLocked(node)
 		age := time.Since(entry.started)
 		if !entry.pending && (age >= dashboardInterval || force && age >= 2*time.Second) {
 			entry.pending = true

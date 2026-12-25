@@ -162,6 +162,7 @@ var defaultNodeFactsSources = nodeFactsSources{
 // Existing callers that only need the base view use collectLocalFacts.
 func collectLocalFactsWithOptions(include string, fresh bool) schema.NodeFacts {
 	facts, _ := localFactsCache.get(nodeFactsBaseTTL, fresh, collectLocalFactsUncached)
+	facts.HistoryInterval = metrics.HOST.IntervalSeconds()
 	if utilization, sampledAt := metrics.HISTORY.LatestCPU(); !sampledAt.IsZero() && time.Since(sampledAt) <= 2*metrics.Interval {
 		facts.CPU.UtilPercent = utilization
 		facts.CPU.UtilSampledAt = sampledAt.UTC().Format(time.RFC3339)
@@ -341,38 +342,8 @@ func readLoadAverage(path string) (load1, load5 float64) {
 	return load1, load5
 }
 
-// readMemInfo parses /proc/meminfo into whole MiB. ok is false when the file is
-// missing or unreadable.
 func readMemInfo(path string) (totalMiB, freeMiB, availableMiB uint64, ok bool) {
-	file, err := os.Open(path)
-	if err != nil {
-		return 0, 0, 0, false
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		key, value, found := strings.Cut(scanner.Text(), ":")
-		if !found {
-			continue
-		}
-		fields := strings.Fields(value)
-		if len(fields) == 0 {
-			continue
-		}
-		kib, err := strconv.ParseUint(fields[0], 10, 64)
-		if err != nil {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "MemTotal":
-			totalMiB = kib / 1024
-		case "MemFree":
-			freeMiB = kib / 1024
-		case "MemAvailable":
-			availableMiB = kib / 1024
-		}
-	}
-	return totalMiB, freeMiB, availableMiB, true
+	return metrics.ReadMemInfo(path)
 }
 
 // readLoad1 is kept for callers that only need the one minute average.

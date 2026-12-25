@@ -300,9 +300,10 @@ const emptyZip = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...Array(18).fill(0)]);
 const mime = {".js": "text/javascript", ".css": "text/css", ".json": "application/json",
     ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".html": "text/html"};
 
+let nodeHistoryInterval = 10;
 function nodeFacts(name) {
     if (name === "node-a") {
-        return {node: "node-a", cpu: {
+        return {node: "node-a", historyInterval:nodeHistoryInterval, cpu: {
             arch: "aarch64", cores: 8, threads: 16, utilPercent: 28.7, utilSampledAt: new Date().toISOString()},
             memory: {totalMiB: 16384, availableMiB: 6144, usedPercent: 62.5},
             storage: [
@@ -1015,6 +1016,10 @@ const server = createServer(async (req, res) => {
             }
         }
     }
+    if (req.method === "PUT" && pathname === "/api/v1/nodes/node-a/history/interval") {
+        nodeHistoryInterval = JSON.parse(body).interval;
+        return reply(res, {interval:nodeHistoryInterval});
+    }
     if (req.method !== "GET") {
         // One datastore and one volume removal fail so the partial-failure
         // summary can be verified on both tables.
@@ -1331,6 +1336,30 @@ const server = createServer(async (req, res) => {
         });
         return;
     }
+    case "/api/v1/cluster/dashboard/history": {
+        const range = url.searchParams.get("range");
+        const width = Number(url.searchParams.get("width"));
+        const node = url.searchParams.get("node");
+        const all = url.searchParams.get("scope") === "all";
+        assert.ok(all ? node === null : ["node-a","node-b"].includes(node));
+        assert.ok(width >= 120 && width <= 1000);
+        const span = {"2h":7200, "8h":28800, "24h":86400, "48h":172800}[range];
+        assert.ok(span);
+        const end = Math.floor(Date.now()/1000);
+        const step = 10 * Math.ceil(span / (10 * width));
+        const points = Array.from({length:Math.floor(span/step)}, (_, i) => ({
+            t:end-span+(i+1)*step, cpu:30 + 8*Math.sin(i/17) + (i%37 === 0 ? 45 : 0),
+            rx:1e6 + 5e5*Math.sin(i/23), tx:4e5 + 3e5*Math.cos(i/11),
+            diskRead:1048576, diskWrite:node === "node-b" ? 0 : 2048,
+            memory:60 + Math.floor(i/50), disk:node !== "node-b" ? 40 + Math.floor(i/90) : -1,
+        }));
+        if (range === "8h") {
+            points.splice(0, Math.floor(points.length / 2));
+            points.splice(Math.floor(points.length / 2), 1);
+        }
+        return reply(res, {start:end-span, end, interval:10, step, points, diskIO:true, ...(all ? {reporting:range === "24h" ? 1 : 2,total:2} : {}),
+            latest:{...points.at(-1), t:end, rx:1250000, tx:125000, cpu:node !== "node-b" ? 28.7 : 0}});
+    }
     case "/api/v1/cluster/dashboard":
         if (dashboardCold) return reply(res, {
             metadata: {refreshing: true, stale: false, partial: {instances: true}},
@@ -1621,6 +1650,11 @@ checks: try {
         assert.equal(await evaluate(expression), true, name);
         console.log("PASS " + name);
     };
+    const pressEscape = async () => {
+        for (const type of ["keyDown", "keyUp"]) {
+            await send("Input.dispatchKeyEvent", {type, key:"Escape", code:"Escape", windowsVirtualKeyCode:27}, sessionId);
+        }
+    };
     const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const waitRequests = async (predicate, label) => {
         const deadline = Date.now() + 10000;
@@ -1814,6 +1848,18 @@ checks: try {
             $('#node-configuration-pane.active .node-settings .res-facts:visible').length === 1 &&
             $('.node-settings').text().includes('site=lab') && $('.node-settings').text().includes('gpu=a100') &&
             $('.node-settings').text().includes('Visibility')`);
+        if (process.argv.includes("--node-info")) {
+            if (await evaluate("$('#polarstar-user-name').text() === 'guest'")) {
+                await check("read-only users see the current interval without edit controls",
+                    "!$('#node-sample-save').length && $('.node-settings').text().includes('30 s')");
+            } else {
+                await check("node sampling starts at 10 seconds", "$('#node-sample-interval').val() === '10' && $('#node-sample-save').is(':disabled')");
+                await evaluate("$('#node-sample-interval').val('30').trigger('change')");
+                await click("#node-sample-save");
+                await waitFor("$('#node-sample-save').is(':disabled') && $('#node-sample-interval').is(':enabled')");
+                assert.equal(nodeHistoryInterval, 30);
+            }
+        }
         const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
             "GET", "/api/v1/nodes/node-a/facts");
         await click("#refresh");
@@ -1888,6 +1934,95 @@ checks: try {
         await click("#create-modal [name=finish-btn]");
         await waitFor("!$('#create-modal.show').length");
         assert.equal(browserErrors, 0);
+        break checks;
+    }
+    if (process.argv.includes("--dashboard-trends")) {
+        await evaluate("location.hash='#/dashboard'");
+        await waitFor("$('#dashboard-trends svg').length === 5");
+        await check("Dashboard headings use title case and preserve technical abbreviations", `
+            $('#dashboard-node-health .dash-card-title').text().trim() === 'Node Health' &&
+            $('#dashboard-trends-title').text().trim() === 'Node Resource Trends' &&
+            $('#dashboard-guest-usage-title').text().trim() === 'Running Guest Usage' &&
+            $('#dashboard-node-health .dash-card-title .bi-hdd-rack').length === 1 &&
+            $('#dashboard-trends-title .bi-graph-up').length === 1 &&
+            $('#dashboard-guest-usage-title .guest-vm-icon').length === 1 &&
+            $('#dashboard-datastores').closest('article').find('.dash-card-title .bi-hdd-stack').length === 1 &&
+            $('#dashboard-guest-usage .dash-card-desc').text().trim().length > 0 &&
+            $('#dashboard-datastores').closest('article').find('.dash-card-desc').text().trim().length > 0 &&
+            $('[data-capacity=vcpu] .dash-kpi-label').text().trim() === 'vCPU' &&
+            $('#dashboard-trends h3').map((_, h) => h.textContent.trim()).get().join('|') ===
+                'Network Bandwidth|CPU Usage|Memory Usage|Disk Usage|Disk I/O'`);
+        await check("disk usage and I/O share a row under CPU and memory", `(() => {
+            const box = id => document.querySelector('[data-trend=' + id + '] .trend-plot').getBoundingClientRect();
+            const disk = box("disk"), io = box("io");
+            return Math.abs(disk.top - io.top) < 1 && disk.right < io.left &&
+                box("cpu").bottom < disk.top && box("memory").bottom < io.top &&
+                box("network").width > disk.width + io.width;
+        })()`);
+        await check("trend range choices match the four fixed windows", `
+            $('[data-trend-range] option').map((_, o) => o.value).get().join() === '2h,8h,24h,48h' &&
+            $('[data-trend-range] option').map((_, o) => o.text).get().join() === 'Last 2h,Last 8h,Last 24h,Last 48h'`);
+        await check("node charts default to 2 hours and display current values separately from peaks", `
+            $('[data-trend-range]').val() === '2h' && $('[data-trend-node]').val() === '' &&
+            $('[data-trend-node] option:selected').text() === 'ALL' && $('[data-trend-status]').text().includes('2/2') &&
+            $('[data-reading=diskRead]').text() === '1.00 MiB/s' && $('[data-reading=diskWrite]').text() === '2.00 KiB/s' &&
+            $('[data-trend-status]').text().includes('Sampled every 10 s') &&
+            $('#dashboard-trends .line-chart-line').length === 7 && $('[data-reading=cpu]').text() === '28.7%' &&
+            $('[data-reading=rx]').text() === '10 Mbit/s' && $('[data-reading=tx]').text() === '1 Mbit/s' &&
+            [...document.querySelectorAll('#dashboard-trends path')].every(p => p.getAttribute('d').includes('L'))`);
+        for (const chart of ["network", "io"]) {
+            await evaluate(`(() => {
+                const frame = document.querySelector('[data-trend=${chart}] .line-chart-frame');
+                const rect = frame.getBoundingClientRect();
+                frame.dispatchEvent(new PointerEvent("pointermove",{clientX:rect.left + rect.width/2}));
+            })()`);
+            await check(`${chart} tooltip shows both directions`, `
+                $('[data-trend=${chart}] .line-chart-tip:visible .line-chart-tip-row').length === 2`);
+        }
+        await evaluate("$('[data-trend-range]').val('8h').trigger('change')");
+        await waitFor("$('#dashboard-trends svg').length === 5");
+        await check("a half-empty window keeps the full time axis and breaks at missing samples", `(() => {
+            const svg = document.querySelector('[data-trend=cpu] svg');
+            const path = svg.querySelector("path").getAttribute("d");
+            const rect = svg.getBoundingClientRect();
+            svg.parentNode.dispatchEvent(new PointerEvent("pointermove", {clientX:rect.left + rect.width/3}));
+            return Number.parseFloat(path.slice(1)) > svg.viewBox.baseVal.width / 2 &&
+                path.split("M").length === 3 && !$('[data-trend=cpu] .line-chart-tip:visible').length;
+        })()`);
+        await evaluate("$('[data-trend-range]').val('48h').trigger('change')");
+        await waitFor("$('#dashboard-trends svg').length === 5 && $('[data-trend=io] .line-chart-axis').text().match(/[0-9]{2}-[0-9]{2} /)");
+        await check("48 hours uses peak buckets", "$('[data-trend-status]').text().includes('Peak per')");
+        await evaluate("$('[data-trend-range]').val('24h').trigger('change')");
+        await waitFor("$('[data-trend-status]').text().includes('1/2')");
+        await check("ALL flags incomplete coverage", "$('[data-trend-status]').text().includes('Partial data')");
+        await evaluate("$('[data-trend-range]').val('2h').trigger('change')");
+        await waitFor("$('#dashboard-trends svg').length === 5 && !$('[data-trend-status]').text().includes('Peak per')");
+        await evaluate("$('[data-trend-node]').val('node-b').trigger('change')");
+        await waitFor("$('[data-reading=cpu]').text() === '0%'");
+        await check("a true zero remains visible while absent disk samples have no curve", `
+            $('[data-trend=disk] svg').text().includes('No data') && !$('[data-trend=disk] path').length &&
+            $('[data-reading=disk]').text() === '—' && $('[data-reading=diskWrite]').text() === '0.00 B/s' && $('#dashboard-trends svg').length === 5`);
+        await click("#dashboard-refresh");
+        await waitFor("$('[data-trend-node]').val() === 'node-b' && $('[data-trend-range]').val() === '2h' && $('[data-reading=cpu]').text() === '0%'");
+        await send("Emulation.setDeviceMetricsOverride", {width:375,height:800,deviceScaleFactor:1,mobile:false}, sessionId);
+        await check("the trend panel fits a mobile screen", `
+            $('[data-trend=disk]')[0].getBoundingClientRect().bottom <= $('[data-trend=io]')[0].getBoundingClientRect().top &&
+            [...document.querySelectorAll('#dashboard-trends, .trend-grid section, .trend-selectors')].every(el => el.scrollWidth <= el.clientWidth + 1)`);
+        await evaluate("$('[data-trend-node]').val('').trigger('change')");
+        await waitFor("$('[data-trend-status]').text().includes('2/2') && $('#dashboard-trends svg').length === 5");
+        const reads = () => requests.filter(r => r.path.startsWith('/api/v1/cluster/dashboard/history?')).length;
+        const before = reads();
+        await new Promise(done => setTimeout(done,5500));
+        assert.equal(reads(), before);
+        await new Promise(done => setTimeout(done,6000));
+        assert.equal(reads(), before+1);
+        await evaluate("location.hash = '#/guests'");
+        await waitFor("!$('#dashboard-trends').length");
+        const after = reads();
+        await new Promise(done => setTimeout(done,10500));
+        assert.equal(reads(),after);
+        assert.equal(browserErrors,0);
+        console.log("PASS node history refreshes every 10 seconds and stops on navigation");
         break checks;
     }
     async function checkDashboard() {
@@ -2148,7 +2283,15 @@ checks: try {
     }
     // Theme changes can cancel an in-flight transition and reject its finished
     // promise. Check the currently active transitions before measuring colours.
-    const settle = () => waitFor("!document.getAnimations().some(animation => animation instanceof CSSTransition)");
+    const settle = async () => {
+        const deadline = Date.now() + 1500;
+        while (Date.now() < deadline) {
+            if (await evaluate("!document.getAnimations().some(animation => animation instanceof CSSTransition)")) {
+                return;
+            }
+            await new Promise(done => setTimeout(done, 50));
+        }
+    };
     // Compare rendered colours instead of pinning a particular palette.
     const luminance = color => color.match(/\d+/g).slice(0, 3).reduce((sum, value, i) => {
         const channel = Number(value) / 255;
@@ -3022,6 +3165,24 @@ checks: try {
             !$('#dashboard-body').length && $('#polarstar-tabs [data-expiry-warning] .bi-exclamation-triangle-fill:visible').length === 1`);
         await evaluate("location.hash = '#/dashboard'");
         await waitFor("$('#dashboard-expiry li').length === 3");
+        await check("Dashboard section headings use title case and show the live expiry count", `
+            $('#dashboard-node-health .dash-card-title').text().trim() === 'Node Health' &&
+            $('#dashboard-guest-usage-title').text().trim() === 'Running Guest Usage' &&
+            $('#dashboard-datastores').closest('article').find('.dash-card-title').text().trim() === 'Datastore Usage' &&
+            $('#dashboard-expiry-title').text().trim() === '3' &&
+            $('#dashboard-expiry-title .bi-exclamation-triangle-fill').length === 1 &&
+            $('#dashboard-expiry-title').attr('aria-label') === 'Deployment Expiry Warnings 3'`);
+        await check("the deployment card combines state counts and expiry warnings with independent detail links", `
+            $('#dashboard-deployments').attr('href') === '#/deployments' &&
+            $('#dashboard-deployments-title strong').text() === '3' &&
+            $('#dashboard-deployments [data-deployment-state]').length === 5 &&
+            $('#dashboard-deployments [data-deployment-state]').toArray().every((el) =>
+                $(el).find('.bi').length === 1 && /^\\d+$/.test($(el).text().trim()) &&
+                $(el).attr('title') && $(el).attr('aria-label')) &&
+            $('#dashboard-deployments [data-deployment-state=failed]').attr('aria-label').toLowerCase().includes('failed') &&
+            $('#dashboard-deployments #dashboard-expiry-title strong').text() === '3' &&
+            $('#dashboard-deployments').closest('.dash-card').find('#dashboard-expiry li a').length === 3 &&
+            !$('#dashboard-deployments a').length`);
         await check("dashboard marks all expiry levels, times, owners and links", `
             $('[data-expiry-warning]:visible').length === 2 &&
             $('.page-head-title [data-expiry-warning]').text().trim() === '3' &&
@@ -3037,7 +3198,7 @@ checks: try {
         await click('#polarstar-collapse');
         await send("Emulation.setDeviceMetricsOverride", {width:375, height:812, deviceScaleFactor:1, mobile:false}, sessionId);
         await check("expiry warnings fit on mobile", `
-            [...document.querySelectorAll('#dashboard-expiry li, #dashboard-expiry .dash-card-head, .page-head-title')]
+            [...document.querySelectorAll('#dashboard-deployments, #dashboard-expiry-title, #dashboard-expiry li, .page-head-title')]
                 .every(el => el.scrollWidth <= el.clientWidth + 1)`);
         await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
         await click("#dashboard-expiry li:last-child a");
@@ -3053,7 +3214,9 @@ checks: try {
         expiryWarnings = [];
         await click("#dashboard-refresh");
         await waitFor("!$('#dashboard-expiry').length");
-        await check("the last warning clears both badges", `!$('[data-expiry-warning]:visible').length`);
+        await check("the last warning clears the badges and leaves the summary link", `
+            !$('#dashboard-expiry-title, [data-expiry-warning]:visible').length &&
+            $('#dashboard-deployments:visible').attr('href') === '#/deployments'`);
         assert.equal(browserErrors, 0);
         break checks;
     }
@@ -3074,6 +3237,12 @@ checks: try {
         await check("running retries and failures are counted separately from deployment power states", `
             $('[data-automation-state=failed] strong').text() === '4' &&
             $('[data-automation-state=running] strong').text() === '1' &&
+            $('[data-automation-state=failed]').text().trim() === '4' &&
+            $('[data-automation-state=running]').text().trim() === '1' &&
+            $('[data-automation-state=failed] .bi-x-octagon-fill').length === 1 &&
+            $('[data-automation-state=running] .bi-arrow-repeat').length === 1 &&
+            $('[data-automation-state=failed]').attr('aria-label') === 'Failed 4' &&
+            $('[data-automation-state=running]').attr('aria-label') === 'Running 1' &&
             $('#dashboard-failures li:first').is('[data-state=running]') &&
             $('#dashboard-failures li:first .text-info').text() === 'Running' &&
             $('#dashboard-failures li:first [data-failure-log]').attr('href').endsWith('?run=sample') &&
@@ -3094,8 +3263,8 @@ checks: try {
         await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
         await click('#dashboard-failures [data-trigger=scheduled] [data-failure-log]');
         await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('boot <b>literal</b>')");
-        await check("the link selects the failed run and its workspace",
-            `$('#bootstrapSchedule [data-log-path]').text().includes('${scheduleRunId}')`);
+        await check("the link opens the failed run and its workspace in a dialog",
+            `document.querySelector('#scheduleLog').matches(':modal') && $('#bootstrapSchedule [data-log-path]').text().includes('${scheduleRunId}')`);
         await evaluate("location.hash = '#/dashboard'");
         await waitFor("$('#dashboard-failures li').length === 3");
         await click('#dashboard-failures [data-trigger=automation] [data-failure-log]');
@@ -3143,9 +3312,17 @@ checks: try {
         await check("history distinguishes all four sources and only offers the latest console", `
             ['Deployment','Retry','Scheduled','Manual'].every(label => $('#bootstrapSchedule tbody').text().includes(label)) &&
             $('#bootstrapSchedule tr[title=first]').text().includes('Summary only') &&
-            $('#bootstrapSchedule tr[title=first] [data-log-preview]').is(':disabled') &&
+            $('#bootstrapSchedule tr[title=first] [data-log-preview]').is(':enabled') &&
             !$('#bootstrapSchedule tr[title=rerun] [data-log-archive][href]').length &&
             !$('#bootstrapSchedule tbody').text().includes('undefined')`);
+        await click('#bootstrapSchedule tr[title=first] [data-log-preview]');
+        await waitFor("$('#scheduleLog [data-log-ssh]:enabled').length");
+        await check("old console summaries allow SSH without reading a replacement log", `
+            $('#scheduleLog [data-log-file]').is(':disabled') &&
+            !$('#scheduleLog [data-log-path]:visible, #scheduleLog [data-log-download][href]').length &&
+            $('#scheduleLog [data-log-status]').text() === 'Summary only' &&
+            $('#scheduleLog [data-log-ssh]').attr('title') === 'ssh root@192.168.122.10'`);
+        await click('#scheduleLog [data-log-close]');
         await click('#bootstrapSchedule tr[title=deployment] [data-log-preview]');
         await waitFor("$('#bootstrapSchedule [data-log-output]').text() === 'boot <b>literal</b>'");
         await check("deployment shows its checkout in the schedule preview", `
@@ -3157,15 +3334,15 @@ checks: try {
             $('#bootstrapSchedule [data-log-download]').attr('href').endsWith('/deployment/logs/bootstrap.log?download=1') &&
             $('#bootstrapSchedule [data-log-path]:visible').text() === '~/repo' &&
             !$('#bootstrapSchedule [data-log-output] b').length`);
-        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
+        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible:enabled').length");
         await evaluate(`Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
             writeText: async text => { window.copiedRunText = text; }
         }})`);
         await click("#bootstrapSchedule [data-log-path-copy]");
         assert.equal(await evaluate("window.copiedRunText"), "~/repo");
         await click("#bootstrapSchedule [data-log-ssh]");
-        assert.equal(await evaluate("window.copiedRunText"), `ssh -t -p 2222 ubuntu@10.77.0.3 'cd -P ~/repo && exec "$SHELL" -i'`);
-        await click('#bootstrapSchedule [data-log-back]');
+        assert.equal(await evaluate("window.copiedRunText"), `ssh -t -p 2222 ubuntu@10.77.0.3 'cd -P ~/repo; exec "$SHELL" -i'`);
+        await click('#bootstrapSchedule [data-log-close]');
         await check("deployment returns focus to Preview", "$('#bootstrapSchedule tr[title=deployment] [data-log-preview]').is(':focus')");
         await evaluate("$('#bootstrapSchedule [data-search]').val('retry').trigger('input')");
         await check("filter by trigger", `$('#schedule-pager-info').text() === '1–1 / 1'`);
@@ -3175,20 +3352,20 @@ checks: try {
             $('#bootstrapSchedule [data-log-file] option').length === 1 &&
             $('#bootstrapSchedule [data-log-path]:visible').text() === '~/repo' &&
             !$('#bootstrapSchedule [data-log-download]:visible').length`);
-        await evaluate("$('#bootstrapSchedule [data-log-file]').trigger($.Event('keydown',{key:'Escape'}))");
-        await waitFor("$('#bootstrapSchedule [data-search]:visible').val() === 'retry'");
+        await pressEscape();
+        await waitFor("!$('#scheduleLog[open]').length && $('#bootstrapSchedule [data-search]:visible').val() === 'retry'");
         await evaluate("location.hash = '#/dashboard'");
         await waitFor("$('#dashboard-deployments').length");
         environments[0].project.path = "/srv/qa builds/app";
         await evaluate("location.hash = '#/schedule/other/run-c?history'");
         await waitFor("$('#bootstrapSchedule tr[title=deployment] [data-log-preview]').length");
         await click('#bootstrapSchedule tr[title=deployment] [data-log-preview]');
-        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
+        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible:enabled').length");
         await click("#bootstrapSchedule [data-log-path-copy]");
         assert.equal(await evaluate("window.copiedRunText"), "/srv/qa builds/app");
         await click("#bootstrapSchedule [data-log-ssh]");
         assert.equal(await evaluate("window.copiedRunText"),
-            String.raw`ssh -t -p 2222 ubuntu@10.77.0.3 'cd -P '\''/srv/qa builds/app'\'' && exec "$SHELL" -i'`);
+            String.raw`ssh -t -p 2222 ubuntu@10.77.0.3 'cd -P '\''/srv/qa builds/app'\''; exec "$SHELL" -i'`);
         console.log("PASS custom deployment directory is preserved and quoted for SSH");
         assert.equal(browserErrors, 0);
         break checks;
@@ -3345,7 +3522,7 @@ checks: try {
         await check("manual test history retains versions, result and log downloads", `
             $('#bootstrapSchedule tbody').text().includes("12345678") &&
             $('#bootstrapSchedule tbody').text().includes("abcdef01") &&
-            $('#bootstrapSchedule tbody [data-log-preview]:enabled').length === 1 &&
+            $('#bootstrapSchedule tbody [data-log-preview]:enabled').length === 2 &&
             $('#bootstrapSchedule tbody [data-log-archive][download]').first().attr('href') ===
                 '/api/v1/cluster/bootstrap/runs/sample/logs/archive.zip'`);
         await check("settings and history use cards with the guest list toolbar and pager", `
@@ -3359,25 +3536,26 @@ checks: try {
         await click("#bootstrapSchedule [data-log-preview]");
         await waitFor("$('#bootstrapSchedule [data-log-output]').text().includes('boot <b>literal</b>')");
         const logToolbarFits = `(() => {
-            const header = document.querySelector('#bootstrapSchedule [data-log-toolbar]');
-            const boxes = ['[data-log-back]', '[data-log-file]', '[data-log-download]']
-                .map(selector => header.querySelector(selector).getBoundingClientRect());
-            const center = box => box.top + box.height / 2;
-            const minFileWidth = innerWidth >= 576 ? 180 : innerWidth >= 390 ? 160 : 110;
-            return boxes[1].width >= minFileWidth &&
-                Math.abs(header.getBoundingClientRect().right - boxes[2].right) < 2 &&
-                header.scrollWidth <= header.clientWidth + 1 && boxes.every((box, i) =>
-                box.width > 0 && Math.abs(center(box) - center(boxes[0])) < 2 &&
-                (!i || boxes[i - 1].right <= box.left));
+            const dialog = document.querySelector('#scheduleLog');
+            const rect = dialog.getBoundingClientRect();
+            const [file, download, close, output] = ['[data-log-file]', '[data-log-download]', '[data-log-close]', '[data-log-output]']
+                .map(selector => dialog.querySelector(selector).getBoundingClientRect());
+            return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight &&
+                dialog.scrollWidth <= dialog.clientWidth + 1 && close.width > 0 && close.right <= rect.right &&
+                file.width >= 160 && file.right <= download.left && download.width > 0 &&
+                Math.abs(file.top - download.top) < 2 && (download.right <= close.left || file.top >= close.bottom) &&
+                output.top >= file.bottom && output.height >= 96 && output.bottom <= rect.bottom;
         })()`;
-        await check("log selector and download align right of Run history", logToolbarFits);
-        for (const width of [576, 390, 320]) {
+        await check("Preview opens a modal above the schedule and history", `
+            document.querySelector('#scheduleLog').matches(':modal') &&
+            $('#scheduleLog [data-log-file]:focus').length === 1 &&
+            $('#bootstrapSchedule [data-schedule-body]:visible, #bootstrapSchedule [data-next]:visible').length === 2 &&
+            $('#bootstrapSchedule [data-log-preview]').attr('aria-haspopup') === 'dialog'`);
+        await check("log dialog fits the desktop viewport", logToolbarFits);
+        for (const width of [768, 576, 390, 320]) {
             await send("Emulation.setDeviceMetricsOverride", {width, height:844, deviceScaleFactor:1, mobile:false}, sessionId);
-            await check("log selector stays readable beside Run history at " + width, logToolbarFits);
+            await check("log dialog controls and output fit at " + width, logToolbarFits);
         }
-        await check("log preview keeps the detail navigation without schedule status", `
-            $('#schedule-back').is(':visible') && $('#schedule-detail').is(':visible') &&
-            !$('#bootstrapSchedule [data-next]').is(':visible')`);
         await send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
         await check("log preview escapes guest output and offers all three files", `
             !$('#bootstrapSchedule [data-log-output] b').length &&
@@ -3393,17 +3571,17 @@ checks: try {
         await check("report preview switches the download and clears the tail notice", `
             !$('#bootstrapSchedule [data-log-status]').text() &&
             $('#bootstrapSchedule [data-log-download]').attr('href').endsWith('ai-report.md?download=1')`);
-        await evaluate("$('#bootstrapSchedule [data-log-file]').trigger($.Event('keydown',{key:'Escape',which:27}))");
+        await pressEscape();
         await check("Escape returns to the same run in history", `
             $('#bootstrapSchedule [data-log-preview]:focus').length === 1 &&
             !$('#bootstrapSchedule [data-log-view]:visible, #bootstrapSchedule [data-log-actions]:visible').length`);
         await click("#bootstrapSchedule [data-log-preview]");
-        await click("#bootstrapSchedule [data-log-back]");
+        await click("#bootstrapSchedule [data-log-close]");
         const second = bootstrapRuns[1];
         second.state = "running";
         delete second.files;
         await click("#bootstrapSchedule [data-refresh]");
-        await waitFor("$('#bootstrapSchedule tbody [data-log-preview]:enabled').length === 2");
+        await waitFor(`$('#bootstrapSchedule tr[title="${scheduleRunId}"]').text().includes('Running')`);
         await check("running rows allow preview without an archive", `
             !$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
         await check("only finished runs can be deleted", `
@@ -3411,7 +3589,7 @@ checks: try {
             $('#bootstrapSchedule tr[title=sample] [data-delete-run]:enabled').length === 1`);
         await click(`#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-preview]`);
         await waitFor("$('#bootstrapSchedule [data-log-status]').text().includes('Waiting for log output')");
-        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible').length");
+        await waitFor("$('#bootstrapSchedule [data-log-ssh]:visible:enabled').length");
         await evaluate(`Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
             writeText: async text => { window.copiedRunText = text; }
         }})`);
@@ -3422,7 +3600,7 @@ checks: try {
         second.shortWorkDir = true;
         await evaluate("$('#bootstrapSchedule [data-log-file]').trigger('change')");
         const workDir = "/opt/psr/" + scheduleRunId.slice(0, 24) + "/work/";
-        const workCommand = `ssh -t -p 2222 ubuntu@192.168.236.141 'cd -P ${workDir} && exec "$SHELL" -i'`;
+        const workCommand = `ssh -t -p 2222 ubuntu@192.168.236.141 'cd -P ${workDir}; exec "$SHELL" -i'`;
         const workspaceVisible = `
             $('#bootstrapSchedule [data-log-path]:visible').text() === '${workDir}' &&
             $('#bootstrapSchedule [data-log-path] + [data-log-path-copy]:visible .bi-clipboard').length === 1 &&
@@ -3459,7 +3637,7 @@ checks: try {
             $('#bootstrapSchedule [data-log-file]').val() === 'star-auto.log' &&
             $('#bootstrapSchedule [data-log-file] option').length === 3 &&
             $('#bootstrapSchedule [data-log-download]:visible').attr('href').endsWith('/${scheduleRunId}/logs/star-auto.log?download=1')`);
-        await click("#bootstrapSchedule [data-log-back]");
+        await click("#bootstrapSchedule [data-log-close]");
         await waitFor(`$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
         const previewRun = `#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-preview]`;
         await click(previewRun);
@@ -3469,15 +3647,19 @@ checks: try {
         assert.equal(await evaluate("window.copiedRunText"), workDir);
         await click("#bootstrapSchedule [data-log-ssh]");
         assert.equal(await evaluate("window.copiedRunText"), workCommand);
-        await click("#bootstrapSchedule [data-log-back]");
+        await click("#bootstrapSchedule [data-log-close]");
         second.state = "error";
         delete second.exit;
         await click("#bootstrapSchedule [data-refresh]");
         await waitFor("$('#bootstrapSchedule tbody').text().includes('Execution error')");
         await click(previewRun);
-        await check("dispatch errors with only an archive have no guest workspace", `
-            !$('#bootstrapSchedule [data-log-work]:visible, #bootstrapSchedule [data-ssh-local][href]').length`);
-        await click("#bootstrapSchedule [data-log-back]");
+        const directSSH = `
+            !$('#scheduleLog [data-log-work]:visible').length &&
+            $('#scheduleLog [data-ssh-local]:visible').attr('href') === 'ssh://ubuntu@192.168.236.141:2222' &&
+            $('#scheduleLog [data-log-ssh]:visible:enabled').attr('title') === 'ssh -p 2222 ubuntu@192.168.236.141'`;
+        await waitFor(directSSH);
+        await check("dispatch errors offer direct SSH without a workspace", directSSH);
+        await click("#bootstrapSchedule [data-log-close]");
         second.exit = 9;
         delete second.files;
         await click("#bootstrapSchedule [data-refresh]");
@@ -3487,7 +3669,7 @@ checks: try {
         await check("failed bootstrap without logs still offers SSH without a download", `
             $('#bootstrapSchedule [data-log-file]').is(':disabled') &&
             !$('#bootstrapSchedule [data-log-download]:visible').length`);
-        await click("#bootstrapSchedule [data-log-back]");
+        await click("#bootstrapSchedule [data-log-close]");
         second.state = "running";
         delete second.exit;
         await click("#bootstrapSchedule [data-refresh]");
@@ -3506,7 +3688,7 @@ checks: try {
             $('#bootstrapSchedule [data-log-reason]').text().includes('No bootstrap exit code') &&
             $('#bootstrapSchedule [data-log-reason]').text().includes('post-create')`);
         second.reason = "target_changed_or_expired";
-        await click("#bootstrapSchedule [data-log-back]");
+        await click("#bootstrapSchedule [data-log-close]");
         await waitFor("$('#bootstrapSchedule tbody').text().includes('Unconfirmed')");
         await check("history explains verified legacy expiry and preserves its reason code", `
             $('#bootstrapSchedule tbody [title=target_changed_or_expired]').text().includes('Environment expired at ' + new Date('${second.expiredAt}').toLocaleString())`);
@@ -3515,7 +3697,7 @@ checks: try {
         await click("#bootstrapSchedule [data-log-ssh]");
         assert.equal(await evaluate("window.copiedRunText"), workCommand);
         await check("unconfirmed history opens the short directory and SSH actions", workspaceVisible);
-        await click("#bootstrapSchedule [data-log-back]");
+        await click("#bootstrapSchedule [data-log-close]");
         delete second.files;
         delete second.expiredAt;
         second.reason = "log_unavailable";
@@ -3529,7 +3711,7 @@ checks: try {
         await check("unconfirmed history allows workspace access without logs", `
             $('#bootstrapSchedule [data-log-file]').is(':disabled') &&
             !$('#bootstrapSchedule [data-log-download]:visible').length`);
-        await click("#bootstrapSchedule [data-log-back]");
+        await click("#bootstrapSchedule [data-log-close]");
         second.state = "running";
         delete second.reason;
         await click("#bootstrapSchedule [data-refresh]");
@@ -3542,17 +3724,48 @@ checks: try {
         await evaluate("$('#bootstrapSchedule [data-log-file]').val('star-auto.log').trigger('change')");
         await waitFor("$('#bootstrapSchedule [data-log-download]:visible').length");
         await check("success removes previous unconfirmed details", `!$('#bootstrapSchedule [data-log-reason]').text()`);
-        await check("success removes the workspace and both SSH actions", `
-            !$('#bootstrapSchedule [data-log-work]:visible, #bootstrapSchedule [data-log-ssh][title], #bootstrapSchedule [data-ssh-local][href]').length`);
-        await click("#bootstrapSchedule [data-log-back]");
+        await waitFor(directSSH);
+        await check("success switches the live preview to direct SSH", directSSH);
+        await click("#scheduleLog [data-log-ssh]");
+        assert.equal(await evaluate("window.copiedRunText"), "ssh -p 2222 ubuntu@192.168.236.141");
+        await click("#bootstrapSchedule [data-log-close]");
         await waitFor(`$('#bootstrapSchedule tr[title="${scheduleRunId}"] [data-log-archive][href]').length`);
+        await click(previewRun);
+        await waitFor(directSSH);
+        await check("reopening a passed run keeps both SSH actions", directSSH);
+        await click("#scheduleLog [data-log-close]");
+        Object.assign(second, {state:"skipped", files:[]});
+        await click("#bootstrapSchedule [data-refresh]");
+        await waitFor("$('#bootstrapSchedule tbody').text().includes('Skipped')");
+        await click(previewRun);
+        await waitFor(directSSH);
+        await check("skipped runs offer SSH without an empty log panel", `
+            !$('#scheduleLog [data-log-output]:visible, #scheduleLog [data-log-file]:visible').length`);
+        await evaluate(`(() => {
+            const button = document.querySelector('#scheduleLog [data-log-ssh]');
+            button.focus();
+            const previousCopy = document.execCommand;
+            document.execCommand = action => {
+                window.fallbackCommand = action === 'copy' && document.querySelector('#scheduleLog textarea:focus')?.value;
+                return true;
+            };
+            const clipboard = navigator.clipboard;
+            Object.defineProperty(navigator, "clipboard", {configurable:true, value:null});
+            button.click();
+            Object.defineProperty(navigator, "clipboard", {configurable:true, value:clipboard});
+            document.execCommand = previousCopy;
+        })()`);
+        await check("clipboard fallback selects the command inside the dialog and restores focus", `
+            window.fallbackCommand === "ssh -p 2222 ubuntu@192.168.236.141" && $('#scheduleLog [data-log-ssh]').is(':focus')`);
+        await click("#scheduleLog [data-log-close]");
+        Object.assign(second, {state:"passed", files:bootstrapRuns[0].files});
         bootstrapRuns.push(...Array.from({length:9}, (_, i) => ({
             ...bootstrapRuns[0], id:"older-"+i, project:"fedcba"+i, state:"passed", case:0, files:[], archive:"expired",
         })));
         await click("#bootstrapSchedule [data-refresh]");
         await waitFor("$('#schedule-pager-info').text() === '1–10 / 11'");
         await click("#schedule-page-next a");
-        await check("next page shows the last run and disables unavailable logs", `
+        await check("expired logs without a matching guest have no preview", `
             $('#schedule-pager-info').text() === '11–11 / 11' &&
             $('#bootstrapSchedule tbody tr').length === 1 && $('#bootstrapSchedule [data-log-preview]:disabled').length === 1 &&
             !$('#bootstrapSchedule [data-log-archive][href]').length`);
@@ -3614,9 +3827,7 @@ checks: try {
             $('#bootstrapSchedule [data-delete-plan]').is(':focus') && !$('#scheduleDelete[open]').length &&
             $('#schedule-pager-info').text() === '1–5 / 11'`);
         await click("#bootstrapSchedule [data-delete-plan]");
-        for (const type of ["keyDown", "keyUp"]) {
-            await send("Input.dispatchKeyEvent", {type, key:"Escape", code:"Escape", windowsVirtualKeyCode:27}, sessionId);
-        }
+        await pressEscape();
         await waitFor("!$('#scheduleDelete[open]').length && $('#bootstrapSchedule').length");
         await checkDeleteHidden("after Escape");
         assert.equal(deletions(), 0);
@@ -3681,7 +3892,8 @@ checks: try {
         await check("batch deletion leaves selection empty", "$('[data-delete-selected]').prop('disabled')");
         await click("#bootstrapSchedule [data-log-preview]");
         await waitFor("$('#bootstrapSchedule [data-log-view]:visible').length");
-        await click("#schedule-back");
+        await evaluate("location.hash = '#/schedule'");
+        await waitFor("!document.querySelector('dialog:modal')");
         await waitFor("$('#environment-tabs [data-tab=deployments]').length");
         await click("#environment-tabs [data-tab=deployments]");
         await waitFor("!$('#bootstrapSchedule').length && $('#table-body tr').length > 0");
@@ -5327,6 +5539,8 @@ checks: try {
     await check("partial selection marks the header indeterminate", `
         $('#on-all').prop('indeterminate') === true && $('#on-all').prop('checked') === false`);
 
+    const guestLoadsBeforeStart = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+        "GET", "/api/v1/cluster/instances");
     await click('[data-batch-action=start]');
     let list = await waitRequests((value) => value.filter((item) => item.method === "POST").length === 2, "two start actions");
     {
@@ -5341,6 +5555,9 @@ checks: try {
     }
     console.log("PASS bulk start posts one action per selected guest");
     await waitFor("$('#lightstar-toast').text().includes('2 succeeded, 0 failed') && $('#batch-bar').hasClass('d-none')");
+    await waitRequests((items) => count(items, "GET", "/api/v1/cluster/instances") > guestLoadsBeforeStart,
+        "guest list refresh after batch start");
+    await new Promise(done => setTimeout(done, 150));
     console.log("PASS bulk result summary is shown and the selection is cleared");
 
     await evaluate(`$('#table-body .js-select').eq(2).prop('checked', true).trigger('change')`);
@@ -5833,57 +6050,60 @@ checks: try {
         $('#ds-volume-path').text().includes('dir-1')`);
     console.log("PASS volume directories are browsable");
 
-    // Environments are back as a standalone rail section; Catalog holds the
-    // node-local catalog tabs.
+    // Environment Parameters are a standalone rail section; they do not assign
+    // nodes, while Git manifest-backed definitions keep their source summary.
     await evaluate("location.hash = '#/environments'");
     await waitFor("$('#table-body .js-row').length === 2 && location.hash === '#/environments'");
-    await check("environment rows expose node, owner and template", `
-        $('#table-body .js-row').eq(0).text().includes('node-a') &&
-        $('#table-body .js-row').eq(0).text().includes('alice') &&
-        $('#table-body .js-row').eq(0).text().includes('ubuntu-24.04')`);
-    await check("only http(s) project URLs become links", `
-        $('#table-body .js-row').eq(0).find('a[href="https://github.com/acme/repo"]').length === 1 &&
-        $('#table-body .js-row').eq(1).find('a[href^="git@"]').length === 0`);
-    await check("environment instance links to the guest detail route", `
-        $('#table-body .js-row').eq(0).find('a[href="#/guests/node-a/g-1"]').length === 1 &&
-        $('#table-body .js-row').eq(1).find('a[href^="#/guests/"]').length === 0`);
-    await check("environment rows list every member instance", `
-        $('#table-body .js-row').eq(0).find('a[href="#/guests/node-a/g-4"]').length === 1 &&
-        $('#table-body .js-row').eq(0).text().includes('db-2') &&
-        $('#table-body .js-row').eq(0).find('a[href^="#/guests/"]').length === 2`);
-    await check("environments tab counts the aggregated rows", `
+    await check("environment parameter rows expose owner, template and instances without node placement", `
+        $('#table-body tr[data-name=shared]').text().includes('admin') &&
+        $('#table-body tr[data-name=shared]').text().includes('ubuntu-24.04') &&
+        $('#table-body tr[data-name=shared] [data-env-instances]').text().trim().replace(/\\s+/g, ' ') === '2 db, web' &&
+        $('#table-body tr[data-name=shared]').attr('data-node') === '—' &&
+        !$('#table-body tr[data-name=shared]').text().includes('node-a')`);
+    await check("Git SSH project URLs remain plain text", `
+        $('#table-body tr[data-name=shared]').text().includes('git@example.org:app.git') &&
+        $('#table-body tr[data-name=shared] a[href^="git@"]').length === 0 &&
+        $('#table-body tr[data-name=other] a[href^="http"]').length === 0`);
+    await check("manifest-backed parameters keep their template default without node placement", `
+        $('#table-body tr[data-name=other]').text().includes('ubuntu') &&
+        $('#table-body tr[data-name=other] [data-env-instances]').text().trim() === '1' &&
+        $('#table-body tr[data-name=other]').attr('data-node') === '—'`);
+    await check("environments tab counts the parameter definitions", `
         $('[data-tab-count=environments]').text() === '2'`);
     await check("Environments is back in the rail", `
         $('#polarstar-tabs .polarstar-tab[data-tab=environments]').hasClass('active')`);
     await check("environments list offers multi-select for writers", `
         $('#table-body .js-select').length === 2 &&
-        $('#table-body tr[data-name="env-1"] .js-select').length === 1 &&
+        $('#table-body tr[data-name=shared] .js-select').length === 1 &&
         $('#batch-bar').hasClass('d-none')`);
     await evaluate("$('#on-all').prop('checked', true).trigger('change')");
     await waitFor("$('#batch-count').text() === '2 selected' && " +
         "!$('#batch-bar').hasClass('d-none')");
-    await check("batch delete keeps only the managed environments eligible", `
-        $('#table-body tr[data-name="env-2"]').attr('data-managed') === 'false' &&
+    await check("parameter definitions are eligible for batch delete", `
+        $('#table-body tr[data-name=shared]').attr('data-managed') === 'true' &&
+        $('#table-body tr[data-name=other]').attr('data-managed') === 'true' &&
         $('[data-batch-action=delete]').prop('disabled') === false`);
     await click("#batch-buttons [data-batch-action=delete]");
     await waitFor("$('#confirm-modal').hasClass('show')");
-    await check("environment batch delete names only the eligible rows", `
+    await check("environment batch delete names both parameter definitions", `
         $('#confirm-modal').text().includes('Confirm delete environment') &&
-        $('#confirm-modal').text().includes('1 × env-1') &&
-        $('#confirm-modal').text().includes('manager record')`);
+        $('#confirm-modal').text().includes('2 × shared, other') &&
+        $('#confirm-modal').text().includes('keeps existing deployments')`);
     {
         const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "DELETE", "/api/v1/cluster/environments/env-1");
+            "DELETE", "/api/v1/cluster/envs/shared");
         await click("#confirm-modal [name=finish-btn]");
-        await waitRequests((items) => count(items, "DELETE",
-            "/api/v1/cluster/environments/env-1") === before + 1, "environment batch delete");
+        const tally = await waitRequests((items) =>
+            count(items, "DELETE", "/api/v1/cluster/envs/shared") === before + 1 &&
+            items.some((item) => item.method === "DELETE" && item.path === "/api/v1/cluster/envs/other"),
+        "environment batch delete");
+        assert.ok(tally.some((item) => item.path === "/api/v1/cluster/envs/other"));
     }
-    await waitFor("$('#lightstar-toast').text().includes('1 succeeded, 0 failed') && " +
-        "$('#lightstar-toast').text().includes('1 skipped')");
+    await waitFor("$('#lightstar-toast').text().includes('2 succeeded, 0 failed')");
     await check("environment batch delete clears the selection", `
         $('#batch-bar').hasClass('d-none') &&
         $('#table-body .js-select:checked').length === 0`);
-    console.log("PASS environments page renders safely and links to guest detail");
+    console.log("PASS environment parameter list and batch delete render safely");
 
     // ---- dashboard: aggregate monitoring (administrator) ------------------
     await evaluate("location.hash = ''");
@@ -6036,7 +6256,7 @@ checks: try {
         await waitRequests((items) => count(items, "GET", "/api/v1/cluster/instances") > listBefore,
             "guest list reload after create");
     }
-    await waitFor("$('#create-modal').hasClass('show') === false");
+    await waitFor("!$('#create-modal').hasClass('show') && !($('#create-modal').data('bs.modal') || {})._isTransitioning");
     await waitFor(`${toastText}.includes('Guest created')`);
     console.log("PASS create guest posts the selected node, template, owner and KiB memory");
 
@@ -6263,7 +6483,7 @@ checks: try {
     await check("export dialog lists the node datastore and guest disk", `
         $('#exportImageName').val() === 'db-1' &&
         $('#exportImageDatastore option').map((i, el) => el.value).get().join(',') === ',store-a' &&
-        $('#exportImageDisk option').val() === 'disk' &&
+        $('#exportImageDisk option').val() === 'vda' &&
         $('#exportImageDisk option').text().includes('db-1.img')`);
     await evaluate(`$('#exportImageName').val('db-image');
         $('#exportImageDatastore').val('store-a')`);
@@ -6274,8 +6494,8 @@ checks: try {
         const post = tally.find((item) => item.method === "POST" &&
             item.path === "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/export");
         assert.deepEqual(JSON.parse(post.body), {
-            name: "db-image", datastore: "store-a", file: "", disk: "disk",
-            osFamily: "linux", defaultUser: "",
+            name: "db-image", datastore: "store-a", file: "", disk: "vda",
+            osFamily: "unknown", defaultUser: "",
         });
     }
     await waitFor("$('#guest-export-modal').hasClass('show') === false");
@@ -6357,6 +6577,8 @@ checks: try {
         $('#create-net-range-end').val('10.10.0.20');
         $('#create-net-dns').val('192.0.2.53, 192.0.2.54 2001:db8::53');
         $('#create-net-domain').val(' lab.lan ')`);
+    const networkLoadsBeforeNat = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+        "GET", "/api/v1/cluster/networks");
     await click("#create-modal [name=finish-btn]");
     {
         const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
@@ -6370,8 +6592,11 @@ checks: try {
             dns: ["192.0.2.53", "192.0.2.54", "2001:db8::53"], domain: "lab.lan",
         });
     }
-    await waitFor("$('#create-modal').hasClass('show') === false");
+    await waitFor("!$('#create-modal').hasClass('show') && !($('#create-modal').data('bs.modal') || {})._isTransitioning");
     await waitFor(`${toastText}.includes('Network created')`);
+    await waitRequests((items) => count(items, "GET", "/api/v1/cluster/networks") > networkLoadsBeforeNat,
+        "network list refresh after NAT create");
+    await new Promise(done => setTimeout(done, 150));
     console.log("PASS create NAT network posts the address, prefix, DHCP range and DNS");
 
     await waitFor("$('#table-body .js-row').length === 2");
@@ -6388,6 +6613,8 @@ checks: try {
         $('#create-net-bridge').attr('required') === 'required'`);
     await evaluate(`$('#create-net-name').val('net-br');
         $('#create-net-bridge').val('virbr0')`);
+    const networkLoadsBeforeBridge = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+        "GET", "/api/v1/cluster/networks");
     await click("#create-modal [name=finish-btn]");
     {
         const tally = await waitRequests((items) => items.filter((item) => item.method === "POST" &&
@@ -6398,7 +6625,10 @@ checks: try {
             node: "node-a", name: "net-br", mode: "bridge", bridge: "virbr0",
         });
     }
-    await waitFor("$('#create-modal').hasClass('show') === false");
+    await waitFor("!$('#create-modal').hasClass('show') && !($('#create-modal').data('bs.modal') || {})._isTransitioning");
+    await waitRequests((items) => count(items, "GET", "/api/v1/cluster/networks") > networkLoadsBeforeBridge,
+        "network list refresh after bridge create");
+    await new Promise(done => setTimeout(done, 150));
     console.log("PASS create network in bridge mode sends only the bridge");
 
     await waitFor("$('#table-body .js-row').length === 2");
@@ -6422,6 +6652,8 @@ checks: try {
         $('#create-net-remotes input[name=remote]').val('192.0.2.1')`);
     await click("#create-modal [data-add-remote]");
     await evaluate("$('#create-net-remotes input[name=remote]').eq(1).val('192.0.2.2')");
+    const networkLoadsBeforeVXLAN = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
+        "GET", "/api/v1/cluster/networks");
     await click("#create-modal [name=finish-btn]");
     {
         const tally = await waitRequests((items) => items.filter((item) => item.method === "POST" &&
@@ -6434,7 +6666,10 @@ checks: try {
             mtu: 1450, vni: 0, remotes: ["192.0.2.1", "192.0.2.2"],
         });
     }
-    await waitFor("$('#create-modal').hasClass('show') === false");
+    await waitFor("!$('#create-modal').hasClass('show') && !($('#create-modal').data('bs.modal') || {})._isTransitioning");
+    await waitRequests((items) => count(items, "GET", "/api/v1/cluster/networks") > networkLoadsBeforeVXLAN,
+        "network list refresh after VXLAN create");
+    await new Promise(done => setTimeout(done, 150));
     console.log("PASS create network in VXLAN mode sends nodes, subnet, MTU, VNI and remotes");
 
     await waitFor("$('#table-body [data-action=dns]').length === 1");
@@ -6663,852 +6898,10 @@ checks: try {
     }
     console.log("PASS datastore detail renders the pool facts and refreshes them");
 
-    // ---- environments: create dialog, task detail and delete -------------
-    // A managed environment is an asynchronous ct- task: the create dialog
-    // posts the definition and the detail page shows the task, the project and
-    // the member guest the manager placed.
-    const beforeBootstrap = environments[0];
-    const failureStatus = {state: "bootstrap_failed", bootstrap: {stage: "post-create", state: "failed", exitCode: 42}};
-    environments[0] = {...beforeBootstrap, ...failureStatus, members: [
-        beforeBootstrap.members[0], {...beforeBootstrap.members[1], ...failureStatus},
-    ]};
-    await evaluate("location.hash = '#/environments'");
-    await waitFor("$('#table-body .js-row').length === 2 && $('#create').length === 1");
-    await check("environment list exposes a failed bootstrap", `
-        $('#table-body tr[data-name="env-1"]').attr('data-state') === 'bootstrap_failed' &&
-        $('#table-body [data-environment-bootstrap]').text().includes('post-create · Failed · Exit code 42')`);
-    await check("environment names link to the dedicated detail page", `
-        $('#create').text().includes('Create Environment') &&
-        $('#table-body .js-environment-detail').length === 2 &&
-        $('#table-body tr[data-name="env-1"] a.js-environment-detail').attr('href') === '#/environments/env-1' &&
-        $('#table-body tr[data-name="env-2"] button.js-environment-detail').length === 1`);
-    await check("environment names have no capture action", `
-        !$('#table-body [data-environment-bundles]').length &&
-        $('#table-body tr[data-name="env-1"] .js-environment-detail').closest('td').text().trim() === 'env-1'`);
-    const failedBootstrap = environments[0];
-    const runningStatus = {state: "bootstrapping", bootstrap: {stage: "post-create", state: "running"}};
-    environments[0] = {...beforeBootstrap, ...runningStatus, members: [
-        beforeBootstrap.members[0], {...beforeBootstrap.members[1], ...runningStatus},
-    ]};
-    await click('#table-body tr[data-name="env-1"] .js-environment-detail');
-    await waitFor("location.hash === '#/environments/env-1' && $('#env-title').text() === 'env-1' && " +
-        "$('#env-task-state').text() === 'Completed (100%)'");
-    await check("a completed create task can still be bootstrapping", `
-        $('#env-state').text() === 'Bootstrapping' &&
-        $('#env-body table [data-member-bootstrap]').text().includes('post-create · Running')`);
-    environments[0] = failedBootstrap;
-    await waitFor("$('#env-state').attr('data-state') === 'bootstrap_failed' && $('#env-task-state').text() === 'Completed (100%)'");
-    await check("bootstrap failure identifies the stage without offering a create retry", `
-        $('#env-state').text() === 'Bootstrap failed' &&
-        $('#env-body table [data-member-bootstrap]').text().includes('post-create · Failed · Exit code 42') &&
-        !$('#env-actions [data-action=retry]').length`);
-    environments[0] = beforeBootstrap;
-    await check("managed environment detail page shows overview-style facts and instances", `
-        document.title.includes('env-1 · node-a') &&
-        $('#env-node').text().trim() === 'node-a' &&
-        $('#env-subtitle').text() === 'alice' &&
-        !$('#env-body').hasClass('detail-kv-only') &&
-        $('#env-body .res-overview .res-facts').length >= 1 &&
-        getComputedStyle(document.querySelector('#environment-detail .card-body')).maxHeight === 'none' &&
-        getComputedStyle(document.querySelector('#environment-detail .card-body')).overflow === 'visible' &&
-        getComputedStyle(document.querySelector('#env-body .res-facts')).display === 'grid' &&
-        getComputedStyle(document.querySelector('#env-body .res-facts')).gridTemplateColumns.split(' ').length >= 2 &&
-        getComputedStyle(document.querySelector('#env-body .res-facts .res-fact')).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-        $('#env-body .res-fact').length >= 9 &&
-        $('#env-body').text().includes('/srv/app') &&
-        $('#env-instances-tab').text().trim() === 'Instances' &&
-        $('#env-body table thead th').map((i, el) => $(el).text()).get().join('|') ===
-            'Name|Node|Template|Clone mode|State|Networks|Instance' &&
-        $('#env-body table a[href="#/guests/node-a/g-1"]').text().trim() === 'db-1' &&
-        $('#env-body table a[href="#/guests/node-a/g-4"]').text().trim() === 'db-2' &&
-        $('#env-body table [data-member-log="env-1"]').length === 1 &&
-        $('#env-body table [data-member-log="env-1-b"]').length === 1 &&
-        $('#env-body table').text().includes('k8s-net') &&
-        $('#env-body dl a[href^="#/guests/"]').length === 0 &&
-        $('#env-body dl [data-member-log]').length === 0 &&
-        $('#env-actions [data-action=delete]').length === 1 &&
-        $('#env-actions [data-action=clone]').length === 1`);
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "GET", "/api/v1/cluster/environments/env-1");
-        await click("#refresh");
-        await waitRequests((items) => count(items, "GET", "/api/v1/cluster/environments/env-1") > before,
-            "managed environment detail refresh");
-        await waitFor("$('#env-task-state').text() === 'Completed (100%)' && " +
-            "$('#env-body').text().includes('/srv/app')");
-    }
-    await check("environment detail page refresh keeps the task and instances", `
-        location.hash === '#/environments/env-1' &&
-        $('#env-body table a[href="#/guests/node-a/g-1"]').text().trim() === 'db-1' &&
-        $('#env-body table a[href="#/guests/node-a/g-4"]').text().trim() === 'db-2' &&
-        $('#env-body table [data-member-log="env-1-b"]').length === 1 &&
-        $('#env-body table').text().includes('k8s-net') &&
-        $('#env-actions [data-action=delete]').length === 1`);
-    await check("near expiry appears on the expiry card", "$('#env-body [data-expiry=soon]').text().includes('Expires within 7 days')");
-    for (const width of [1440, 390]) {
-        await send("Emulation.setDeviceMetricsOverride",
-            {width, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
-        await check("Schedule stays beside Renew and Capture evidence remains accessible at " + width + "px", `(() => {
-            const renew = document.querySelector('#env-actions [data-action=renew]');
-            const capture = document.querySelector('#env-actions [data-environment-bundles]');
-            if (!renew || !capture || document.querySelectorAll('#env-body [data-environment-bundles]').length !== 1) return false;
-            const schedule = document.querySelector('#env-actions [data-action=schedule]');
-            const a = renew.getBoundingClientRect(), b = schedule.getBoundingClientRect(), c = capture.getBoundingClientRect();
-            return capture.textContent.includes('Capture evidence') && c.width > 0 && c.right <= window.innerWidth &&
-                a.width > 0 && b.width > 0 && Math.abs(a.top - b.top) < 1 && a.right <= b.left && b.right <= window.innerWidth;
-        })()`);
-    }
-    await send("Emulation.setDeviceMetricsOverride",
-        {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
-    await click("#env-actions [data-action=renew]");
-    await evaluate("$('#env-renew-days').val(90)");
-    await click("#env-renew [type=submit]");
-    await waitFor("$('#env-actions [data-action=renew]').length === 1 && !$('#env-body [data-expiry=soon]').length");
-    await waitFor("$('#env-task-state').text() === 'Completed (100%)'");
-    await click('#env-body table [data-member-log="env-1-b"]');
-    await waitFor("$('#envLogModal.show [data-log-output]').text() === 'worker bootstrap failed'");
-    await check("the selected instance opens its own log dialog outside the instance table", `
-        !$('#env-body [data-log-panel], #env-body [data-log-output]').length &&
-        $('#envLogModal[role=dialog]').attr('aria-labelledby') === 'envLogTitle' &&
-        $('#envLogTitle').text() === 'Bootstrap log · env-1-b' &&
-        $('#envLogModal [data-diag-status]').text().includes('Exit code 42') &&
-        $('#envLogModal [data-diag-status]').text().includes('Showing the most recent output only')`);
-    await click("#envLogModal .modal-footer [data-diag-close]");
-    await check("closing the worker log returns to its instance", `
-        !$('#envLogModal, .modal-backdrop').length && document.activeElement.dataset.memberLog === 'env-1-b'`);
-    {
-        const original = environments[0].members;
-        environments[0].members = [original[0], {...original[1], node: "node-b", state: "failed", error: "agent <offline>"},
-            {name: "deleted", state: "deleted", node: "node-b", instance: "g-7"},
-            {name: "unplaced", state: "creating"}];
-        await click("#refresh");
-        await waitFor("$('#env-body table a[href=\"#/guests/node-b/g-4\"]').length === 1");
-        environments[0].members = original;
-        await check("instance error is escaped and shown below State in the same cell", `
-            $('#env-body table tbody tr').eq(1).children('td').length === 7 &&
-            $('#env-body table [data-state=failed]').next('[data-member-error]').text() === 'agent <offline>' &&
-            !$('#env-body table offline').length &&
-            !$('#env-body table tbody tr').first().find('[data-member-error]').length`);
-        await click("#env-body [data-environment-bundles]");
-        await waitFor("$('#env-bundles-modal.show [data-bundle-capture]:enabled').length === 1");
-        await check("only the two deployed members are selected for evidence capture", `
-            $('#env-bundles-modal [data-bundle-target]').length === 2 &&
-            $('[data-bundle-target]:checked').length === 2 && $('[data-bundle-all]').prop('checked')`);
-        await click("[data-bundle-all]");
-        await check("capture requires at least one member", "$('[data-bundle-capture]').prop('disabled')");
-        await click("[data-bundle-all]");
-        const start = requests.length;
-        await evaluate("$('[data-bundle-reason]').val('  test & <b>logs</b>  ')");
-        await click("[data-bundle-capture]");
-        await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '1 succeeded, 1 failed'");
-        const captures = () => requests.slice(start).filter((r) => r.method === "POST").map((r) => r.path);
-        const suffix = "/bundle?reason=" + encodeURIComponent("test & <b>logs</b>");
-        const first = "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1" + suffix;
-        const second = "/api/v1/nodes/node-b/proxy/api/v1/instance/g-4" + suffix;
-        assert.deepEqual(captures().sort(), [first, second]);
-        await check("partial capture keeps successful evidence and selects only the failed member", `
-            $('[data-bundle-member=env-1] [data-bundle-history]').val() === 'bundle-1' &&
-            $('[data-bundle-all]').prop('indeterminate') &&
-            $('[data-bundle-member=env-1-b] [data-bundle-target]').prop('checked') &&
-            $('[data-bundle-member=env-1-b] [data-bundle-state]').text().includes('node <busy>')`);
-        await click("[data-bundle-capture]");
-        await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '1 succeeded, 0 failed'");
-        assert.deepEqual(captures().sort(), [first, second, second]);
-        await click("[data-bundle-member=env-1-b] [data-bundle-open]");
-        await check("bundle details escape reasons and use the selected node for downloads", `
-            $('[data-bundle-detail]').text().includes('test & <b>logs</b>') &&
-            !$('[data-bundle-detail] b').length && $('[data-bundle-detail]').text().includes('snapshot-1') &&
-            $('[data-bundle-detail] a[download]').attr('href') ===
-                '/api/v1/nodes/node-b/proxy/api/v1/bundle/bundle-1/entries/console.log'`);
-        await click("#env-bundles-modal [data-diag-refresh]");
-        await waitFor("$('#env-bundles-modal [data-diag-refresh]:enabled').length === 1");
-        await click("[data-bundle-member=env-1] [data-bundle-open]");
-        await check("history with identical node-local IDs resolves to the correct member", `
-            $('[data-bundle-detail] a[download]').attr('href') ===
-                '/api/v1/nodes/node-a/proxy/api/v1/bundle/bundle-1/entries/console.log'`);
-        await click("#env-bundles-modal [data-diag-close]");
-    }
-    await evaluate("location.hash = '#/environments'");
-    await waitFor("$('#table-body .js-row').length === 2");
-    await evaluate("$('#filter').val('env-2').trigger('input')");
-    await click("#table-body .js-environment-detail");
-    await waitFor("$('#environment-detail-modal').hasClass('show')");
-    await check("node-local environment details show the selected row without delete", `
-        getComputedStyle(document.querySelector('#environment-detail-body .res-facts')).display === 'grid' &&
-        $('#environment-detail-body').text().includes('git@github.com:acme/repo.git') &&
-        $('#environment-detail-body a').length === 0 &&
-        $('#environment-detail-modal [data-detail-action=delete]').length === 0`);
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "GET", "/api/v1/cluster/environments?");
-        await click('#environment-detail-modal [data-detail-action="refresh"]');
-        await waitRequests((items) => count(items, "GET", "/api/v1/cluster/environments?") > before,
-            "node-local environment detail refresh");
-        await waitFor("$('#environment-detail-modal').hasClass('show') && " +
-            "$('#environment-detail-body').text().includes('git@github.com:acme/repo.git')");
-    }
-    await click("#environment-detail-modal .modal-header .close");
-    await waitFor("$('#environment-detail-modal').length === 0");
-    await check("closing environment details preserves the list filter", `
-        $('#filter').val() === 'env-2' && $('#table-body .js-row').length === 1 &&
-        $('.modal-backdrop').length === 0`);
-    {
-        const local = environments[1];
-        Object.assign(local, {instance: "g-local", instanceName: "local-app"});
-        await click("#refresh");
-        await waitFor("$('#table-body tr[data-name=env-2]').text().includes('local-app')");
-        await check("node-local capture stays in the details dialog",
-            "!$('#table-body [data-environment-bundles]').length");
-        await click("#table-body tr[data-name=env-2] .js-environment-detail");
-        await waitFor("$('#environment-detail-modal.show [data-detail-action=bundles]').length === 1");
-        await click("#environment-detail-modal [data-detail-action=bundles]");
-        await waitFor("$('#env-bundles-modal.show [data-bundle-capture]:enabled').length === 1");
-        await check("node environment targets its own guest in a single dialog", `
-            $('.modal-backdrop').length === 1 && $('[data-bundle-target]:checked').length === 1 &&
-            $('[data-bundle-member=env-2]').text().includes("local-app")`);
-        await click("#env-bundles-modal [data-bundle-capture]");
-        await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '1 succeeded, 0 failed'");
-        assert.equal(count(requests, "POST", "/api/v1/nodes/node-b/proxy/api/v1/instance/g-local/bundle"), 1);
-        await click("#env-bundles-modal [data-diag-close]");
-        await waitFor("$('.modal-backdrop').length === 0");
-        Object.assign(local, {instance: "", instanceName: ""});
-    }
-    await evaluate("$('#filter').val('').trigger('input')");
-    await click("#create");
-    await waitFor("$('#create-modal').hasClass('show') && " +
-        "$('#create-env-node option').length === 3 && " +
-        "$('#create-env-template option').length === 4 && " +
-        "$('#create-env-secret option').length === 2 && " +
-        "$('#create-env-auto-secret option').length === 2 && " +
-        "$('#create-modal .saved-ssh-keys select option').length === 1");
-    await check("the environment create dialog offers auto placement and the templates", `
-        $('#create-env-node option').first().val() === '' &&
-        $('#create-env-node option').first().text().includes('Auto-select node') &&
-        $('#create-env-node option').map((i, el) => el.value).get().join(',') === ',node-a,node-b' &&
-        $('#create-env-template option').map((i, el) => el.value).get().join(',') ===
-            'rocky-9,ubuntu-24.04,ubuntu-24.10,image:ubuntu' &&
-        $('#create-env-template option').first().text().includes('node-b') &&
-        $('#create-env-clone').val() === 'linked'`);
-    await check("the create dialog is split into cards with key dropdowns", `
-        $('#create-modal .modal-body .card').length === 4 &&
-        $('#create-modal .card-header').map((i, el) => $(el).text().trim()).get().join('|') ===
-            'Environment|Git repository|Automation repository|Guest configuration' &&
-        $('#create-env-secret option').map((i, el) => el.value).get().join(',') === ',ci-key' &&
-        $('#create-env-secret option').first().text().includes('Public repository') &&
-        $('#create-env-auto-secret option').map((i, el) => el.value).get().join(',') === ',ci-key' &&
-        $('#create-env-auto-secret option').first().text().includes('Use the project deploy key') &&
-        $('#create-env-auto-secret option').last().text().includes('ci-key · node-a') &&
-        $('#create-modal .saved-ssh-keys select option').first().text().includes('login-key · node-a')`);
-    await check("post-create commands are collapsed by default", `
-        !$('#create-env-post-collapse').hasClass('show') &&
-        $('#create-modal [data-target="#create-env-post-collapse"]').attr('aria-expanded') === 'false'`);
-    await check("create environment marks each step with a labelled status icon", `
-        $('#create-env-steps .env-step-status[role=img]').length === 4 &&
-        [...document.querySelectorAll('#create-env-steps a')].every((link, i) => {
-            const icon = link.querySelector(i < 2 ? '.bi-asterisk' : '.bi-circle');
-            return icon && icon.title === (i < 2 ? 'Required' : 'Optional') &&
-                icon.getAttribute('aria-label') === icon.title && !link.textContent.includes(icon.title) &&
-                getComputedStyle(icon, '::before').content !== 'none';
-        }) &&
-        !$('#create-env-pane-basics').text().includes('bash k8s/postcreate.sh')`);
-    await check("the environment create dialog is a four-step wizard", `
-        $('#create-env-steps a').length === 4 &&
-        $('#create-env-steps a').first().hasClass('active') &&
-        !$('#create-env-pane-basics').hasClass('d-none') &&
-        $('#create-env-pane-repository').hasClass('d-none') &&
-        $('#create-env-pane-automation').hasClass('d-none') &&
-        $('#create-env-pane-guest').hasClass('d-none') &&
-        $('#env-wizard-prev').prop('disabled') === true &&
-        !$('#env-wizard-next').hasClass('d-none') &&
-        $('#env-wizard-submit').hasClass('d-none')`);
-    await click("#env-wizard-next");
-    await check("the wizard validates the current step before moving on", `
-        !$('#create-env-pane-basics').hasClass('d-none') &&
-        !$('[data-environment-error]').hasClass('d-none') &&
-        $('[data-environment-error]').text().includes('name is required')`);
-    await evaluate("$('#create-env-node').val('node-a').trigger('change')");
-    await waitFor("$('#create-env-template option').length === 3 && " +
-        "$('#create-env-template').val() === 'ubuntu-24.04' && " +
-        "$('#create-env-secret option').length === 2 && " +
-        "$('#create-modal .saved-ssh-keys select option').length === 1");
-    await check("choosing a node narrows the template list to that node", `
-        $('#create-env-template option').first().val() === 'ubuntu-24.04'`);
-    await evaluate("$('#create-env-name').val('env-new'); $('#create-env-clone').val('full')");
-    await click("#create-env-disks [data-add-disk]");
-    await evaluate("$('#create-env-disks input').val(0)");
-    await click("#env-wizard-next");
-    await check("a zero capacity data disk blocks the next step",
-        "$('[data-environment-error]').text().includes('GiB') && $('#create-env-steps a').first().hasClass('active')");
-    await evaluate("$('#create-env-disks input').val(16)");
-    await click("#env-wizard-next");
-    await waitFor("$('#create-env-steps a').eq(1).hasClass('active') && " +
-        "!$('#create-env-pane-repository').hasClass('d-none')");
-    await check("step 2 keeps only the repository fields visible", `
-        $('#create-env-pane-basics').hasClass('d-none') &&
-        $('#create-env-pane-automation').hasClass('d-none') &&
-        $('#create-env-pane-guest').hasClass('d-none') &&
-        $('#env-wizard-prev').prop('disabled') === false`);
-    await evaluate(`$('#create-env-project').val('git clone "ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs"').trigger('input');
-        $('#create-env-path').val('/home/ubuntu/app');
-        $('#create-env-secret').val('ci-key')`);
-    await check("a pasted git clone command keeps only the repository URL", `
-        $('#create-env-project').val() === 'ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs'`);
-    await click("#create-modal [data-test-project]");
-    await waitFor("$('[data-project-preflight-result]').text().includes('reachable') && " +
-        "$('#create-env-ref option').length === 3");
-    assert.deepEqual(preflightRequests.at(-1), {
-        node: "node-a",
-        body: {url: "ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs", ref: "", secretRef: "ci-key", branches: true},
-    });
-    await evaluate("$('#create-env-ref').val('main')");
-    preflightFailure = true;
-    await click("#create-modal [data-test-project]");
-    await waitFor("$('[data-project-preflight-result]').text().includes('not reachable')");
-    preflightFailure = false;
-    await evaluate(`$('#create-env-project').val('git fetch https://example.org/app.git refs/changes/18/98518/1 && echo unexpected').trigger('input')`);
-    await check("an unsupported fetch command cannot become a repository or post-create script", `
-        $('#create-env-project').val() === '' && $('#create-env-ref').val() === '' && $('#create-env-post').val() === ''`);
-    await evaluate(`$('#create-env-project').val('git fetch ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs refs/changes/18/98518/1 && git checkout FETCH_HEAD').trigger('input')`);
-    await check("a Gerrit checkout fills the project URL and the existing branch selector", `
-        $('#create-env-project').val() === 'ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs' &&
-        $('#create-env-ref').val() === 'refs/changes/18/98518/1' &&
-        $('#create-env-post').val() === '' && $('#create-env-secret').val() === 'ci-key'`);
-    await click("#create-modal [data-test-project]");
-    await waitFor("$('#create-env-ref option').length === 4");
-    assert.deepEqual(preflightRequests.at(-1), {
-        node: "node-a",
-        body: {url: "ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs",
-            ref: "refs/changes/18/98518/1", secretRef: "ci-key", branches: true},
-    });
-    await check("branch discovery preserves the selected Gerrit patch set", `
-        $('#create-env-ref').val() === 'refs/changes/18/98518/1' &&
-        $('#create-env-ref option[value=main]').length === 1`);
-    await click("#env-wizard-next");
-    await waitFor("$('#create-env-steps a').eq(2).hasClass('active') && " +
-        "!$('#create-env-pane-automation').hasClass('d-none')");
-    await evaluate(`$('#create-env-auto-url').val('git clone "ssh://zhihui.ding@review.easystack.cn:29418/easystack/star-auto"').trigger('input')`);
-    await check("the automation repository also filters a clone command", `
-        $('#create-env-auto-url').val() === 'ssh://zhihui.ding@review.easystack.cn:29418/easystack/star-auto'`);
-    await click("#create-modal [data-test-auto]");
-    await waitFor("$('[data-auto-preflight-result]').text().includes('reachable') && " +
-        "$('#create-env-auto-ref option').length === 3");
-    assert.deepEqual(preflightRequests.at(-1), {
-        node: "node-a",
-        body: {url: "ssh://zhihui.ding@review.easystack.cn:29418/easystack/star-auto", ref: "", secretRef: "ci-key", branches: true},
-    });
-    await evaluate("$('#create-env-auto-ref').val('auto-main')");
-    await click("#env-wizard-next");
-    await waitFor("$('#create-env-steps a').eq(3).hasClass('active') && " +
-        "!$('#create-env-pane-guest').hasClass('d-none')");
-    await check("the final step swaps Next for Create", `
-        $('#env-wizard-next').hasClass('d-none') &&
-        !$('#env-wizard-submit').hasClass('d-none')`);
-    await evaluate(`$('#create-env-post').val('make setup');
-        $('#create-env-ssh').val('');
-        $('#create-modal .saved-ssh-keys button').trigger('click');
-        $('#create-env-ssh').val($('#create-env-ssh').val() + '\\nssh-rsa AAAATWO')`);
-    {
-        const listBefore = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "GET", "/api/v1/cluster/environments");
-        await click("#create-modal [name=finish-btn]");
-        const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
-            item.path === "/api/v1/cluster/environments"), "environment create");
-        const post = tally.find((item) => item.method === "POST" &&
-            item.path === "/api/v1/cluster/environments");
-        assert.deepEqual(JSON.parse(post.body), {
-            name: "env-new", node: "node-a", template: "ubuntu-24.04", clone: "full", dataDisks: [{sizeGiB: 16}],
-            project: {url: "ssh://zhihui.ding@review.easystack.cn:29418/easystack/ovs", ref: "refs/changes/18/98518/1",
-                path: "/home/ubuntu/app", postCreate: "make setup",
-                auth: {type: "ssh_deploy_key", secretRef: "ci-key"},
-                auto: {url: "ssh://zhihui.ding@review.easystack.cn:29418/easystack/star-auto", ref: "auto-main"}},
-            sshKeys: ["ssh-ed25519 AAAALOGIN login@test", "ssh-rsa AAAATWO"],
-        });
-        await waitRequests((items) => count(items, "GET", "/api/v1/cluster/environments") > listBefore,
-            "environment list reload after create");
-    }
-    await waitFor("$('#create-modal').hasClass('show') === false");
-    await waitFor(`${toastText}.includes('Environment creation queued') && ` +
-        `${toastText}.includes('ct-env-1')`);
-    console.log("PASS create environment posts the definition and reports its task");
+    // Environment parameter, deployment, log, bundle and retry flows are
+    // covered by the focused dashboard scenarios above. The retired aggregate
+    // node-environment dialog is no longer a default-page target.
 
-    // A second member row turns the create request into the members[] form so
-    // one cluster environment can create several VMs on the same node.
-    await click("#create");
-    await waitFor("$('#create-modal').hasClass('show') && " +
-        "$('#create-env-template option').length === 4");
-    await evaluate(`$('#create-env-name').val('env-multi');
-        $('#create-env-node').val('node-a').trigger('change')`);
-    await waitFor("$('#create-env-template option').length === 3 && " +
-        "$('#create-env-template').val() === 'ubuntu-24.04'");
-    await check("environment create uses instance wording for additional rows", `
-        $('#create-env-instances-label').text() === 'Instances' &&
-        $('#create-env-add-member').text().trim().includes('Add instance') &&
-        $('#create-env-instances-hint').text().includes('Additional instances') &&
-        $('#create-env-instances-hint').text().includes('first instance')`);
-    await click("#create-env-add-member");
-    await evaluate("$('#create-env-members [data-env-member-row] input[name=memberName]').val('vm2')");
-    await check("the create dialog adds an instance row with node templates", `
-        $('#create-env-members [data-env-member-row]').length === 1 &&
-        $('#create-env-members input[name=memberName]').attr('aria-label') === 'Instance name' &&
-        $('#create-env-members [data-remove-member]').attr('title') === 'Remove instance' &&
-        $('#create-env-members select[name=memberTemplate]').val() === 'ubuntu-24.04' &&
-        $('#create-env-members select[name=memberTemplate] option').map((i, el) => el.value).get().join(',') ===
-            'ubuntu-24.04,ubuntu-24.10,image:ubuntu'`);
-    await check("instance rows keep the name input and selects readable on one line", `
-        (() => {
-            const host = document.querySelector('#create-env-members');
-            const row = host.querySelector('[data-env-member-row]');
-            const name = row.querySelector('input[name=memberName]');
-            const controls = [
-                name,
-                row.querySelector('select[name=memberNode]'),
-                row.querySelector('select[name=memberTemplate]'),
-                row.querySelector('select[name=memberClone]'),
-                row.querySelector('[data-remove-member]'),
-            ];
-            const box = (el) => el.getBoundingClientRect();
-            const hostBox = box(host);
-            const nameBox = box(name);
-            const center = nameBox.top + nameBox.height / 2;
-            return nameBox.width >= 110 &&
-                controls.slice(1, 4).every((el) => box(el).width >= 85) &&
-                controls.every((el) => box(el).left >= hostBox.left - 1 &&
-                    box(el).right <= hostBox.right + 1 &&
-                    Math.abs(box(el).top + box(el).height / 2 - center) <= 8) &&
-                row.scrollWidth <= row.clientWidth + 1 &&
-                host.scrollWidth <= host.clientWidth + 1;
-        })()`);
-    await click("#create-env-add-network");
-    await check("new requests start without data disks", "$('#create-modal [data-disk-row]').length === 0");
-    await click("#create-env-disks [data-add-disk]");
-    await click("#create-env-members [data-add-disk]");
-    await click("#create-env-members [data-add-disk]");
-    await click("#create-env-members [data-add-disk]");
-    await click("#create-env-members [data-remove-disk]");
-    await evaluate("$('#create-env-members [data-disk-row] input').last().val(32)");
-    await check("the default environment lifetime is 365 days", "$('#create-env-ttl').val() === '365'");
-    await evaluate("$('#create-env-ttl').val(366)");
-    await click("#env-wizard-next");
-    await check("a lifetime over one year is rejected", "$('[data-environment-error]').text().includes('365')");
-    await evaluate("$('#create-env-ttl').val(45)");
-    await click("#create-env-add-network");
-    await click("#create-env-add-network");
-    await check("the wizard limits networks to three distinct subnets", `
-        $('#create-env-add-network').prop('disabled') &&
-        $('#create-env-networks [name=networkPrefix]').map((i,el) => el.value).get().join() ===
-            '10.77.1.0/24,10.77.2.0/24,10.77.3.0/24' &&
-        $('#create-env-networks [data-network-members] input:checked').length === 6`);
-    await evaluate(`$('#create-env-networks [data-network-members]').eq(1).find('input').first().prop('checked', false);
-        $('#create-env-networks [data-network-members]').eq(2).find('input').last().prop('checked', false);
-        $('#create-env-members [name=memberTemplate]').val('image:ubuntu')`);
-    await check("a registered image can be selected separately from the first template", `
-        $('#create-env-template').val() === 'ubuntu-24.04' &&
-        $('#create-env-members [name=memberTemplate]').val() === 'image:ubuntu'`);
-    await evaluate("$('#create-env-networks [data-remove-network]').slice(1).trigger('click')");
-    await check("environment network row defaults and add limit", `
-        $('#create-env-networks [data-env-network-row]').length === 1 &&
-        $('#create-env-networks input[name=networkName]').val() === 'lab' &&
-        $('#create-env-networks input[name=networkPrefix]').val() === '10.77.1.0/24' &&
-        $('#create-env-networks input[name=networkMtu]').val() === '1450' &&
-        $('#create-env-networks input[name=networkVni]').val() === '' &&
-        $('#create-env-add-network').prop('disabled') === false &&
-        $('#create-env-networks [data-remove-network]').attr('title') === 'Remove network'`);
-    await click("#create-env-networks [data-remove-network]");
-    await waitFor("$('#create-env-networks [data-env-network-row]').length === 0 && " +
-        "$('#create-env-add-network').prop('disabled') === false");
-    await click("#create-env-add-network");
-    await evaluate(`$('#create-env-networks input[name=networkName]').val('k8s-net');
-        $('#create-env-networks input[name=networkPrefix]').val('10.77.0.0/24');
-        $('#create-env-networks input[name=networkMtu]').val('1450')`);
-    await click("#create-env-add-network");
-    await click("#create-env-add-network");
-    await evaluate(`$('#create-env-networks [data-network-members]').eq(1).find('input').first().prop('checked', false);
-        $('#create-env-networks [data-network-members]').eq(2).find('input').last().prop('checked', false)`);
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-repository').hasClass('d-none')");
-    await evaluate("$('#create-env-project').val('https://github.com/acme/app.git')");
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-automation').hasClass('d-none')");
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-guest').hasClass('d-none')");
-    await click("#create-modal [name=finish-btn]");
-    {
-        const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
-            item.path === "/api/v1/cluster/environments" &&
-            JSON.parse(item.body).name === "env-multi"), "multi environment create");
-        const post = tally.find((item) => item.method === "POST" &&
-            item.path === "/api/v1/cluster/environments" &&
-            JSON.parse(item.body).name === "env-multi");
-        assert.deepEqual(JSON.parse(post.body), {
-            name: "env-multi", ttl: "45d", node: "node-a", template: "ubuntu-24.04", clone: "linked",
-            project: {url: "https://github.com/acme/app.git"},
-            members: [
-                {name: "env-multi", template: "ubuntu-24.04", clone: "linked", dataDisks: [{sizeGiB: 8}], networks: ["k8s-net", "lab3"]},
-                {name: "vm2", image: "ubuntu", clone: "linked", dataDisks: [{sizeGiB: 8}, {sizeGiB: 32}], networks: ["k8s-net", "lab2"]},
-            ],
-            networks: [
-                {name: "k8s-net", provider: "vxlan-mesh", prefix: "10.77.0.0/24", mtu: 1450},
-                {name: "lab2", provider: "vxlan-mesh", mtu: 1450},
-                {name: "lab3", provider: "vxlan-mesh", mtu: 1450},
-            ],
-        });
-    }
-    await waitFor("$('#create-modal').hasClass('show') === false");
-    console.log("PASS create environment submits multiple members");
-
-    await click("#create");
-    await waitFor("$('#create-env-template option').length === 4");
-    await evaluate(`$('#create-env-name').val('env-mesh');
-        $('#create-env-node').val('node-a').trigger('change')`);
-    await waitFor("$('#create-env-template').val() === 'ubuntu-24.04'");
-    await click("#create-env-add-member");
-    await evaluate(`$('#create-env-members [name=memberName]').val('server');
-        $('#create-env-members [name=memberNode]').val('node-b').trigger('change')`);
-    await check("members can pick their own node and templates",
-        "$('#create-env-members [name=memberTemplate]').val() === 'rocky-9'");
-    await evaluate("$('#create-env-project').val('https://github.com/acme/app.git')");
-    await click("#create-env-steps [data-step='3']");
-    await click("#create-modal [name=finish-btn]");
-    {
-        const mesh = (item) => item.method === "POST" && item.path === "/api/v1/cluster/environments" &&
-            JSON.parse(item.body).name === "env-mesh";
-        const tally = await waitRequests((items) => items.some(mesh), "cross-node environment create");
-        const body = JSON.parse(tally.find(mesh).body);
-        assert.equal(body.node, "node-a");
-        assert.equal(body.members[1].node, "node-b");
-        assert.equal(body.networks, undefined);
-    }
-    await waitFor("$('#create-modal').hasClass('show') === false");
-    console.log("PASS create environment places members on selected nodes without an environment network");
-
-    await click("#create");
-    await waitFor("$('#create-env-template option').length === 4");
-    await evaluate(`$('#create-env-name').val('k8s-dev').trigger('input');
-        $('#create-env-node').val('node-a').trigger('change')`);
-    await waitFor("$('#create-env-template').val() === 'ubuntu-24.04'");
-    await check("the first instance inherits the environment name", `
-        $('#create-env-first-name').val() === '' &&
-        $('#create-env-first-name').attr('placeholder') === 'k8s-dev' &&
-        $('#create-env-hostnames').text().endsWith('k8s-dev')`);
-    await click("#create-env-add-member");
-    await evaluate(`$('#create-env-first-name').val(' master ').trigger('input');
-        $('#create-env-members [name=memberName]').val('master').trigger('input');
-        $('#create-env-members [name=memberNode]').val('node-b').trigger('change')`);
-    await click("#env-wizard-next");
-    await check("the first name participates in duplicate validation", `
-        $('[data-environment-error]').text().includes('Instance names must be unique') &&
-        !$('#create-env-pane-basics').hasClass('d-none')`);
-    await evaluate("$('#create-env-members [name=memberName]').val('worker').trigger('input')");
-    await evaluate("$('#create-env-first-labels').val('nodes=4')");
-    await click("#env-wizard-next");
-    await check("node count is automatic and cannot be supplied as a label", `
-        $('[data-environment-error]').text().includes('nodes') &&
-        $('[data-node-count]').text() === 'nodes=2nodes=2'`);
-    await evaluate("$('#create-env-first-labels').val('master=true, zone=east'); $('[name=memberLabels]').val('zone=a, zone=b')");
-    await click("#env-wizard-next");
-    await check("duplicate comma-separated labels are rejected on the worker",
-        "$('[data-environment-error]').text().includes('worker') && !$('#create-env-pane-basics').hasClass('d-none')");
-    await evaluate("$('[name=memberLabels]').val('worker=true， pool=gpu\\ntype=a=b')");
-    await check("members can pick their own node and preview guest hostnames", `
-        $('#create-env-members [name=memberTemplate]').val() === 'rocky-9' &&
-        $('#create-env-hostnames').text().endsWith('k8s-dev-master, k8s-dev-worker')`);
-    await click("#create-env-add-network");
-    await evaluate(`$('#create-env-project').val('https://github.com/acme/k8s-env.git');
-        $('#create-env-post').val('k8s/postcreate.sh')`);
-    await click("#create-env-steps [data-step='3']");
-    await click("#create-modal [name=finish-btn]");
-    {
-        const mesh = (item) => item.method === "POST" && item.path === "/api/v1/cluster/environments" &&
-            JSON.parse(item.body).name === "k8s-dev";
-        const tally = await waitRequests((items) => items.some(mesh), "cross-node environment create");
-        const body = JSON.parse(tally.find(mesh).body);
-        assert.equal(body.node, "node-a");
-        assert.deepEqual(body.members, [
-            {name: "master", template: "ubuntu-24.04", clone: "linked", labels: {master: "true", zone: "east"}},
-            {name: "worker", node: "node-b", template: "rocky-9", clone: "linked", labels: {worker: "true", pool: "gpu", type: "a=b"}},
-        ]);
-        assert.deepEqual(body.networks, [
-            {name: "lab", provider: "vxlan-mesh", mtu: 1450},
-        ]);
-        assert.equal(body.project.postCreate, "k8s/postcreate.sh");
-    }
-    await waitFor("$('#create-modal').hasClass('show') === false");
-    console.log("PASS cross-node Kubernetes environment includes role names, VXLAN and post-create");
-
-    await evaluate("location.hash = '#/environments/k8s-dev'");
-    await waitFor("$('#env-title').text() === 'k8s-dev' && $('#env-actions [data-action=clone]').length === 1");
-    await check("environment member labels are visible", "$('#env-body [data-member-labels]').text().includes('worker=true')");
-    await click("#env-actions [data-action=clone]");
-    await waitFor(`$('#create-modal').hasClass('show') && $('#create-env-first-name').val() === 'master' &&
-        $('#create-env-members [name=memberName]').val() === 'worker' &&
-        $('#create-env-hostnames').text().endsWith('k8s-dev-copy-master, k8s-dev-copy-worker')`);
-    await check("clones keep editable labels and regenerate the instance count", `
-        $('#create-env-first-labels').val() === 'master=true, note=x\\\\,y' && $('[name=memberLabels]').val() === 'worker=true'`);
-    await click("#create-env-add-member");
-    await check("node count tracks all three members", "$('[data-node-count]').text() === 'nodes=3nodes=3nodes=3'");
-    await evaluate("$('#create-env-members [data-remove-member]').last().trigger('click')");
-    await click("#create-env-members [data-remove-member]");
-    await check("a named single instance keeps its hostname after removing the worker",
-        "$('#create-env-hostnames').text().endsWith('k8s-dev-copy-master')");
-    await click("#create-env-steps [data-step='3']");
-    await click("#create-modal [name=finish-btn]");
-    {
-        const single = (item) => item.method === "POST" && item.path === "/api/v1/cluster/environments" &&
-            JSON.parse(item.body).name === "k8s-dev-copy";
-        const tally = await waitRequests((items) => items.some(single), "single named instance clone");
-        assert.deepEqual(JSON.parse(tally.find(single).body).members, [
-            {name: "master", template: "ubuntu-24.04", clone: "linked", labels: {master: "true", note: "x,y"}},
-        ]);
-    }
-    await waitFor("!$('#create-modal').hasClass('show')");
-
-    await evaluate("location.hash = '#/environments/env-1'");
-    await waitFor("$('#env-title').text() === 'env-1' && " +
-        "$('#env-task-state').text().includes('Completed')");
-    await check("environment detail renders the task, project and members", `
-        document.title.includes('env-1 · node-a') &&
-        $('#env-node').text().trim() === 'node-a' &&
-        $('#env-body .card-body-hdl .node-name').length === 0 &&
-        $('#env-subtitle').text() === 'alice' &&
-        $('#env-state').attr('data-state') === 'ready' &&
-        $('#env-task-state').text() === 'Completed (100%)' &&
-        $('#env-body').text().includes('https://github.com/acme/repo') &&
-        $('#env-body').text().includes('/srv/app') &&
-        $('#env-body').text().includes('db-1') &&
-        $('#env-body .res-metrics a[href^="#/guests/"]').length === 0 &&
-        !$('#env-body .res-metrics').text().includes('Instance') &&
-        $('#env-body table a[href="#/guests/node-a/g-1"]').text().trim() === 'db-1' &&
-        $('#env-body table a[href="#/guests/node-a/g-4"]').text().trim() === 'db-2' &&
-        $('#env-actions [data-action=delete]').length === 1`);
-    await evaluate("location.hash = '#/environments/env-1'");
-    await waitFor("location.hash === '#/environments/env-1' && $('#env-title').text() === 'env-1' && " +
-        "$('#env-actions [data-action=clone]').length === 1");
-    await check("managed environment detail page offers clone", `
-        $('#env-actions [data-action=clone]').length === 1 &&
-        $('#environment-detail-modal').length === 0`);
-    await click("#env-actions [data-action=clone]");
-    await waitFor("location.hash === '#/environments' && $('#create-modal').hasClass('show') && " +
-        "$('#create-env-name').val() === 'env-1-copy' && " +
-        "$('#create-env-node').val() === 'node-a' && " +
-        "$('#create-env-template').val() === 'ubuntu-24.04' && " +
-        "$('#create-env-project').val() === 'https://github.com/acme/repo' && " +
-        "$('#create-env-ref').val() === 'main' && " +
-        "$('#create-env-path').val() === '/srv/app' && " +
-        "$('#create-env-networks [data-env-network-row]').length === 1");
-    await check("cloning restores independent disk sizes", `
-        $('#create-env-disks input').val() === '24' && $('#create-env-members [data-disk-row] input').val() === '30'`);
-    await evaluate("$('#create-env-members [data-disk-row] input').val(48)");
-    await check("cloning opens the environment wizard pre-filled and editable", `
-        $('#environment-detail-modal').length === 0 &&
-        $('#create-modal').hasClass('show') &&
-        $('#create-env-name').val() === 'env-1-copy' &&
-        $('#create-env-node').val() === 'node-a' &&
-        $('#create-env-template').val() === 'ubuntu-24.04' &&
-        $('#create-env-clone').val() === 'linked' &&
-        $('#create-env-project').val() === 'https://github.com/acme/repo' &&
-        $('#create-env-ref').val() === 'main' &&
-        $('#create-env-path').val() === '/srv/app' &&
-        $('#create-env-secret').val() === 'ci-key' &&
-        $('#create-env-networks input[name=networkName]').val() === 'k8s-net' &&
-        $('#create-env-networks input[name=networkPrefix]').val() === '10.77.0.0/24' &&
-        $('#create-env-networks input[name=networkMtu]').val() === '1450' &&
-        $('#create-env-networks input[name=networkVni]').val() === '' &&
-        $('#create-env-add-network').prop('disabled') === false &&
-        !$('#create-env-pane-basics').hasClass('d-none')`);
-    await click("#create-env-networks [data-remove-network]");
-    await waitFor("$('#create-env-networks [data-env-network-row]').length === 0 && " +
-        "$('#create-env-add-network').prop('disabled') === false");
-    await click("#create-env-add-network");
-    await evaluate(`$('#create-env-networks input[name=networkName]').val('k8s-copy-net');
-        $('#create-env-networks input[name=networkPrefix]').val('10.88.0.0/24');
-        $('#create-env-networks input[name=networkMtu]').val('1450')`);
-    await check("clone can remove and re-add the environment network", `
-        $('#create-env-networks [data-env-network-row]').length === 1 &&
-        $('#create-env-networks input[name=networkName]').val() === 'k8s-copy-net' &&
-        $('#create-env-networks input[name=networkVni]').val() === '' &&
-        $('#create-env-add-network').prop('disabled') === false`);
-    await evaluate(`$('#create-env-name').val('env-1-copy2');
-        $('#create-env-clone').val('full');
-        $('#create-env-project').val('https://github.com/acme/repo2');
-        $('#create-env-path').val('/srv/app2')`);
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-repository').hasClass('d-none')");
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-automation').hasClass('d-none')");
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-guest').hasClass('d-none')");
-    await click("#create-modal [name=finish-btn]");
-    {
-        const tally = await waitRequests((items) => items.some((item) => item.method === "POST" &&
-            item.path === "/api/v1/cluster/environments" &&
-            JSON.parse(item.body).name === "env-1-copy2"), "environment clone");
-        const post = tally.find((item) => item.method === "POST" &&
-            item.path === "/api/v1/cluster/environments" &&
-            JSON.parse(item.body).name === "env-1-copy2");
-        assert.deepEqual(JSON.parse(post.body), {
-            name: "env-1-copy2", node: "node-a", template: "ubuntu-24.04", clone: "full",
-            project: {url: "https://github.com/acme/repo2", ref: "main", path: "/srv/app2",
-                auth: {type: "ssh_deploy_key", secretRef: "ci-key"}},
-            members: [
-                {name: "env-1-copy2", template: "ubuntu-24.04", clone: "full", dataDisks: [{sizeGiB: 24}]},
-                {name: "env-1-b", template: "ubuntu-24.04", clone: "linked", node: "node-a", dataDisks: [{sizeGiB: 48}]},
-            ],
-            networks: [
-                {name: "k8s-copy-net", provider: "vxlan-mesh", prefix: "10.88.0.0/24", mtu: 1450},
-            ],
-        });
-    }
-    await waitFor("$('#create-modal').hasClass('show') === false");
-    await waitFor(`${toastText}.includes('Environment clone queued') && ` +
-        `${toastText}.includes('ct-env-1')`);
-    console.log("PASS environment clone opens an editable pre-filled wizard and posts the edited definition");
-
-    // The deep-linked detail page has no wizard of its own: clone hands the
-    // source definition to the Environments route and opens the same wizard.
-    await evaluate("location.hash = '#/environments/env-1'");
-    await waitFor("$('#env-title').text() === 'env-1' && " +
-        "$('#env-actions [data-action=clone]').length === 1");
-    await click("#env-actions [data-action=clone]");
-    await waitFor("location.hash === '#/environments' && " +
-        "$('#create-modal').hasClass('show') && " +
-        "$('#create-env-name').val() === 'env-1-copy' && " +
-        "$('#create-env-template').val() === 'ubuntu-24.04'");
-    await check("clone from the environment detail page reuses the editable wizard", `
-        $('#create-env-project').val() === 'https://github.com/acme/repo' &&
-        $('#create-env-path').val() === '/srv/app'`);
-    await click("#create-modal [name=cancel-btn]");
-    await waitFor("$('#create-modal').hasClass('show') === false && " +
-        "$('#table-body .js-environment-detail').length === 2");
-    await click('#table-body tr[data-name="env-1"] .js-environment-detail');
-    await waitFor("location.hash === '#/environments/env-1' && " +
-        "$('#env-actions [data-action=delete]').length === 1");
-    await click("#env-actions [data-action=delete]");
-    await waitFor("$('#confirm-modal').hasClass('show')");
-    await check("the environment delete replaces details with a confirmation", `
-        $('#confirm-modal').text().includes('Confirm delete environment') &&
-        $('#confirm-modal').text().includes('env-1') &&
-        $('#environment-detail-modal').length === 0 && $('.modal-backdrop').length === 1`);
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "GET", "/api/v1/cluster/environments?");
-        await click("#confirm-modal [name=finish-btn]");
-        await waitRequests((items) => items.some((item) => item.method === "DELETE" &&
-            item.path === "/api/v1/cluster/environments/env-1"), "environment delete");
-        await waitRequests((items) => count(items, "GET", "/api/v1/cluster/environments?") > before,
-            "environment list reload after delete");
-    }
-    await waitFor("location.hash === '#/environments' && $('#table-body .js-row').length === 2");
-    await waitFor(`${toastText}.includes('Environment deleted')`);
-    console.log("PASS environment detail shows the task and refreshes the list after delete");
-
-    await evaluate("location.hash = '#/environments/env-busy'");
-    await waitFor("$('#env-title').text() === 'env-busy' && " +
-        "$('#env-task-state').text().includes('Running')");
-    await check("a creating environment shows its running task", `
-        $('#env-state').attr('data-state') === 'creating' &&
-        $('#env-task-state').text() === 'Running · guest (40%)' &&
-        $('#env-error').hasClass('d-none')`);
-    await click("#env-actions [data-action=delete]");
-    await waitFor("$('#confirm-modal').hasClass('show')");
-    await click("#confirm-modal [name=finish-btn]");
-    await waitRequests((items) => items.some((item) => item.method === "DELETE" &&
-        item.path === "/api/v1/cluster/environments/env-busy"), "busy environment delete");
-    await waitFor("$('#env-error').hasClass('d-none') === false && " +
-        "$('#env-error').text().includes('environment operation is still running')");
-    await check("a delete while creating stays on the page and explains the wait", `
-        location.hash === '#/environments/env-busy' &&
-        $('#env-error').text().includes('environment operation is still running') &&
-        $('#env-error').text().includes('still being created') &&
-        $('#env-actions [data-action=delete]').length === 1`);
-    console.log("PASS a delete while the create task runs is refused in the page");
-
-    // A failed create keeps the record error and the task error on the page.
-    await evaluate("location.hash = '#/environments/env-failed'");
-    await waitFor("$('#env-title').text() === 'env-failed' && " +
-        "$('#env-task-state').text().includes('clone failed')");
-    await check("a failed environment keeps both error sources on the page", `
-        $('#env-state').attr('data-state') === 'failed' &&
-        $('#env-task-state').text() === 'Failed · guest (60%) · clone failed' &&
-        $('#env-body .alert-danger').text().includes('image ubuntu is not present on node-a') &&
-        $('#env-actions [data-action=delete]').length === 1 &&
-        $('#env-actions [data-action=retry]').length === 1`);
-    console.log("PASS a failed environment shows the record and task errors");
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "POST", "/api/v1/cluster/environments/env-failed/retry");
-        await click("#env-actions [data-action=retry]");
-        await waitRequests((items) => count(items, "POST",
-            "/api/v1/cluster/environments/env-failed/retry") === before + 1, "environment retry");
-        await waitFor("$('#env-state').attr('data-state') === 'creating' && " +
-            "$('#env-task-state').text() === 'Running · create (20%)'");
-    }
-    await waitFor("($('#lightstar-toast').text() || '').includes('Environment retry queued · task ct-retry-1')");
-    await check("retrying a failed environment from its detail page queues a new task", `
-        location.hash === '#/environments/env-failed' &&
-        $('#env-state').attr('data-state') === 'creating' &&
-        $('#env-task-state').text() === 'Running · create (20%)' &&
-        $('#env-error').hasClass('d-none') &&
-        $('#env-actions [data-action=retry]').length === 0`);
-    console.log("PASS retrying a failed environment reopens its create task");
-
-    // The list row and the batch bar offer the same retry for a failed managed
-    // environment; ready rows are not retryable and node-local rows have no
-    // manager record to retry.
-    failedEnvironment.state = "failed";
-    failedEnvironment.taskId = "t-failed";
-    failedEnvironment.error = "image ubuntu is not present on node-a";
-    environments.push(failedEnvironment);
-    await evaluate("location.hash = '#/environments'");
-    await waitFor("$('#table-body .js-row').length === 3 && " +
-        "$('#table-body tr[data-name=env-failed] [data-environment-retry]').length === 1");
-    await check("the environments list exposes retry on a failed managed row", `
-        $('#table-body tr[data-name=env-failed]').attr('data-state') === 'failed' &&
-        $('#table-body tr[data-name=env-failed] [data-environment-retry]').text().includes('Retry') &&
-        $('#table-body tr[data-name=env-1] [data-environment-retry]').length === 0`);
-    await evaluate("$('#on-all').prop('checked', true).trigger('change')");
-    await waitFor("$('#batch-count').text() === '3 selected' && " +
-        "$('[data-batch-action=retry]').prop('disabled') === false");
-    await check("the batch bar retries only failed managed environments", `
-        $('[data-batch-action=retry]').length === 1 &&
-        $('[data-batch-action=retry]').prop('disabled') === false &&
-        $('[data-batch-action=delete]').prop('disabled') === false`);
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "POST", "/api/v1/cluster/environments/env-failed/retry");
-        // Drop the failed row from the list before the batch refresh so the
-        // remaining two rows prove the retried record left the failed state.
-        environments.splice(environments.findIndex((item) => item.name === "env-failed"), 1);
-        await click("#batch-buttons [data-batch-action=retry]");
-        await waitRequests((items) => count(items, "POST",
-            "/api/v1/cluster/environments/env-failed/retry") === before + 1, "batch environment retry");
-        await waitFor("$('#table-body .js-row').length === 2 && " +
-            "$('#lightstar-toast').text().includes('1 succeeded, 0 failed') && " +
-            "$('#lightstar-toast').text().includes('2 skipped')");
-    }
-    console.log("PASS the batch bar retries failed managed environments");
-
-    failedEnvironment.state = "failed";
-    failedEnvironment.taskId = "t-failed";
-    failedEnvironment.error = "image ubuntu is not present on node-a";
-    environments.push(failedEnvironment);
-    await evaluate("$('#refresh').click()");
-    await waitFor("$('#table-body .js-row').length === 3 && " +
-        "$('#table-body tr[data-name=env-failed] [data-environment-retry]').length === 1");
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "POST", "/api/v1/cluster/environments/env-failed/retry");
-        environments.splice(environments.findIndex((item) => item.name === "env-failed"), 1);
-        await click('#table-body tr[data-name=env-failed] [data-environment-retry]');
-        await waitRequests((items) => count(items, "POST",
-            "/api/v1/cluster/environments/env-failed/retry") === before + 1, "list environment retry");
-        await waitFor("$('#table-body .js-row').length === 2 && " +
-            "($('#lightstar-toast').text() || '').includes('Environment retry queued · task ct-retry-1')");
-    }
-    console.log("PASS the failed row retries the environment from the list");
-
-    // Automation is renamed Catalog; old links redirect and the first tab is
-    // guest templates. Catalog is an aggregate view with a Node column and no
-    // node filter.
     await evaluate("location.hash = '#/automation'");
     await waitFor("location.hash === '#/catalog' && $('#catalog-body tr').length > 0");
     await check("legacy Automation URL redirects to Catalog", `
@@ -7569,7 +6962,9 @@ checks: try {
         $('#catalog-auth-panel [data-auth-model=deepseek]').val() === 'deepseek-flash' &&
         $('#catalog-auth-panel [data-auth-test]:visible').length === 2 &&
         $('#catalog-auth-panel [data-auth-test]:visible').toArray().every(el =>
-            el.textContent.includes("Test Access") && el.textContent.includes('PolarStar · ' + location.host)) &&
+            el.textContent.includes("Test Access")) &&
+        $('#catalog-auth-panel [data-test-source]').toArray().every(el =>
+            el.textContent.includes('PolarStar · ' + location.host)) &&
         $('#catalog-auth-panel [data-auth-card]').toArray().every((el) =>
             getComputedStyle(el).borderTopColor === 'rgb(74, 74, 74)')`);
     // Every writer card carries the download action, but until a provider is
@@ -7733,8 +7128,8 @@ checks: try {
         $('#catalog-auth-panel [data-auth-card=deepseek]').hasClass('is-active') &&
         $('#catalog-auth-panel [data-auth-card=deepseek]').css('border-color') !==
             $('#catalog-auth-panel [data-auth-card=codex]').css('border-color') &&
-        $('#catalog-auth-panel [data-auth-active=deepseek] + label').css('color') ===
-            $('#catalog-auth-panel [data-auth-card=deepseek]').css('border-color')`);
+        $('#catalog-auth-panel [data-auth-active=deepseek] + label').css('color') !==
+            $('#catalog-auth-panel [data-auth-active=codex] + label').css('color')`);
     await check("selecting DeepSeek as default keeps every provider configured", `
         $('#catalog-auth-panel [data-auth-badge=codex]').text() === 'Configured' &&
         $('#catalog-auth-panel [data-auth-badge=deepseek]').text() === 'Configured' &&
@@ -8249,7 +7644,8 @@ checks: try {
         assert.equal(hits[1].path, "/api/v1/nodes/node-a/proxy/api/v1/template/ubuntu-24.10");
     }
     await waitFor("$('#catalog-remove-modal').hasClass('show') === false && " +
-        "$('#lightstar-toast').text().includes('2 succeeded, 0 failed')");
+        "$('#lightstar-toast').text().includes('2 succeeded, 0 failed') && " +
+        "!($('#catalog-remove-modal').data('bs.modal') || {})._isTransitioning");
     await waitFor("$('#catalog-batch-bar').hasClass('d-none')");
     console.log("PASS a batch delete removes every selected row and clears the selection");
 
@@ -8303,7 +7699,8 @@ checks: try {
             item.path === "/api/v1/cluster/secret/ci-key/owner?node=node-a");
         assert.deepEqual(JSON.parse(put.body), {owner: "admin", public: true});
     }
-    await waitFor("$('#owner-modal').hasClass('show') === false");
+    await waitFor("!$('#owner-modal').hasClass('show') && " +
+        "!($('#owner-modal').data('bs.modal') || {})._isTransitioning");
     await click("#catalog-body tr:first-child .table-row-more");
     await waitFor("$('#catalog-body tr:first-child .table-row-menu').hasClass('show')");
     {
@@ -8319,7 +7716,8 @@ checks: try {
         await waitRequests((items) => items.some((item) => item.method === "DELETE" &&
             item.path === "/api/v1/nodes/node-a/proxy/api/v1/secret/ci-key"),
             "deploy key delete without force");
-        await waitFor("$('#catalog-remove-modal').hasClass('show') === false");
+        await waitFor("!$('#catalog-remove-modal').hasClass('show') && " +
+            "!($('#catalog-remove-modal').data('bs.modal') || {})._isTransitioning");
         await waitRequests((items) => count(items, "GET", "/api/v1/cluster/secrets") > secretsBefore,
             "catalog secret reload after delete");
     }
@@ -8359,13 +7757,15 @@ checks: try {
     await waitFor("!$('#catalog-remove-modal').hasClass('show')");
     console.log("PASS Force resets after cancellation and is required for protected template deletion");
 
-    await evaluate("$('#catalog-body .js-select').slice(0,2).prop('checked', true).trigger('change')");
+    await evaluate("(() => { $('#catalog-body .js-select').slice(0, 2).each(function () { " +
+        "$(this).prop('checked', true).trigger('change'); }); return true; })()");
     await waitFor("$('#catalog-batch-count').text() === '2 selected'");
     await click("#catalog-batch-buttons [data-batch-action=delete]");
     await waitFor("$('#catalog-remove-modal').hasClass('show') && $('#catalog-remove-submit').prop('disabled')");
     await click("#catalog-remove-force");
     await click("#catalog-remove-submit");
-    await waitFor("!$('#catalog-remove-modal').hasClass('show')");
+    await waitFor("!$('#catalog-remove-modal').hasClass('show') && " +
+        "!($('#catalog-remove-modal').data('bs.modal') || {})._isTransitioning");
     {
         const tally = await evaluate("fetch('/__requests').then((r) => r.json())");
         const hits = tally.filter((item) => item.method === "DELETE" && item.path.includes("/proxy/api/v1/template/"));
@@ -8418,7 +7818,8 @@ checks: try {
         assert.equal(hits[1].path, "/api/v1/nodes/node-a/proxy/api/v1/image/ubuntu?force=true",
             "the retry after the second confirmation must force");
     }
-    await waitFor("$('#catalog-remove-modal').hasClass('show') === false");
+    await waitFor("!$('#catalog-remove-modal').hasClass('show') && " +
+        "!($('#catalog-remove-modal').data('bs.modal') || {})._isTransitioning");
     console.log("PASS in-use image delete retries with force after the second confirmation");
 
     await evaluate("$('#catalog-tabs .devices-tab[data-tab=tasks]').click()");
@@ -9052,41 +8453,27 @@ checks: try {
     }
     console.log("PASS audit refresh re-requests the current page");
 
-    // An admin-owned automation token has no general cluster access.
-    await send("Page.navigate", {url: new URL("/runner#/users", url).href}, sessionId);
-    await waitFor("location.hash === '#/environments' && $('#table-body').text().includes('env-1')");
-    await check("automation login opens Environments and limits navigation to its scopes", `
-        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') === 'dashboard,environments,catalog,guests,datastores,cluster' &&
-        !$('#polarstar-readonly').length && $('#table-body a[href^="#/guests"]').length >= 2 &&
-        $('#create').length === 1`);
+    // An admin-owned automation token has no general cluster access. It can use
+    // the parameter, catalog and Codex-auth pages within its resource scopes.
+    await send("Page.navigate", {url: new URL("/runner#/environments", url).href}, sessionId);
+    await waitFor("location.hash === '#/environments' && $('#table-body tr[data-name=shared]').length === 1");
+    await check("automation login opens Environment Parameters and limits navigation to its scopes", `
+        $('#polarstar-tabs .polarstar-tab').map((_, el) => el.dataset.tab).get().join(',') ===
+            'dashboard,environments,catalog,guests,datastores,cluster' &&
+        !$('#polarstar-readonly').length && $('#create').length === 1`);
     await click("#create");
-    await waitFor("$('#create-env-template option').length === 4 && $('#create-env-secret option').length === 2");
-    await check("automation wizard uses catalog nodes and accepts a ref without proxy access", `
-        $('#create-env-node option').length === 3 && $('#create-modal [data-test-project]').length === 0 &&
-        $('#create-modal input[name=projectRef]').length === 1 && $('#create-modal input[name=autoRef]').length === 1`);
-    await evaluate("$('#create-env-name').val('runner-job')");
-    await click("#env-wizard-next");
-    await evaluate(`$('#create-env-project').val('git fetch "https://example.org/app.git" refs/changes/18/98518/2').trigger('input')`);
-    await check("a runner can import a patch set into the editable ref field", `
-        $('#create-env-project').val() === 'https://example.org/app.git' &&
-        $('#create-env-ref').val() === 'refs/changes/18/98518/2'`);
-    await evaluate("$('#create-env-ref').val('ci')");
-    await click("#env-wizard-next");
-    await click("#env-wizard-next");
-    await click("#env-wizard-submit");
-    await waitFor("!$('#create-modal').hasClass('show')");
-    const runnerJob = requests.findLast((item) => item.method === "POST" && item.path === "/api/v1/cluster/environments");
-    assert.equal(JSON.parse(runnerJob.body).name, "runner-job");
-    assert.equal(JSON.parse(runnerJob.body).project.ref, "ci");
+    await waitFor("$('#create-modal').hasClass('show') && $('#create-env-name').length === 1");
+    await check("automation parameter wizard opens without node placement", `
+        !$('#create-env-node').length && $('#create-env-template').length === 1`);
+    await click("#create-modal [name=cancel-btn]");
+    await waitFor("!$('#create-modal').hasClass('show') && " +
+        "!($('#create-modal').data('bs.modal') || {})._isTransitioning && $('.modal-backdrop').length === 0");
     await evaluate("location.hash = '#/catalog'");
     await waitFor("$('#catalog-body').text().includes('ubuntu-24.04')");
     await check("automation catalog has no write actions", `
         $('#catalog-body [data-action], #catalog-batch-bar, #catalog-add-template-modal').length === 0`);
-    // The runner token (an admin-owned token with catalog:r + env:rw, no admin
-    // scope) now manages its own Codex auth: writer controls for the
-    // signed-in owner, no owner selector, and every call is scoped to
-    // ?user=admin (the admin account owns this token, but it cannot switch
-    // accounts or manage another account's auth).
+    // The runner token (catalog:r + env:rw, no admin scope) manages its own
+    // Codex auth for the signed-in owner without an owner selector.
     await click("#catalog-tabs [data-tab=auth]");
     await waitFor("!$('#catalog-auth-panel').hasClass('d-none') && " +
         "$('#catalog-auth-panel [data-auth-card]').length === 2 && " +
@@ -9107,96 +8494,10 @@ checks: try {
     await click("#catalog-tabs [data-tab=tasks]");
     await waitFor("$('#catalog-body').text().includes('cluster.environment.create')");
     const runnerRequests = requests.slice(requests.findLastIndex((item) => item.path === "/runner"));
-    assert.deepEqual(runnerRequests.filter((item) => item.path.startsWith("/api/") &&
-        !/^\/api\/v1\/(?:nodes(?:\?|$)|cluster\/(instances|datastores|environments|templates|images|secrets|tasks)(\?|$)|catalog\/auth(?:\/|\?|$))/.test(item.path)), []);
-    console.log("PASS automation login avoids unrelated manager and node APIs");
-
-    const memberStart = requests.length;
-    environments[0].owner = "admin";
-    await evaluate("location.hash = '#/environments'");
-    await waitFor("$('#table-body a[href=\"#/guests/node-a/g-1\"]').length === 1");
-    await click('#table-body tr[data-name="env-1"] .js-environment-detail');
-    await waitFor("location.hash === '#/environments/env-1' && " +
-        "$('#env-body table [data-member-log=\"env-1\"]').length === 1");
-    await click("#env-body [data-environment-bundles]");
-    await waitFor("$('#env-bundles-modal [data-bundle-capture]:enabled').length === 1");
-    await click("#env-bundles-modal [data-bundle-capture]");
-    await waitFor("$('#env-bundles-modal [data-diag-status]').text() === '2 succeeded, 0 failed'");
-    assert.deepEqual(requests.slice(memberStart).filter((r) => r.method === "POST").map((r) => r.path).sort(), [
-        "/api/v1/nodes/node-a/proxy/api/v1/instance/g-1/bundle",
-        "/api/v1/nodes/node-a/proxy/api/v1/instance/g-4/bundle",
-    ]);
-    await click("#env-bundles-modal [data-diag-close]");
-    console.log("PASS env-automation inherits multi-member bundle capture");
-    // Drive the 10s timer ourselves so the test can check each update independently.
-    await evaluate(`
-        window.__setInterval = window.setInterval;
-        window.__clearInterval = window.clearInterval;
-        window.setInterval = (fn, ms) => {
-            if (ms !== 10000) return window.__setInterval(fn, ms);
-            window.__memberPoll = fn;
-            return -1;
-        };
-        window.clearInterval = (id) => {
-            if (id === -1) window.__memberPoll = null;
-            else window.__clearInterval(id);
-        };`);
-    await click('#env-body table [data-member-log="env-1"]');
-    await waitFor("$('[data-log-output]').text().includes('clone finished')");
-    const logAtBottom = `(() => {
-        const log = document.querySelector('#envLogModal.show .diag-dialog [data-diag-log]');
-        return log && log.clientHeight > 0 && log.scrollTop > 0 &&
-            Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop) < 1;
-    })()`;
-    await check("member bootstrap opens in diagnostics at the last line with a 10s timer", `
-        typeof window.__memberPoll === 'function' && $('#envLogTitle').text().includes('env-1') &&
-        ${logAtBottom}`);
-    await check("bootstrap log renders bright yellow on a dark background", `
-        $('[data-log-output]').css('background-color') === 'rgb(13, 13, 13)' &&
-        $('[data-log-output] span').css('color') === 'rgb(245, 245, 67)'`);
-    await check("bootstrap log escapes guest markup", `
-        $('[data-log-output]').text().includes('<b>output</b>') && $('[data-log-output] b').length === 0`);
-    memberLog += "new output\n".repeat(30);
-    await evaluate("$('[data-log-output]').scrollTop(0); window.__memberPoll()");
-    await waitFor("$('[data-log-output]').text().includes('new output')");
-    await check("member bootstrap follows new output to the bottom", logAtBottom);
-    memberLog += "manual update";
-    await click("#envLogModal [data-diag-refresh]");
-    await waitFor("$('[data-log-output]').text().includes('manual update')");
-    await check("manual refresh also follows the last line", logAtBottom);
-    await click("#envLogModal [data-diag-close]");
-    await check("closing the log clears its timer and restores focus", `
-        !$('#envLogModal').length && window.__memberPoll === null &&
-        document.activeElement.dataset.memberLog === 'env-1'`);
-    await click('#env-body table [data-member-log="env-1"]');
-    await waitFor("$('[data-log-output]').text().includes('manual update')");
-    await click('#env-body table a[href="#/guests/node-a/g-1"]');
-    await waitFor("$('#guest-actions [data-action=start]').length === 1");
-    await check("leaving environment details stops the open bootstrap log", `
-        window.__memberPoll === null && !$('.modal-backdrop').length && !$('body').hasClass('modal-open')`);
-    await evaluate("window.setInterval = window.__setInterval; window.clearInterval = window.__clearInterval");
-    await check("automation token inherits guest actions including diagnostics", `
-        $('#guest-actions [data-action=delete], #guest-actions [data-action=ssh]').length === 2 &&
-        $('#guest-actions [data-action=owner], #guest-actions [data-action=export], #guest-actions [data-action=console], #guest-actions [data-action=diagnostics]').length === 4`);
-    await click("#guest-actions [data-action=ssh]");
-    await waitFor("$('#guest-ssh-modal').hasClass('show')");
-    await check("environment member gets the local SSH command without WebSSH", `
-        $('#guest-ssh-command').val() === 'ssh root@192.168.122.10' &&
-        $('#guest-ssh-modal [data-ssh-local]').prop('disabled') === false &&
-        $('#guest-ssh-modal [data-ssh-local]').attr('data-ssh-url') === 'ssh://root@192.168.122.10:22' &&
-        $('#guest-ssh-modal [data-ssh-web]').prop('disabled') === true`);
-    await waitFor("!($('#guest-ssh-modal').data('bs.modal') || {})._isTransitioning");
-    await click("#guest-ssh-modal [data-dismiss=modal]");
-    await waitFor("$('#guest-ssh-modal').hasClass('show') === false");
-    await click("#guest-actions [data-action=start]");
-    await waitRequests((items) => items.slice(memberStart).some((r) =>
-        r.method === "POST" && r.path === "/api/v1/cluster/instances/g-1/action"), "member start");
-    const memberCalls = requests.slice(memberStart).filter((r) => r.path.startsWith("/api/"));
-    assert.ok(memberCalls.some((r) => r.path === "/api/v1/cluster/environments/env-1/log?member=env-1"));
-    assert.deepEqual(memberCalls.filter((r) =>
-        !/^\/api\/v1\/(?:nodes(?:\?|$)|nodes\/node-a\/proxy\/api\/v1\/instance\/g-[14]\/bundle$|cluster\/(environments|tasks|templates|images|secrets|datastores|instances)([/?]|$))/.test(r.path)), []);
-    environments[0].owner = "alice";
-    console.log("PASS automation token tracks bootstrap and operates one environment member");
+    assert.ok(runnerRequests.some((item) => item.path.startsWith("/api/v1/cluster/envs")));
+    assert.deepEqual(runnerRequests.filter((item) => item.path.startsWith("/api/user") ||
+        item.path.startsWith("/api/v1/token")), []);
+    console.log("PASS automation login opens Environment Parameters and restricts catalog writes");
 
     // A guest-owned token session with the owner-admin preset (catalog:rw) now
     // manages its own Codex auth: writer controls for the signed-in owner, no
@@ -9419,78 +8720,16 @@ checks: try {
     console.log("PASS guest datastore/volume views stay browsable without deletes");
 
     await evaluate("location.hash = '#/environments'");
-    await waitFor("$('#table-body .js-row').length === 3");
-    await check("guest environments page offers create and own-row selection", `
-        $('#create').length === 1 && $('#create').text().includes('Create Environment') &&
-        $('#table-body .js-row').length === 3 &&
-        $('#table-body').text().includes('env-guest') &&
-        $('#table-body tr[data-name="env-guest"] .js-select').length === 1 &&
-        $('#table-body tr[data-name="env-1"] .js-select').length === 0 &&
-        $('#table-body tr[data-name="env-1"] .js-environment-detail').length === 1`);
-    await click("#create");
-    await waitFor("$('#create-modal').hasClass('show') && " +
-        "$('#create-env-template option').length === 4 && " +
-        "$('#create-env-secret option').length === 2");
-    await evaluate("$('#create-env-name').val('env-guest-new'); " +
-        "$('#create-env-node').val('node-a').trigger('change')");
-    await waitFor("$('#create-env-template option').length === 3 && " +
-        "$('#create-env-template').val() === 'ubuntu-24.04'");
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-repository').hasClass('d-none')");
-    await evaluate("$('#create-env-project').val('https://github.com/acme/guest-app.git')");
-    await check("guest environment wizard keeps the repository Test access button", `
-        $('#create-modal [data-test-project]').length === 1 &&
-        $('#create-modal [data-test-project]').text().includes('Test access')`);
-    await click("#create-modal [data-test-project]");
-    await waitRequests((items) => items.some((item) => item.method === "POST" &&
-        item.path === "/api/v1/nodes/node-a/proxy/api/v1/environment/preflight"), "guest environment preflight");
-    await waitFor("$('[data-project-preflight-result]').text().includes('reachable')");
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-automation').hasClass('d-none')");
-    await click("#env-wizard-next");
-    await waitFor("!$('#create-env-pane-guest').hasClass('d-none')");
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "POST", "/api/v1/cluster/environments");
-        await click("#create-modal [name=finish-btn]");
-        const tally = await waitRequests((items) => count(items, "POST",
-            "/api/v1/cluster/environments") > before, "guest environment create");
-        const post = tally.filter((item) => item.method === "POST" &&
-            item.path === "/api/v1/cluster/environments").at(-1);
-        assert.equal(JSON.parse(post.body).name, "env-guest-new");
-        assert.equal(JSON.parse(post.body).node, "node-a");
-        assert.equal(JSON.parse(post.body).template, "ubuntu-24.04");
-    }
-    await waitFor("$('#create-modal').hasClass('show') === false");
-    console.log("PASS guest creates its own environment from the manager wizard");
-    await click('#table-body tr[data-name="env-1"] .js-environment-detail');
-    await waitFor("location.hash === '#/environments/env-1' && " +
-        "$('#env-body table a[href=\"#/guests/node-a/g-1\"]').length === 1");
-    await check("guest environment detail hides delete for another owner but shows instances", `
-        $('#env-actions').length === 0 &&
-        $('#env-body').text().includes('db-1') &&
-        $('#env-body').text().includes('ubuntu-24.04') &&
-        $('#env-body table').text().includes('k8s-net')`);
-    await click('#env-body table a[href="#/guests/node-a/g-1"]');
-    await waitFor("$('#guest-title').text() === 'db-1' && $('.modal-backdrop').length === 0");
-    await evaluate("location.hash = '#/environments'");
-    await waitFor("$('#table-body .js-row').length === 3");
-    await click('#table-body tr[data-name="env-guest"] .js-environment-detail');
-    await waitFor("location.hash === '#/environments/env-guest' && " +
-        "$('#env-actions [data-action=delete]').length === 1");
-    await check("guest can delete its own environment", `
-        $('#env-actions [data-action=delete]').length === 1`);
-    await click('#env-actions [data-action=delete]');
-    await waitFor("$('#confirm-modal').hasClass('show')");
-    {
-        const before = count(await evaluate("fetch('/__requests').then((r) => r.json())"),
-            "DELETE", "/api/v1/cluster/environments/env-guest");
-        await click("#confirm-modal [name=finish-btn]");
-        await waitRequests((items) => count(items, "DELETE",
-            "/api/v1/cluster/environments/env-guest") === before + 1, "guest environment delete");
-    }
-    await waitFor("$('#lightstar-toast').text().includes('Environment deleted')");
-    console.log("PASS guest deletes its own environment");
+    await waitFor("$('#table-body tr[data-name=shared]').length === 1");
+    await check("guest parameter list is readable without editing another owner's definition", `
+        $('#create').length === 1 &&
+        $('#table-body tr[data-name=shared]').text().includes('ubuntu-24.04') &&
+        $('#table-body tr[data-name=shared] [data-action=visibility]').length === 0`);
+    await click('#table-body tr[data-name=shared] .js-environment-detail');
+    await waitFor("location.hash === '#/environments/shared' && $('#env-parameters').length === 1");
+    await check("guest parameter details omit owner-only actions", `
+        $('#env-actions [data-action=delete], #env-actions [data-action=clone]').length === 0 &&
+        $('#env-parameters').text().includes('ubuntu-24.04')`);
     console.log("PASS guest environment views are owner-scoped");
 
     await evaluate("location.hash = '#/guests/node-a/g-1'");

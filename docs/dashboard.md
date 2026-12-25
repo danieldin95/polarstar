@@ -771,11 +771,43 @@ counts. Each card links to its management page. The vCPU, memory and datastore c
 show the percentage above the allocated and total amounts. Running vCPU and
 memory allocations can exceed 100% and exclude disabled and legacy nodes. Missing readings hide the affected total
 and percentage. The node health table shows live utilization.
-**Project Deployments** shows the visible total and counts by state. Click the row to open
-the deployment list. If the request fails, the dashboard shows that statistics are unavailable.
 
-**Deployment expiry warnings** lists all visible deployments that have
-expired or will expire within seven days, earliest deadline first. Red marks
+**Node Resource Trends** defaults to `ALL` for the last 2 hours. Select a single
+node or switch the time range to 8, 24 or 48 hours. The charts show
+physical NIC receive and transmit rates in bits per second, busy CPU time,
+and memory use based on available memory. Two charts cover storage.
+
+- **Disk Usage** shows the percentage of total datastore capacity in use.
+- **Disk I/O** shows host block device read and write rates in B/s, KiB/s,
+  MiB/s or larger units. LightStar divides changes in sector counts by elapsed
+  time and skips partitions, logical mappings and loop devices.
+
+`ALL` shows the number of reporting nodes out of all visible nodes, excluding
+disabled and legacy-auth nodes. Unreachable or quarantined nodes and nodes
+without recent raw samples trigger a partial data warning. Each slot at the
+slowest reporting interval needs samples from all reporting nodes. Network and disk rates are
+summed per direction. CPU, memory and disk percentages are weighted by total
+CPU time, memory and datastore capacity respectively. The time axis keeps the full selected range. Gaps break the line and missing readings show a dash.
+
+LightStar samples every 10 seconds by default and retains 48 hours in node memory
+(up to 34,560 points at the fastest interval). Administrators can choose 5, 10, 15,
+30 or 60 seconds in a node's **Configuration** tab; the choice is saved on the node
+and applies immediately after restart as well. Closing the page or restarting a
+separate manager leaves these samples intact. Restarting the node service starts a
+new history. Charts refresh at the selected sampling interval while the page is
+visible. The headings show current readings. Hover for timestamps
+and values. Dense charts show each metric's peak per time bucket and display the
+bucket duration. Upgrade both PolarStar and
+LightStar and ensure that the node credential has the `node:facts:r` scope.
+
+The **Project Deployments** card shows the visible total, counts by state and
+any **Deployment Expiry Warnings** in its header. Select the header to open
+the deployment list. If the request fails, the dashboard shows that statistics are unavailable.
+State counts and expiry warnings use a status icon followed by the count; hover
+titles and accessibility labels keep the full state name.
+
+The same card lists deployments that have expired or will expire within
+seven days, earliest deadline first. Red marks
 expired deployments and those due within 48 hours. Amber marks later deadlines.
 Each row shows the owner, remaining time or expired status, and the deadline in
 the browser's time zone. Select the deployment name to open its details.
@@ -799,15 +831,15 @@ deployments and diagnostic retries. Only the latest bootstrap has a live
 console link. Older results show **Summary only**. Legacy nodes and truncated
 logs can still supply the latest bootstrap status to the dashboard.
 
-**Node health**
+**Node Health**
 lists each node's probe state, guest count, CPU usage, memory usage, combined
 datastore usage, version and last-seen time. A dash marks a missing measurement.
 A green dot marks each ready node. When the node list is current, complete and
 nonempty and every node is ready, the **Nodes** KPI value is green; a
 degraded node clears the mark.
-**Running guest usage** lists each running guest and its node, sampled CPU
+**Running Guest Usage** lists each running guest and its node, sampled CPU
 usage, memory used and total, and disk read and write rates.
-**Datastore usage** shows each datastore's allocation and capacity. Utilization
+**Datastore Usage** shows each datastore's allocation and capacity. Utilization
 values and the borders of the vCPU, memory and datastore cards are green below
 50%, blue from 50% to below 70%, yellow from 70% through 90% and red above 90%.
 Cards with unknown capacity keep their default border.
@@ -833,9 +865,10 @@ node state and a **Refresh** button. **Overview** shows running and total
 instances, CPU and memory utilization, available and total storage per
 datastore, and the node's memory and disk reserves. Select a summary heading
 to open **Storage** or **Configuration**. Storage shows space remaining after
-the reserve on each datastore. Configuration lists reserves, registration
-details, last contact, version, labels and capabilities. Refresh preserves the
-selected tab.
+the reserve on each datastore. Configuration lists the resource sampling
+interval and, for a write session, lets the administrator choose 5, 10, 15, 30
+or 60 seconds. It also lists reserves, registration details, last contact,
+version, labels and capabilities. Refresh preserves the selected tab.
 Service-token metadata stays private.
 
 | Column | Content |
@@ -905,7 +938,7 @@ column, the batch bar, the actions column or any lifecycle entry.
 ### Guests page
 
 The Guests page aggregates the guests of every reachable node. Columns are
-**Node**, **Name** (links to the guest detail page), **Architecture**, **State**, **VCPU**,
+**Node**, **Name** (links to the guest detail page), **Architecture**, **State**, **vCPU**,
 **Memory** and **Owner** (the PolarStar user recorded in the guest's automation
 metadata). Search matches name, architecture, node, owner and state. A client-side pager
 offers 5/10/20/50 rows over the aggregated result (the manager caps an

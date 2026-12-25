@@ -1656,6 +1656,20 @@ const NODE_STORAGE = `
 
 const NODE_CONFIGURATION = `
     <div class="node-settings">
+        {{if historyInterval}}
+        <h3><i class="bi bi-graph-up mr-2" aria-hidden="true"></i>{{'node trends' | i}}</h3>
+        <div class="d-flex flex-wrap align-items-center mb-3">
+            {{if canSetInterval}}
+            <label class="mr-3 mb-1" for="node-sample-interval">{{'node sampling interval' | i}}</label>
+            <select class="form-control form-control-sm w-auto mr-2 mb-1" id="node-sample-interval">
+                {{each intervals seconds}}<option value="{{seconds}}">{{seconds}} s</option>{{/each}}
+            </select>
+            <button class="btn btn-outline-info btn-sm mb-1" type="button" id="node-sample-save" disabled>{{'save' | i}}</button>
+            {{else}}
+            <span>{{'node sampling interval' | i}} · {{historyInterval}} s</span>
+            {{/if}}
+        </div>
+        {{/if}}
         <h3><i class="bi bi-sliders mr-2" aria-hidden="true"></i>{{'resource reserves' | i}}</h3>
         ${NODE_RESERVES}
         <h3><i class="bi bi-hdd-rack mr-2" aria-hidden="true"></i>{{'node configuration details' | i}}</h3>
@@ -1827,6 +1841,10 @@ export class NodeDetail extends Container {
             memValue: formatPercent(used),
             memSub: hasMemory ? `${I18N.i("available")} ${memorySize(available)} / ${memorySize(mem.totalMiB)}` : "",
             allocSub: allocBits.join(" · "),
+            historyInterval: this.facts.historyInterval,
+            intervals: [5, 10, 15, 30, 60],
+            canSetInterval: Permission.canWriteCluster() && !node.legacy && !node.disabled &&
+                !["maintenance", "quarantined", "disabled"].includes(node.state),
             cpuModel: cpu.model || "",
             afterReserve: hasMemory ? memorySize(Math.max(0, available - node.memoryGiB * 1024)) : "",
             storagePreview: storage.slice(0, 3),
@@ -1844,6 +1862,27 @@ export class NodeDetail extends Container {
         });
         $(this.id("#node-page-body")).html(this.compile(this.detailTemplate, view));
         bindDetailTabs($(this.id("#node-detail-tabs")));
+        const select = $(this.id("#node-sample-interval"));
+        if (!select.length) return;
+        const save = $(this.id("#node-sample-save"));
+        const sync = () => save.prop("disabled", Number(select.val()) === this.facts.historyInterval);
+        select.val(view.historyInterval).on("change", sync);
+        save.on("click", () => {
+            const seq = this.seq;
+            select.add(save).prop("disabled", true);
+            this.api.setHistoryInterval(node.name, Number(select.val()), result => {
+                if (!this.alive || seq !== this.seq) return;
+                this.facts.historyInterval = result.interval;
+                select.prop("disabled", false).val(result.interval);
+                sync();
+                Alert.success("tasks", I18N.i("node updated"));
+            }, error => {
+                if (!this.alive || seq !== this.seq) return;
+                select.prop("disabled", false);
+                sync();
+                Alert.danger("tasks", ClusterApi.reason(error));
+            });
+        });
     }
 
     renderError(message) {

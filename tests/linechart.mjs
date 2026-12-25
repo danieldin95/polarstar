@@ -169,6 +169,12 @@ const daily = lineChart(points, [{key: "cpu", color: "#38bdf8"}], {
 ok("a 24 hour window labels the date",
     texts(daily).some((v) => /^\d{2}-\d{2} \d{2}:\d{2}$/.test(v)), texts(daily).join(" | "));
 
+const fixedWindow = {fixedWindow:true, start:now-7200, end:now, xTickStep:1800, bucketSeconds:30};
+const axes = lineChart([], series, fixedWindow);
+ok("a fixed two-hour window retains both endpoints when empty",
+    texts(axes).filter(t => /^\d{2}:\d{2}$/.test(t)).length === 5 && !axes.includes("<path") && axes.includes("No data"));
+const sparse = lineChart([{t:now-90,cpu:1},{t:now-30,cpu:3},{t:now,cpu:5}], [{key:"cpu"}], fixedWindow);
+ok("a missing peak bucket interrupts the line", /d="M[0-9. ]+M[0-9. ]+L/.test(sparse));
 ok("empty data renders the empty state",
     lineChart([], [], {empty: "No data"}) === '<div class="line-chart-empty">No data</div>');
 ok("hover binding tolerates an empty chart", bindChartHover(null, points, series, {}) === undefined);

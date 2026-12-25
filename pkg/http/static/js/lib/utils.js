@@ -130,7 +130,10 @@ export class Utils {
             area.style.position = "fixed";
             area.style.top = "-1000px";
             area.style.opacity = "0";
-            document.body.appendChild(area);
+            // A modal dialog makes the rest of the document inert.
+            const focused = document.activeElement;
+            const dialog = focused?.closest("dialog[open]");
+            (dialog || document.body).appendChild(area);
             area.select();
             let copied = false;
             try {
@@ -139,6 +142,7 @@ export class Utils {
                 copied = false;
             }
             area.remove();
+            if (dialog) focused.focus({preventScroll:true});
             if (copied) {
                 resolve();
             } else {

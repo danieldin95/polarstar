@@ -36,6 +36,10 @@ JSON 文件路径。平台只接收请求体，客户机从 Git 获取代码，�
   `.star/auto/30-case.sh`，用真实测试命令的退出码作为脚本退出码。可另加
   `10-prepare.sh`、`20-build.sh` 和 `90-post.sh`，脚本由 bash 在项目根目录执行。
   缺少整个目录时可能只克隆项目，存在目录但没有 `*-case.sh` 时引导失败。
+  旧项目仅保留 `start/auto/` 时，PolarStar 定时重跑也兼容回退；新项目统一使用
+  `.star/auto/`。脚本不得写死 `/home/ubuntu/repo`，也不得跨轮复用固定容器名：定时重跑每轮
+  会切到 `/opt/psr/<runId 前 24 位>/work/project`，应按本轮物理路径或 job ID 隔离容器、
+  卷、网络等可变资源，清理时只删除本轮明确拥有的资源。
 - **独立脚本仓库**。设置 `project.auto`，省略其 `auth` 时沿用项目凭据。
   `dir` 留空时先找 `.star/auto` 再找该仓库根目录。脚本的工作目录仍是被测项目。
 - **自定义命令**。`project.postCreate` 填完整命令文本，会取代内置阶段脚本调度。

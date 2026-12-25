@@ -6,21 +6,17 @@ import (
 )
 
 func TestDatastoreSampler(t *testing.T) {
-	previous := datastoreRead
-	datastoreRead = func() ([]DatastoreUsage, error) {
-		return []DatastoreUsage{
-			{Name: "pool-b", Capacity: 2000, Allocation: 500, Available: 1500},
-			{Name: "pool-a", Capacity: 1000, Allocation: 250, Available: 750},
-		}, nil
+	stores := []DatastoreUsage{
+		{Name: "pool-b", Capacity: 2000, Allocation: 500, Available: 1500},
+		{Name: "pool-a", Capacity: 1000, Allocation: 250, Available: 750},
 	}
-	defer func() { datastoreRead = previous }()
 
 	sampler := &datastoreSampler{
 		usage:   map[string]DatastoreUsage{},
 		history: map[string][]DatastorePoint{},
 	}
 	now := time.Now()
-	sampler.sampleAt(now)
+	sampler.record(now, stores)
 
 	usage, ok := sampler.Lookup("pool-a")
 	if !ok || usage.Capacity != 1000 || usage.Allocation != 250 || usage.At != now.Unix() {
@@ -35,19 +31,19 @@ func TestDatastoreSampler(t *testing.T) {
 		t.Fatalf("unexpected snapshot %d %+v", at, snapshot)
 	}
 
-	sampler.sampleAt(now.Add(time.Hour + time.Second))
+	sampler.record(now.Add(time.Hour+time.Second), stores)
 	if points = sampler.History("pool-a", 0); len(points) != 2 {
 		t.Fatalf("points inside the retention window were trimmed: %+v", points)
 	}
 
 	// Retention is a day: a day-sized jump trims the oldest sample while the
 	// one inside the window survives, and a second jump trims the rest.
-	sampler.sampleAt(now.Add(Retention + 2*time.Second))
+	sampler.record(now.Add(Retention+2*time.Second), stores)
 	if points = sampler.History("pool-a", 0); len(points) != 2 ||
 		points[0].Time != now.Add(time.Hour+time.Second).Unix() {
 		t.Fatalf("retention trim = %+v, want the hour-old sample kept", points)
 	}
-	sampler.sampleAt(now.Add(2*Retention + 3*time.Second))
+	sampler.record(now.Add(2*Retention+3*time.Second), stores)
 	if points = sampler.History("pool-a", 0); len(points) != 1 ||
 		points[0].Time != now.Add(2*Retention+3*time.Second).Unix() {
 		t.Fatalf("retention trim after two days = %+v", points)
@@ -55,11 +51,7 @@ func TestDatastoreSampler(t *testing.T) {
 }
 
 func TestDatastoreHistoryRange(t *testing.T) {
-	previous := datastoreRead
-	datastoreRead = func() ([]DatastoreUsage, error) {
-		return []DatastoreUsage{{Name: "pool-a", Capacity: 1000, Allocation: 100, Available: 900}}, nil
-	}
-	defer func() { datastoreRead = previous }()
+	stores := []DatastoreUsage{{Name: "pool-a", Capacity: 1000, Allocation: 100, Available: 900}}
 
 	sampler := &datastoreSampler{
 		usage:   map[string]DatastoreUsage{},
@@ -69,7 +61,7 @@ func TestDatastoreHistoryRange(t *testing.T) {
 	// depend on the wall clock's offset inside a bucket.
 	base := time.Unix(time.Now().Add(-time.Hour).Unix()/120*120, 0)
 	for i := 0; i < 6; i++ {
-		sampler.sampleAt(base.Add(time.Duration(i) * datastoreInterval))
+		sampler.record(base.Add(time.Duration(i)*datastoreInterval), stores)
 	}
 	since := base.Add(-time.Minute).Unix()
 

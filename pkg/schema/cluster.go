@@ -146,6 +146,8 @@ type NodeIdentity struct {
 
 // NodeFacts is the read-only capacity and health view a node publishes.
 type NodeFacts struct {
+	HistoryInterval int64 `json:"historyInterval,omitempty"`
+
 	Node         string            `json:"node"`
 	NodeID       string            `json:"nodeId,omitempty"`
 	Schema       string            `json:"schema"`
