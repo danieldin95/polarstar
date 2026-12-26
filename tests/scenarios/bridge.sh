@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # Sourced by tests/scenario.sh.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【bridge】宿主机网桥与 VLAN
+预置条件  可选。Docker 容器内能执行 ip link 并创建 dummy 接口。
+输入参数  LIGHTSTAR_TEST_BRIDGE_CONTAINER，临时网桥和接口名，VLAN 0、100。
+测试步骤与状态检查
+  1. 创建网桥，切换 STP 并读回 bridge.stp。
+  2. 挂接整口和 VLAN 子接口，检查成员、父接口 UP 状态以及重复添加和占用时的拒绝响应。
+  3. 移除测试成员并删除网桥，再次查询列表。
+预期结果  合法配置生效，非法或占用操作被拒，删除后列表不再包含测试网桥。
+PLAN
+    exit 0
+fi
+
 scenario_node_bridge() {
     [[ -n "$BRIDGE_TEST_CONTAINER" ]] || return
     say "node bridge: create, add and remove a temporary interface"

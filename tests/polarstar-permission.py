@@ -24,6 +24,9 @@ Auth (one of):
   POLARSTAR_TOKEN=<admin-scope bearer token>
   POLARSTAR_USER=admin POLARSTAR_PASSWORD=<password>
 
+Offline plan (no credentials or running services required):
+  python3 tests/polarstar-permission.py --describe [admin|guest|groups|owner]
+
 Other environment:
   POLARSTAR_URL=https://127.0.0.1:10011   manager base URL
   POLARSTAR_NODE=node-250                 target node for resources
@@ -1649,7 +1652,67 @@ class Suite:
         return 1 if failed or (self.strict and known) else 0
 
 
+def describe(areas):
+    plans = {
+        "admin": (
+            "管理员与节点代理",
+            "匿名读取 /api/health 和受限 API，检查 200 和 401。",
+            "使用管理员身份读取用户、令牌、审计及节点信息，检查 200、节点 admin scope 和令牌脱敏。",
+            "分别用管理员和 cluster:r 令牌代理节点 /api/user、/api/audit，核对 200 和 403。",
+            "管理员可访问节点，受限令牌不能继承节点管理员权限。",
+        ),
+        "guest": (
+            "来宾会话与资源隔离",
+            "创建临时 bob、carol，用各自密码登录，检查 /api/me 返回 guest。",
+            "查询节点、环境、目录和审计，比较可见资源，核对来宾自助操作的响应。",
+            "请求其他账号的私有资源、节点令牌元数据和管理写接口，检查 403 或 404。",
+            "来宾只能管理授权范围内的资源，看不到其他用户的私有数据。",
+        ),
+        "groups": (
+            "令牌权限组与签发边界",
+            "分别签发 cluster-read、cluster-write、env-automation、owner-admin，核对 201、scopes 和 groups。",
+            "用两个签发入口为来宾申请 admin 或 cluster:rw，检查 422 invalid_token；对比令牌与会话的代理、认证和自助权限。",
+            "用管理员名下的 cluster:r 令牌查询指定节点的管理员私有部署密钥，核对节点和名称。来宾的 owner-admin 和 env-automation 代理读取其公钥应为 404。",
+            "权限展开准确，越权签发和跨账号操作被拒，受限令牌无法管理用户。",
+        ),
+        "owner": (
+            "资源所有权和公开访问",
+            "创建部署密钥、模板及 1 vCPU 临时客户机，检查 201、owner 和 UUID。等待管理员列表包含该 UUID。",
+            "用 bob、carol 和管理员读取私有、公开资源，检查列表和详情；验证公开资源对其他账号只读。",
+            "尝试转移所有权和电源操作，检查所有者操作 200，非所有者操作被拒；删除临时资源并复查列表。",
+            "资源归属和访问边界一致，非所有者无法修改公开资源。",
+        ),
+    }
+    selected = [key.strip() for key in areas.split(",")] if areas else list(plans)
+    if any(key not in plans for key in selected):
+        print("可选场景  " + ", ".join(plans), file=sys.stderr)
+        return 2
+    print("""【polarstar-permission.py】PolarStar 权限回归
+预置条件  Python 3、可访问的管理面和已登记的 LightStar 节点。管理面和节点登记令牌均需管理员权限。""")
+    if "groups" in selected:
+        print("  groups 需要目标节点有一条 admin 所有的私有部署密钥。")
+    if "owner" in selected:
+        print("  owner 的虚机检查需要公共镜像和可用网桥，POLARSTAR_SKIP_INSTANCE=1 可跳过虚机检查。")
+    print("""输入参数  POLARSTAR_URL（默认 https://127.0.0.1:10011）、POLARSTAR_NODE（默认 node-250）。
+  认证使用 POLARSTAR_TOKEN、POLARSTAR_COOKIE 或 POLARSTAR_USER 与 POLARSTAR_PASSWORD。
+  POLARSTAR_AREAS 选择区域，POLARSTAR_TEST_IMAGE 和 POLARSTAR_TEST_BRIDGE 指定镜像和网桥。
+  POLARSTAR_RESULTS 指定 JSON 报告。默认回收临时资源，POLARSTAR_KEEP=1 保留。
+测试步骤与状态检查
+  先检查 /api/health、/api/me 和节点详情均为 200。使用唯一前缀创建临时用户并登录，签发令牌时检查 201。""")
+    for key in selected:
+        title, *steps, expected = plans[key]
+        print("\n【%s】%s" % (key, title))
+        for i, step in enumerate(steps, 1):
+            print("  %d. %s" % (i, step))
+        print("预期结果  " + expected)
+    print("\n核对 Summary 中 FAIL、KNOWN-FAIL、SKIP 及报告 residual。完整通过时无失败、跳过或残留。")
+    return 0
+
+
 def main():
+    if "--describe" in sys.argv[1:]:
+        args = sys.argv[sys.argv.index("--describe") + 1:]
+        return describe(args[0] if args else os.environ.get("POLARSTAR_AREAS", ""))
     suite = Suite()
     code = 0
     try:

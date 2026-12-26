@@ -32,7 +32,18 @@ def parse_args(argv):
 
 
 def main(argv=None):
-    args = parse_args(argv or sys.argv[1:])
+    args = sys.argv[1:] if argv is None else argv
+    if "--describe" in args:
+        print("""【sdk_check.py】Python SDK 端到端检查
+预置条件  Python 3，PYTHONPATH=python，LightStar 服务可用。
+输入参数  --url、--token 或 --user 与 --password，按需传 --verify、--image、--template、--guest。
+测试步骤与状态检查
+  1. 读取公开和认证健康状态以及令牌信息，检查状态和用户。
+  2. 比对镜像、模板和虚机标识，检查虚机状态、SSH command、环境、任务及审计的 items。
+  3. 查询 lt-sdk-missing，检查 PolarError.status=404 和 code=not_found。
+预期结果  逐项输出 PASS，未提供的资源或未部署的可选接口显示 SKIP。检查输出中没有 FAIL。""")
+        return 0
+    args = parse_args(args)
     try:
         from polar import Polar, PolarError
     except Exception as exc:  # pragma: no cover - import guard for the suite

@@ -29,6 +29,22 @@
 #
 # The manager must be the standalone PolarStar listener (no local node); the
 # scenario therefore uses the API only and does not require libvirt.
+for arg in "$@"; do
+    if [[ "$arg" == --describe ]]; then
+        cat <<'PLAN'
+【polarstar-node-manager.sh】PolarStar 节点登记生命周期
+预置条件  独立管理面、可访问的 LightStar、curl 和 Python 3。使用专用节点名，开测前会删除同名登记。
+输入参数  POLARSTAR_URL、POLARSTAR_NODE_URL、POLARSTAR_NODE_TOKEN（节点 admin 权限）、POLARSTAR_NODE_NAME，管理面使用 POLARSTAR_TOKEN、POLARSTAR_COOKIE 或 POLARSTAR_USER/POLARSTAR_PASSWORD。
+测试步骤与状态检查
+  1. 读取节点列表并清理同名记录，POST /api/v1/nodes，检查 201、名称和 disabled=false。
+  2. PATCH 标签 edited=true，停用节点并检查状态 disabled，聚合实例和错误列表均不应包含该节点。
+  3. 启用后确认状态恢复，DELETE 返回 200，再次 GET 返回 404。
+预期结果  节点登记按顺序生效并删除，测试输出 all checks passed，退出码 0。
+PLAN
+        exit 0
+    fi
+done
+
 set -uo pipefail
 
 URL="${POLARSTAR_URL:-https://127.0.0.1:10011}"

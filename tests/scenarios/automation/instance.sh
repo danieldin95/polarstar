@@ -6,6 +6,22 @@
 # errors, readiness status, real SSH login, SSE events and async batch tasks.
 # Creates the main VM used by ssh.sh.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/instance】模板实例化、幂等与批处理
+预置条件  已有可用模板，节点允许创建客户机。
+输入参数  模板名、linked 克隆、lt-run 标签、cloud-init SSH 公钥、Idempotency-Key，可传 --skip-boot。
+测试步骤与状态检查
+  1. 创建实例，按名称和标签查询并比对 UUID，检查网桥。错误标签选择器应返回 400。
+  2. 重放同一幂等键并更改请求体，检查仅一个实例以及冲突 409。
+  3. 发送非法标签、公钥、克隆模式和未知模板，检查 422 或 404。
+  4. 读取状态、ready 和 ssh.port=22，启动时等待 IP 并按条件验证 SSH 登录。检查事件流包含 instance.created。
+  5. 批量请求 count=0 或 51 应为 400。可批量创建时提交 count=2，轮询 taskId，检查 progress=100 及两个实例名称。
+预期结果  有效实例可查询，重试不重复创建，错误输入返回对应错误。
+PLAN
+    exit 0
+fi
+
 scenario_instance() {
     module_begin "instance"
 

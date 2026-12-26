@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # Sourced by tests/scenario.sh.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【network】NAT、DHCP 和 DNS
+预置条件  已登录，节点能创建临时 libvirt 网络。
+输入参数  测试网桥、10.77.0.0/24、8.8.8.8、1.1.1.1 和 lab.local。
+测试步骤与状态检查
+  1. 创建 NAT，列出网络并用 UUID 查询自动生成的地址范围。
+  2. 切换自启动，检查配置、XML 的 forwarder 和 domain，停止并启动网络。
+预期结果  DHCP 为 10.77.0.2 至 10.77.0.254，DNS 与域名一致，状态切换成功。
+PLAN
+    exit 0
+fi
+
 scenario_network() {
     say "network: create NAT with DNS and an auto-generated DHCP range, then change its state"
     cli_check "create $NET_NAME" network create "$NET_NAME" --bridge "$BRIDGE_NAME" \

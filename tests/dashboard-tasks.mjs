@@ -8,6 +8,19 @@ import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {dirname, extname, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {describe} from "./lib/describe.mjs";
+
+describe({
+    title: "LightStar Dashboard 浏览器回归",
+    requires: "Node.js 22+、Chrome 或 Chromium、仓库静态文件及可用回环端口。使用本地模拟 API，无需真实账号。",
+    inputs: "LIGHTSTAR_TEST_CHROME 指定浏览器路径，LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 仅用于受限测试环境。脚本提供运行中、失败和完成任务等模拟数据。",
+    steps: [
+        "按状态和名称筛选任务，检查详情、时间偏移、自动刷新、错误恢复与批量删除的记录。",
+        "使用模拟管理员和来宾操作环境、目录、虚机、网络及访问令牌，检查按钮可用状态、接口路径和提交字段。",
+        "切换性能曲线的时间范围并检查汇总、单机走势和图表弹窗。",
+    ],
+    expected: "任务筛选与选择状态正确，运行中任务不被删除，权限与请求匹配，输出 All Dashboard browser checks passed。",
+});
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../pkg/http/static");
 const chromePath = process.env.LIGHTSTAR_TEST_CHROME || [

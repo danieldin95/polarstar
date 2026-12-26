@@ -118,6 +118,16 @@ def scenario(binary, work):
 
 
 if __name__ == "__main__":
+    if "--describe" in sys.argv[1:]:
+        print("""【concurrency.py】管理面并发写入
+预置条件  Python 3，从仓库根目录运行，提供可执行的 PolarStar，允许绑定回环端口。
+输入参数  第一个参数为 PolarStar 路径，第二个为轮数（正整数）。
+测试步骤与状态检查
+  1. 在临时目录启动服务，等待 /api/health 返回 200。四路同时创建 lab，只有一次 201，其余 409。
+  2. 四路用同一版本修改 TTL，再用新版本并发设置公开或共享给 bob。每轮仅一次 200，其余 409，修改可见性后 revision 仍为 2。
+  3. 删除并同名重建，旧版本更新和删除应为 409，比较 API 和落盘版本，再停止服务。
+预期结果  重建对象有新 ID，revision 为 1，只有当前版本留在磁盘。每轮打印四项 PASS。""")
+        sys.exit(0)
     for _ in range(int(sys.argv[2])):
         with tempfile.TemporaryDirectory(prefix="polar-http-") as directory:
             scenario(Path(sys.argv[1]).resolve(), Path(directory))

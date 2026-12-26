@@ -24,7 +24,7 @@ function requirementMark(required) {
 }
 
 function sourceValue(item) {
-    return item.template || (item.image ? IMAGE_PREFIX + item.image : "");
+    return item.image ? IMAGE_PREFIX + item.image : "";
 }
 
 function repositoryFields(auto) {
@@ -118,7 +118,7 @@ export class EnvironmentDeployWid extends Widget {
                 </div>
                 <div class="form-row mt-1">
                   <div class="col-sm-7">
-                    <label for="deploy-template-{{idx}}" class="small mb-1">{{'template or image' | i}}</label>
+                    <label for="deploy-template-{{idx}}" class="small mb-1">{{'image library' | i}}</label>
                     <select id="deploy-template-{{idx}}" data-deploy-source required class="form-control form-control-sm"></select>
                   </div>
                   <div class="col-sm-5">
@@ -194,7 +194,7 @@ export class EnvironmentDeployWid extends Widget {
             const clone = member.clone || base.clone || "linked";
             const labels = formatInstanceLabels(member.labels, true);
             const disks = member.dataDisks ?? base.dataDisks ?? [];
-            row.find("[data-deploy-source]").append(new Option(value ? sourceLabel(value) : I18N.i("select template"), value));
+            row.find("[data-deploy-source]").append(new Option(value ? sourceLabel(value) : I18N.i("image required"), value));
             row.find("[data-deploy-clone]").val(clone);
             row.find("[data-deploy-labels]").val(labels);
             renderDataDisks(row.find("[data-env-disks]"), disks);
@@ -216,7 +216,6 @@ export class EnvironmentDeployWid extends Widget {
                 bindResourceNodes($(select), resources, row.find("[data-deploy-member]"));
             });
         };
-        api.catalogRows("templates", resp => addSources(resp, ""), () => {});
         api.catalogRows("images", resp => addSources(resp, IMAGE_PREFIX), () => {});
         const input = find("#deploy-ssh-keys").val((base.sshKeys || []).join("\n"));
         const picker = new SavedSSHKeysWid({parent: input.parent(), input, items: []});
@@ -340,7 +339,7 @@ export class EnvironmentDeployWid extends Widget {
             if (node && member.name) memberNodes[member.name.trim()] = node;
             else if (node) body.node = node;
             const selected = row.find("[data-deploy-source]").val();
-            if (!selected) this.invalid("basics", "template required", row.find("[data-deploy-source]"));
+            if (!selected) this.invalid("basics", "image required", row.find("[data-deploy-source]"));
             if (selected !== value) {
                 delete target.template;
                 delete target.image;
@@ -357,6 +356,15 @@ export class EnvironmentDeployWid extends Widget {
             if (!edited) this.invalid("basics", "environment disks hint", row.find("[data-disk-row] input:invalid").first());
             if (JSON.stringify(edited) !== JSON.stringify(disks)) target.dataDisks = edited;
         });
+        if (parameters.template) {
+            delete parameters.template;
+            if (parameters.members?.length) {
+                const first = String(find("[data-deploy-source]").first().val() || "");
+                if (first.startsWith(IMAGE_PREFIX)) {
+                    parameters.image = first.slice(IMAGE_PREFIX.length);
+                }
+            }
+        }
         if (Object.keys(memberNodes).length) body.memberNodes = memberNodes;
         find("[data-deploy-network]").each((i, el) => {
             const network = parameters.networks[i];

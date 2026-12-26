@@ -7,6 +7,18 @@
 //
 // Node.js 20+; no browser or server needed.
 import {execFileSync} from "node:child_process";
+import {describe} from "./lib/describe.mjs";
+
+describe({
+    title: "浏览器时区与时间戳",
+    requires: "Node.js 20+ 和仓库前端模块，无需浏览器或服务。",
+    inputs: "TZ=Asia/Shanghai 与 America/New_York，RFC3339、秒、毫秒、空值和无效字符串。",
+    steps: [
+        "在两个时区的子进程中格式化 2026-12-10T07:05:51Z，比较本地时间和偏移。",
+        "核对短日期、秒和毫秒解析，并检查空值及 not-a-time 原样保留。",
+    ],
+    expected: "同一时刻分别为 15:05:51 +08:00 和 02:05:51 -05:00，所有有效展示值带时区偏移。",
+});
 
 const moduleURL = new URL("../pkg/http/static/js/lib/time.js", import.meta.url).href;
 

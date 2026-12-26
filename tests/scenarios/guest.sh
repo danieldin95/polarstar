@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # Sourced by tests/scenario.sh.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【guest】客户机、设备和资源回收（instance、remove_resources）
+预置条件  可写存储和虚拟化支持，网卡与光驱测试使用前面创建的网络与 ISO。
+输入参数  --store、临时 VM 名、128MiB 附加盘、快照名及 --timeout。
+测试步骤与状态检查
+  1. 创建虚机并读取 UUID、磁盘目录、CPU 与内存；挂载磁盘、网卡和 ISO，核对设备及 MAC。
+  2. 创建、还原并删除离线快照，启动、暂停、恢复和关机，轮询 paused、running、shutoff。
+  3. 卸载设备，移除虚机及临时网络、文件、存储，复查列表并比对源模板。
+预期结果  设备和快照状态与操作相符，已删资源不可见，删除虚机不损坏模板。
+PLAN
+    exit 0
+fi
+
 scenario_instance() {
     say "guest: configure devices, snapshot and exercise power states"
     local store="${STORE_ALIAS:-$STORE}" disk="" mac="" cdrom=""

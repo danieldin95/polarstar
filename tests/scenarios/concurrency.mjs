@@ -1,6 +1,19 @@
 // Exercise the production dashboard client without a browser or server.
 import assert from "node:assert/strict";
-import {ClusterApi} from "../../pkg/http/static/js/api/clusterapi.js";
+import {describe} from "../lib/describe.mjs";
+
+describe({
+    title: "Dashboard 并发版本条件",
+    requires: "Node.js 22+，使用本地 ClusterApi 和模拟 AJAX，无需服务器。",
+    inputs: "资源 lab、版本 etag-1 和不带版本的对照请求。",
+    steps: [
+        "调用更新、删除、续期和重试方法，检查带版本请求的 If-Match 头。",
+        "修改归属和可见性，检查 JSON 中的 version，并重复不带版本的调用。",
+    ],
+    expected: "传入版本时条件与请求一致，未传时不发送 If-Match 或 version。",
+});
+
+const {ClusterApi} = await import("../../pkg/http/static/js/api/clusterapi.js");
 
 let request;
 globalThis.$ = {

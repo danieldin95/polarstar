@@ -6,8 +6,20 @@
 //
 // Node.js 20+; no browser or server needed.
 import assert from "node:assert/strict";
+import {describe} from "./lib/describe.mjs";
 
-import {ansiToHtml} from "../pkg/http/static/js/lib/ansilog.js";
+describe({
+    title: "ANSI 日志渲染",
+    requires: "Node.js 20+ 和仓库前端模块，无需浏览器或服务。",
+    inputs: "内置含颜色、回车、退格、光标移动和 HTML 特殊字符的日志。",
+    steps: [
+        "调用 ansiToHtml，检查颜色样式、重置、换行和文本转义。",
+        "输入进度覆盖、制表符、OSC 标题和未知控制序列，检查可见文本及列位置。",
+    ],
+    expected: "终端覆盖效果正确，控制符不泄露，日志不能插入活动 HTML。",
+});
+
+const {ansiToHtml} = await import("../pkg/http/static/js/lib/ansilog.js");
 
 let checks = 0;
 const ok = (name, condition, detail) => {

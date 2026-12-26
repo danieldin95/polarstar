@@ -8,6 +8,19 @@
 # Without them the function is not called; the plain API checks below run in
 # the network/datastore/guest scenarios.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【autostart】服务重启与自启动恢复
+预置条件  可选。测试容器允许重启，测试虚机已关机。
+输入参数  LIGHTSTAR_TEST_SERVICE_CONTAINER、LIGHTSTAR_TEST_BRIDGE_CONTAINER，临时网桥及虚机 UUID。
+测试步骤与状态检查
+  1. 记录 host.json、虚机自启动和 boot ID，手动移除测试网桥。
+  2. 重启服务容器，等待登录页恢复，重新登录并检查网桥、已配置的 SR-IOV 及虚机状态。
+预期结果  网桥恢复，同一次宿主机启动不会重复拉起虚机。缺少容器时跳过相应检查。
+PLAN
+    exit 0
+fi
+
 scenario_autostart_restart() {
     if [[ -z "$BRIDGE_TEST_CONTAINER" ]]; then
         skip "restart persistence needs LIGHTSTAR_TEST_BRIDGE_CONTAINER"

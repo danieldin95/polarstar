@@ -5,6 +5,19 @@
 # persistent/live drift and diagnostic evidence bundles (snapshot + transcript
 # + domain XML + facts). Requires the guest fixture from instance.sh.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/diagnostics】诊断、日志、漂移与证据包
+预置条件  存在可读取诊断数据的测试虚机，可选项目环境。
+输入参数  实例 UUID、日志条目和新建的证据包 ID。
+测试步骤与状态检查
+  1. 读取 diagnostics、logs 和 drift，检查 200、classifier、errorClass、建议动作及日志元数据。
+  2. 采集证据包，按 ID 读取清单、下载诊断条目，核对列表并删除。
+预期结果  诊断字段完整，清单可读，证据包能回收。没有实例时 SKIP。
+PLAN
+    exit 0
+fi
+
 scenario_diagnostics() {
     module_begin "diagnostics and evidence"
 

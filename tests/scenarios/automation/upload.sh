@@ -6,6 +6,20 @@
 # remote image (LIGHTSTAR_TEST_IMAGE_URL); everything else runs against the
 # directory datastore of the image fixture.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/upload】镜像上传与 URL 下载
+预置条件  目录存储可写，支持 sha256sum 或 shasum。
+输入参数  临时镜像文件、文件摘要、可选 --image-url URL。
+测试步骤与状态检查
+  1. 上传文件并比较服务端 sha256，重复上传应为 409，摘要不符应为 422 并且查询返回 404。
+  2. 检查 URL 预检结果；提供可达 URL 时提交下载任务，核对 202、任务终态和镜像记录。
+  3. 清除上传条目与文件，再次读取。
+预期结果  成功文件摘要一致，非法 URL 被拒，清除后返回 404。
+PLAN
+    exit 0
+fi
+
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'

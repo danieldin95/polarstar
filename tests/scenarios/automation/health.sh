@@ -4,6 +4,20 @@
 # Capability M1 (v1 contract + health) plus the Dashboard automation static
 # assets. Everything here is unauthenticated or uses the ambient identity.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/health】健康与认证
+预置条件  服务正在运行，具备有效会话或令牌。
+输入参数  --url 和 --password 或 --token。
+测试步骤与状态检查
+  1. 匿名 GET /api/health 应为 200，核对 version、commit、time。匿名 GET /api/v1/health 应为 401。
+  2. 带认证再次读取 v1 健康状态，检查 user、libvirt.ok 和 tokens。
+  3. 匿名读取自动化静态资源，登录后读取 WebSSH 资源，检查 200 且文件非空。匿名访问 WebSSH 页面应为 401。
+预期结果  认证请求返回 200、status=ok，公开与受限接口边界正确。
+PLAN
+    exit 0
+fi
+
 scenario_health() {
     module_begin "health"
 

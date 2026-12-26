@@ -8,7 +8,33 @@ results and reads back state through the CLI. It needs Bash, curl, Python 3, and
 administrator access to the test server.
 
 `tests/scenario.sh` is the entry point and owns setup, cleanup, and the summary.
-The checks are split into `tests/scenarios/{access,dashboard,bridge,datastore,network,guest}.sh`.
+The checks are split into `tests/scenarios/{access,libvirt,dashboard,bridge,datastore,network,guest,autostart}.sh`.
+
+## Preview a scenario
+
+Pass `--describe` to any scenario script to print its prerequisites, inputs,
+numbered steps, status checks and expected results in Chinese. Only the script's
+interpreter is needed. The preview exits before authentication, browser or
+service startup, resource changes, cleanup and report generation. Leave out
+passwords and tokens.
+
+```bash
+tests/scenario.sh --describe
+tests/scenario.sh --describe guest
+tests/automation.sh --describe token
+bash tests/scenarios/automation/ssh.sh --describe
+tests/polarstar-node-manager.sh --describe
+python3 tests/polarstar-permission.py --describe groups,owner
+node tests/dashboard-polarstar.mjs --describe --alert-email
+tests/scenarios/concurrency.sh --describe
+```
+
+Omit the selector to see the whole suite. The two shell suites accept a module
+filename without `.sh`. The permission script accepts a comma-separated list
+of `admin`, `guest`, `groups` and `owner`, defaulting to `POLARSTAR_AREAS` or all
+four. The PolarStar dashboard accepts its usual scenario flags. These selectors
+filter the description only. Run `python3 tests/lib/test_describe.py` to check
+coverage with Bash, Python 3 and Node.js.
 
 ## PolarStar and LightStar concurrency regression
 

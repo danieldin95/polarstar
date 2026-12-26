@@ -17,6 +17,27 @@
 # "lt-" and carry a unique run suffix. Pre-existing catalogue entries and
 # guests are never modified (images are only matched, not deleted, unless this
 # run registered them).
+for arg in "$@"; do
+    if [[ "$arg" == --describe ]]; then
+        cat <<'PLAN'
+【automation.sh】LightStar 自动化 API
+预置条件  可写测试节点、Bash、curl、Python 3。完整测试需要目录存储、可启动镜像、网桥及相应资源权限。
+输入参数  --url、--user 和 --password 或 --token（LIGHTSTAR_TOKEN）。--timeout 默认 60 秒；--skip-boot 跳过启动相关检查，--keep 保留清理阶段的资源。
+测试步骤与状态检查
+  1. 验证会话或令牌，生成临时 SSH 密钥，建立共用的镜像、模板和虚机。
+  2. 逐模块核对 HTTP 状态、JSON 字段和 CLI、SDK 结果。检查结束后清理本轮创建的资源。
+预期结果  failed 为 0，退出码为 0。缺少可选条件或功能探针计入 SKIP。--report DIR 写入 summary.txt 和 modules.txt。可用 --describe token 等查看模块。
+PLAN
+        dir="$(cd "$(dirname "$0")" && pwd)" || exit 1
+        source "$dir/lib/describe.sh" || exit 1
+        selected=""
+        if [[ "$1" == --describe && ${2:-} != -* ]]; then selected=${2:-}; fi
+        describe_modules "$dir/scenarios/automation" "$selected" \
+            health catalog upload token instance ssh environment diagnostics cli sdk gaps
+        exit $?
+    fi
+done
+
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,6 +68,7 @@ usage() {
 Usage: tests/automation.sh [options]
 
 Options (flags win over the environment):
+  --describe [MODULE]  print the offline test plan and exit
   --url URL            server base URL                (LIGHTSTAR_URL)
   --user NAME          login name                     (LIGHTSTAR_USER)
   --password PASS      login password                 (LIGHTSTAR_PASSWORD)

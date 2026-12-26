@@ -7,17 +7,29 @@
 //
 // Node.js 20+; ssh-keygen is optional (OpenSSH/PEM format checks are skipped).
 import {spawn} from "node:child_process";
-import {createRequire} from "node:module";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createHash, createPublicKey, generateKeyPairSync, sign, verify} from "node:crypto";
+import {describe} from "./lib/describe.mjs";
+
+describe({
+    title: "WebSSH 密钥登录",
+    requires: "Node.js 20+ 和仓库 SSH 客户端脚本。无需 SSH 服务，ssh-keygen 可选。",
+    inputs: "临时生成的测试密钥、固定会话 ID 和二进制消息，无需提供私人密钥。",
+    steps: [
+        "检查脚本加载顺序和公钥解析，使用 Node.js 验证签名和指纹格式。",
+        "独立解析 SSH_MSG_USERAUTH_REQUEST，核对字段消耗及签名；有 ssh-keygen 时加测 OpenSSH 与 PEM 格式。",
+    ],
+    expected: "正常密钥可解析，签名可验证，错误格式被拒绝，失败计数为 0。",
+});
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const staticDir = join(root, "pkg/http/static/sshy");
-const require = createRequire(import.meta.url);
-const K = require(join(staticDir, "js/ls-sshkey.js"));
+// The static asset is a browser script in an ES module package.
+await import("../pkg/http/static/sshy/js/ls-sshkey.js");
+const K = globalThis.LSSSHKey;
 
 const latin1 = (buffer) => Buffer.from(buffer).toString("latin1");
 const b64url = (buffer) => Buffer.from(buffer).toString("base64url");

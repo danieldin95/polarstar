@@ -6,6 +6,21 @@
 # bearer token the lifecycle checks cannot run (they need a session admin), so
 # only the bearer contract is verified and the rest is SKIPped.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/token】令牌权限与生命周期
+预置条件  管理账号可签发测试令牌，或传入已有 bearer 令牌。
+输入参数  --password 或 --token，instance:r、instance:rw、template:rw、image:rw、admin 等 scope，短有效期 1s。
+测试步骤与状态检查
+  1. 会话模式创建令牌，检查 201 及列表元数据，用实例读令牌尝试写操作应为 403。
+  2. 用 admin 签发和吊销令牌，检查 201 和 200。用模板和镜像写令牌分别操作对应资源，跨类写入应为 403。
+  3. 提交未知 scope 和非法有效期，检查 422 和 400。核对审计中的 token:<name>，过期、已吊销及错误令牌均应返回 401。
+  4. 若使用预签发令牌，仅检查有效令牌返回 200、无效令牌返回 401，其余跳过。
+预期结果  允许的请求成功，越权请求被拒，失效令牌不能继续认证。
+PLAN
+    exit 0
+fi
+
 scenario_token() {
     module_begin "token"
 

@@ -16,6 +16,27 @@
 #   LIGHTSTAR_STARCTL  build/starctl   CLI binary
 #   LIGHTSTAR_TEST_SERVICE_CONTAINER    optional LightStar container for restart checks
 #
+for arg in "$@"; do
+    if [[ "$arg" == --describe ]]; then
+        cat <<'PLAN'
+【scenario.sh】LightStar 端到端场景
+预置条件  可写的隔离测试节点、Bash、curl、Python 3、starctl 和可用的数据存储。
+输入参数  --url、--user、--password 或 LIGHTSTAR_URL、LIGHTSTAR_USER、LIGHTSTAR_PASSWORD。--store 默认 datastore@01，--timeout 默认 60 秒，LIGHTSTAR_STARCTL 指定 CLI。
+测试步骤与状态检查
+  1. 检查静态页面及未登录状态，登录后读取资源统计和审计。
+  2. 创建测试网桥、存储、网络和虚机。逐步核对配置、状态与列表，再回收测试资源。--keep 保留退出清理时尚存的资源。
+预期结果  summary 的 failed 为 0，退出码为 0。--report DIR 写入 summary.txt。可用 --describe guest 等单独查看模块。
+PLAN
+        dir="$(cd "$(dirname "$0")" && pwd)" || exit 1
+        source "$dir/lib/describe.sh" || exit 1
+        selected=""
+        if [[ "$1" == --describe && ${2:-} != -* ]]; then selected=${2:-}; fi
+        describe_modules "$dir/scenarios" "$selected" \
+            access libvirt dashboard bridge datastore network guest autostart
+        exit $?
+    fi
+done
+
 set -uo pipefail
 
 URL="${LIGHTSTAR_URL:-https://127.0.0.1:10010}"
@@ -50,6 +71,7 @@ STORE_ALIAS=""
 
 usage() {
     sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'
+    printf '\n  --describe [MODULE]  print the offline test plan and exit\n'
 }
 
 while [[ $# -gt 0 ]]; do

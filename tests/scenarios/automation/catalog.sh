@@ -5,6 +5,19 @@
 # `interfaces` field added on this branch). Exposes IMAGE_NAME/IMAGE_DS/
 # IMAGE_FILE/IMAGE_FORMAT/IMAGE_SHA and TPL_NAME to later modules.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/catalog】镜像与模板
+预置条件  目录存储有可用镜像文件或已注册镜像。
+输入参数  --image DS:FILE、--bridge（默认 virbr0）、--os-family、LIGHTSTAR_TEST_CLOUD_USER。
+测试步骤与状态检查
+  1. GET /api/v1/image 或注册临时镜像，检查文件、格式、正数大小及 64 位摘要。
+  2. 尝试重名、缺失文件和绝对路径，分别核对 409、400、400。创建模板并查回镜像引用和默认配置。
+预期结果  可用模板供实例测试复用，错误请求不会生成有效条目。
+PLAN
+    exit 0
+fi
+
 scenario_catalog() {
     module_begin "catalog"
 

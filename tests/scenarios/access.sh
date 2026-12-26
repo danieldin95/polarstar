@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # Sourced by tests/scenario.sh.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【access】页面与登录（ui、auth、login）
+预置条件  LightStar 可访问，有可登录账号。
+输入参数  --url、--user、--password，客户端使用空 Cookie。
+测试步骤与状态检查
+  1. GET /ui/login 和 /static/css/main.css，检查均为 200。
+  2. 移除 Cookie，GET /api/instance 应为 401。
+  3. POST /ui/login 后带 Cookie 请求 /api/hyper 和 /api/instance，检查 HTTP 200 和 hyper.name。
+预期结果  匿名访问被拒，登录后可读实例，主机名称非空。
+PLAN
+    exit 0
+fi
+
 scenario_ui() {
     say "ui: the web assets are served"
     api GET /ui/login

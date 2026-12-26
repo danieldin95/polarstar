@@ -1,8 +1,20 @@
 // Diagnostics AI report Markdown rendering.
 // It is a pure string function, so it runs without a browser or a server.
 import assert from "node:assert/strict";
+import {describe} from "./lib/describe.mjs";
 
-import {markdownToHtml} from "../pkg/http/static/js/lib/markdown.js";
+describe({
+    title: "诊断报告 Markdown 渲染",
+    requires: "Node.js 20+ 和仓库前端模块，无需浏览器或服务。",
+    inputs: "内置报告、代码块、表格、相对文件路径、HTTP 链接与不安全标记。",
+    steps: [
+        "调用 markdownToHtml 并核对标题、段落、列表、表格和代码标签。",
+        "检查链接目标和转义后的 HTML，验证本地文件路径和危险链接不可点击。",
+    ],
+    expected: "格式保留，普通网页链接安全打开，危险内容不执行。",
+});
+
+const {markdownToHtml} = await import("../pkg/http/static/js/lib/markdown.js");
 
 let checks = 0;
 const ok = (name, condition, detail) => {

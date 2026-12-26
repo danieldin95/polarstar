@@ -16,6 +16,21 @@ import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {dirname, extname, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {describe} from "./lib/describe.mjs";
+import {cases} from "./lib/polarstar-plans.mjs";
+
+describe({
+    title: "PolarStar 管理面浏览器回归",
+    requires: "Node.js 22+、Chrome 或 Chromium、仓库静态文件及可用回环端口。使用本地模拟 API，无需真实账号。",
+    inputs: "LIGHTSTAR_TEST_CHROME 指定浏览器路径，LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 仅用于受限测试环境。不加专项开关运行默认流程。",
+    steps: [
+        "启动本地服务和临时浏览器，用管理员登录模拟集群。核对节点状态、容量、网络、虚机及目录的列表、详情与批量操作。",
+        "创建不同权限的令牌，切换管理员和来宾，检查只读与读写互斥、admin 独占、来宾不可申请管理员权限。",
+        "切换到自动化令牌、只读令牌和来宾会话，比较控件、代理请求和审计记录，检查浏览器异常计数。",
+    ],
+    expected: "页面、请求方法、请求体与可见权限匹配，异常数为 0，默认流程输出 ALL POLARSTAR DASHBOARD CHECKS PASSED。",
+    cases,
+});
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../pkg/http/static");
 const shell = resolve(root, "ui/polarstar.html");
@@ -1729,6 +1744,11 @@ checks: try {
         }
     };
     const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    const selectDeploymentImage = async () => {
+        await waitFor(`$('#environment-deploy-modal.show [data-deploy-source]').length > 0 &&
+            $('[data-deploy-source]').toArray().every(s => $(s).find('option[value="image:ubuntu"]').length)`);
+        await evaluate("$('[data-deploy-source]').val('image:ubuntu').trigger('change')");
+    };
     const waitRequests = async (predicate, label) => {
         const deadline = Date.now() + 10000;
         for (;;) {
@@ -2857,8 +2877,10 @@ checks: try {
         await waitFor("$('#env-actions [data-action=deploy]').length");
         await click("#env-actions [data-action=deploy]");
         await waitFor("$('#deploy-project-key option[value=limited]').length && $('#deploy-template-0 option').length === 4");
-        await check("deploy updates the default without duplicating it", `
-            $('#deploy-template-0 option:selected').text() === 'ubuntu · x86_64 · All nodes' &&
+        await check("deploy chooses only image library sources", `
+            $('#deploy-template-0 option:selected').val() === '' &&
+            $('#deploy-template-0 option:selected').text() === 'Select an image' &&
+            $('#deploy-template-0 option').filter((_, o) => o.value && !o.value.startsWith('image:')).length === 0 &&
             $('#deploy-auto-key option[value=ci-key]').text() === 'ci-key · All nodes' &&
             $('#deployment-keys [data-saved-ssh-key] option:selected').text() === 'login-key · All nodes'`);
         await evaluate(`$('#deploy-template-0').val('image:image-v1').trigger('change');
@@ -4686,6 +4708,74 @@ checks: try {
         assert.equal(browserErrors, 0, "browser exceptions");
         break checks;
     }
+    if (process.argv.includes("--password-view")) {
+        await send("Page.navigate", {url: new URL("/#/dashboard", url).href}, sessionId);
+        await waitFor("$('#dashboard-body').length === 1 && $('#polarstar-change-password').length === 1");
+        await click("#polarstar-user");
+        await waitFor("$('#polarstar-account-menu').is(':visible')");
+        await click("#polarstar-change-password");
+        await waitFor(`$('#polarstar-password').hasClass('show') &&
+            !($('#polarstar-password').data('bs.modal') || {})._isTransitioning &&
+            $('#polarstar-password .js-password-toggle').length === 3`);
+        await evaluate(`(() => {
+            $('#old').val('current-secret');
+            $('#new').val('new-secret');
+            $('#repeat').val('new-secret');
+        })()`);
+        for (const id of ["#old", "#new", "#repeat"]) {
+            await click(`${id} + .input-group-append .js-password-toggle`);
+            await check(`change password can view ${id}`, `
+                $('${id}').attr('type') === 'text' &&
+                $('${id}').val().length > 0 &&
+                $('${id} + .input-group-append .js-password-toggle').attr('aria-pressed') === 'true' &&
+                $('${id} + .input-group-append .js-password-toggle i').hasClass('bi-eye-slash')`);
+            await click(`${id} + .input-group-append .js-password-toggle`);
+            await check(`change password hides ${id} again`, `
+                $('${id}').attr('type') === 'password' &&
+                $('${id} + .input-group-append .js-password-toggle').attr('aria-pressed') === 'false' &&
+                $('${id} + .input-group-append .js-password-toggle i').hasClass('bi-eye')`);
+        }
+        await click("#polarstar-password [name=cancel-btn]");
+        await waitFor("!$('#polarstar-password').hasClass('show') && !$('.modal-backdrop').length");
+        assert.equal(browserErrors, 0, "password visibility browser exceptions");
+        console.log("PASS change password visibility toggles");
+        break checks;
+    }
+    if (process.argv.includes("--deployment-images")) {
+        await send("Page.navigate", {url: new URL("/#/deployments", url).href}, sessionId);
+        await waitFor("$('#add-deployment:visible').length");
+        await click("#add-deployment");
+        await waitFor("$('#deploy-environment:enabled option[value=shared]').length");
+        await evaluate("$('#deploy-environment').val('shared').trigger('change')");
+        await click("#select-parameters-modal [type=submit]");
+        await waitFor("$('#environment-deploy-modal.show #deploy-template-0 option[value=\"image:ubuntu\"]').length");
+        await check("create deployment offers only Image Library sources", `
+            $('label[for=deploy-template-0]').text().trim() === 'Image Library' &&
+            $('#deploy-template-0').val() === '' &&
+            $('#deploy-template-0 option:selected').text() === 'Select an image' &&
+            $('[data-deploy-source] option').toArray().every(o => !o.value || o.value.startsWith('image:'))`);
+        await click("[data-deploy-next]");
+        await check("create deployment blocks submission until an image is selected", `
+            $('[data-deploy-panel=basics]').is(':visible') &&
+            $('[data-deploy-error]:visible').text().includes('Select an image')`);
+        await selectDeploymentImage();
+        await click("[data-deploy-next]");
+        await waitFor("$('[data-deploy-panel=project]').is(':visible') && $('#deploy-project-key option[value=ci-key]').length");
+        await evaluate("$('#deploy-project-key').val('ci-key').trigger('change')");
+        await click("[data-deploy-next]");
+        await click("[data-deploy-next]");
+        await waitFor("$('#environment-deploy-modal [data-deploy-submit]:visible:enabled').length");
+        await click("#environment-deploy-modal [data-deploy-submit]");
+        await waitFor("!$('#environment-deploy-modal:visible,.modal-backdrop').length");
+        const created = JSON.parse(requests.findLast(item => item.method === "POST" && item.path.endsWith("/deployments")).body);
+        assert.equal(created.parameters.template, undefined);
+        assert.equal(created.parameters.image, "ubuntu");
+        assert.ok(created.parameters.members.every(member =>
+            member.image === "ubuntu" && member.template === undefined));
+        console.log("PASS create deployment uses Image Library images only");
+        assert.equal(browserErrors, 0, "deployment image browser exceptions");
+        break checks;
+    }
     if (process.argv.includes("--alert-email")) {
         await send("Page.navigate", {url: new URL("/#/cluster", url).href}, sessionId);
         await waitFor("$('#alert-settings').is(':visible') && $('#node-body .js-node-row').length === 2");
@@ -5187,7 +5277,8 @@ checks: try {
             $('[data-deploy-member]').length === 2 &&
             $('[data-deploy-member]').toArray().every(s => s.value === '' && s.options.length === 3)`);
         await check("deployment opens a copy of all resolved defaults", `
-            $('#deploy-ttl').val() === '4h' && $('#deploy-template-0').val() === 'ubuntu' &&
+            $('#deploy-ttl').val() === '4h' && $('#deploy-template-0').val() === '' &&
+            $('#deploy-template-0 option').toArray().every(o => !o.value || o.value.startsWith('image:')) &&
             $('#deploy-project-ref').val() === 'main' && $('#deploy-auto-dir').val() === '.star/auto' &&
             $('#deploy-post').val() === './start' && $('#deploy-ssh-keys').val() === 'ssh-ed25519 AAAABASE'`);
         await evaluate("$('#deploy-ttl').val('8h'); $('#deploy-node-1').val('node-a')");
@@ -5197,6 +5288,7 @@ checks: try {
             $('#deploy-node-0').val('node-b'); $('#deploy-node-1').val('node-a');
             $('#deploy-ttl').val('6h'); $('#deploy-clone-0').val('full'); $('#deploy-prefix-0').val('10.17.0.0/24')`);
         await check("the deployment wizard explains public access", "$('#deploy-visibility-hint').is(':visible')");
+        await selectDeploymentImage();
         await click("[data-deploy-next]");
         await check("Next opens the repository step without submitting", `
             $('[data-deploy-panel=project]').is(':visible') && $('[data-deploy-prev]').is(':enabled') &&
@@ -5241,6 +5333,10 @@ checks: try {
         assert.equal(firstRun.envId,"saved-id");
         assert.equal(firstRun.envRevision,3);
         assert.equal(firstRun.parameters.ttl,"6h");
+        assert.equal(firstRun.parameters.template, undefined);
+        assert.equal(firstRun.parameters.image, "ubuntu");
+        assert.ok(firstRun.parameters.members.every(member =>
+            member.image === "ubuntu" && member.template === undefined), "deployment uses image library only");
         assert.equal(firstRun.parameters.project.url, projectURL);
         assert.equal(firstRun.parameters.project.ref, patchRef);
         assert.equal(firstRun.parameters.project.auto.ref,"release");
@@ -5256,6 +5352,7 @@ checks: try {
             $('#deploy-ssh-keys').val() === 'ssh-ed25519 AAAABASE' && !$('#deploy-project-key').val()`);
         await evaluate("$('#deploy-node-0').val('node-b')");
         await click("[data-deploy-auto]");
+        await selectDeploymentImage();
         await click('[data-deploy-tab="guest"]');
         const nextRun = await deploy();
         assert.equal(nextRun.public, false);
@@ -5282,6 +5379,7 @@ checks: try {
             $('#env-deploy-title').text().includes('shared') && $('#deploy-ttl').val() === '4h' &&
             $('[data-deploy-member]').length === 2 && $('#deploy-project-ref').val() === 'main'`);
         await evaluate("$('#deploy-ttl').val('8h'); $('#environment-deploy-name').val('from-list')");
+        await selectDeploymentImage();
         await click('[data-deploy-tab="guest"]');
         assert.equal(count(requests, "POST", "/deployments"), runsBefore);
         await click("#environment-deploy-modal [data-deploy-submit]");
@@ -5294,6 +5392,8 @@ checks: try {
         assert.equal(copy.parameters.ttl, "8h");
         assert.equal(copy.envId, "saved-id");
         assert.equal(copy.envRevision, 3);
+        assert.ok(copy.parameters.members.every(member =>
+            member.image === "ubuntu" && member.template === undefined));
         await waitFor("$('#table-body tr[data-environment=shared]').length === 2");
         await check("inactive Guest VM and Catalog logos are muted", `
             $('.polarstar-tab-logo').filter((_, img) => getComputedStyle(img).filter.includes('grayscale')).length === 2`);
@@ -5515,11 +5615,13 @@ checks: try {
                 return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
             })`);
         await evaluate("$('#deploy-node-0').val('node-b')");
+        await selectDeploymentImage();
         for (let i = 0; i < 3; i++) await click("[data-deploy-next]");
         const singleRun = await deploy();
         assert.equal(singleRun.name, "other-1");
         assert.equal(singleRun.node, "node-b");
-        assert.equal(singleRun.parameters.template, "ubuntu");
+        assert.equal(singleRun.parameters.template, undefined);
+        assert.equal(singleRun.parameters.image, "ubuntu");
         await click("[data-tab=catalog]");
         await waitFor("$('[data-tab=catalog]').hasClass('active')");
         await check("Catalog regains color when selected", `
@@ -5623,6 +5725,7 @@ checks: try {
         await evaluate("$('#deploy-environment').val('shared').trigger('change')");
         await click("#select-parameters-modal [type=submit]");
         await waitFor("$('#environment-deploy-modal.show #deploy-ttl').val() === '4h'");
+        await selectDeploymentImage();
         await click('[data-deploy-tab="guest"]');
         await click("#environment-deploy-modal [data-deploy-submit]");
         await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");

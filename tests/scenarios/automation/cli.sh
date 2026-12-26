@@ -7,6 +7,19 @@
 # secret/environment commands. Admin-scope commands SKIP when the suite runs
 # with a pre-issued bearer token that may not carry the admin scope.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/cli】starctl 与 API 一致性
+预置条件  已构建 starctl，有有效认证。
+输入参数  LIGHTSTAR_STARCTL（默认 build/starctl）、--url、已有资源标识。
+测试步骤与状态检查
+  1. 运行 version、health 和资源查询，检查 JSON 中的服务版本、用户、status 与 libvirt.ok。
+  2. 在权限允许时创建、列出和删除 CLI 令牌，并用已删令牌请求 API。
+预期结果  CLI 与 API 返回一致，已删令牌返回 401。缺少可执行文件时 SKIP。
+PLAN
+    exit 0
+fi
+
 scenario_cli() {
     module_begin "cli"
 

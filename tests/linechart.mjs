@@ -7,10 +7,22 @@
 //
 // Node.js 20+; no browser or server needed.
 import assert from "node:assert/strict";
+import {describe} from "./lib/describe.mjs";
 
-import {
+describe({
+    title: "SVG 折线图与迷你趋势图",
+    requires: "Node.js 20+ 和仓库前端模块，无需浏览器或服务。",
+    inputs: "内置多序列采样点、固定时间窗、缺失值与空数据。",
+    steps: [
+        "计算坐标和刻度，核对图表路径、轴标签、速率单位及悬浮提示。",
+        "渲染 24 小时和空数据窗口，检查断点、迷你图的三条线及空图交互。",
+    ],
+    expected: "坐标和时间范围正确，缺失点处折线断开，空图有占位且不抛错。",
+});
+
+const {
     bindChartHover, chartGeometry, formatRate, lineChart, niceMax, niceRateMax, sparkline,
-} from "../pkg/http/static/js/lib/linechart.js";
+} = await import("../pkg/http/static/js/lib/linechart.js");
 
 const now = 1796873600; // 2026-12-10T07:33:20Z
 const points = [];

@@ -7,7 +7,30 @@ libvirt 支撑的运行中 LightStar 服务器。它检查命令结果，并通�
 它需要 Bash、curl、Python 3，以及对测试服务器的管理员访问权限。
 
 `tests/scenario.sh` 是入口，负责准备、清理和汇总。各项检查拆分在
-`tests/scenarios/{access,dashboard,bridge,datastore,network,guest}.sh` 中。
+`tests/scenarios/{access,libvirt,dashboard,bridge,datastore,network,guest,autostart}.sh` 中。
+
+## 查看场景说明
+
+给任一场景脚本加上 `--describe`，即可查看预置条件、输入参数、分步操作、输出状态检查和预期结果。
+查看说明只需要对应的解释器，无需提供密码或令牌。脚本输出说明后即退出，不登录、不启动浏览器或服务，
+也不修改资源、执行清理或写入测试报告。
+
+```bash
+tests/scenario.sh --describe
+tests/scenario.sh --describe guest
+tests/automation.sh --describe token
+bash tests/scenarios/automation/ssh.sh --describe
+tests/polarstar-node-manager.sh --describe
+python3 tests/polarstar-permission.py --describe groups,owner
+node tests/dashboard-polarstar.mjs --describe --alert-email
+tests/scenarios/concurrency.sh --describe
+```
+
+默认展示整个套件。两个 Shell 套件可以用去掉 `.sh` 的模块文件名筛选说明。
+权限脚本可用逗号分隔 `admin`、`guest`、`groups`、`owner`，省略时读取
+`POLARSTAR_AREAS`，未设置时展示全部四项。PolarStar 浏览器脚本沿用已有的专项开关。
+筛选只影响本次说明。安装 Bash、Python 3 和 Node.js 后，可运行
+`python3 tests/lib/test_describe.py` 检查场景说明的覆盖情况。
 
 ## PolarStar 与 LightStar 并发回归
 

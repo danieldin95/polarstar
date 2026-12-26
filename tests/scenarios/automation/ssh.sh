@@ -5,6 +5,19 @@
 # (including a real TCP connection through the forward) and WebSSH fields.
 # Boot-dependent checks SKIP when the guest is not SSH-ready.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/ssh】SSH 连接参数和端口映射
+预置条件  存在测试实例，连接检查需要实例就绪且 SSH 端口可达。
+输入参数  虚机 UUID、手动地址 192.0.2.10、端口 2222、用户 ci，映射目标为虚机端口 22。
+测试步骤与状态检查
+  1. 读取 SSH 信息，设置并回读手动地址，检查非法端口或用户返回 400，再清除设置。
+  2. 创建映射后核对宿主端口在 9000–9999 范围内，检查 SSH 命令并发起 TCP 连接，再删除映射并复查列表。
+预期结果  连接信息随设置更新，映射删除后不再出现。未就绪时跳过依赖启动的检查。
+PLAN
+    exit 0
+fi
+
 scenario_ssh() {
     module_begin "ssh"
 

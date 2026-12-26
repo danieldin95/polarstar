@@ -186,7 +186,8 @@ instance list already honours both). The same sampled data is available from
 
 After signing in to PolarStar with a password, guests and administrators can
 open the account menu at the bottom left and select **Change password**.
-Enter the current password, then enter and confirm the new password (up to
+Each password field has a show/hide button so the current, new and confirmation
+values can be checked before saving. Enter the current password, then enter and confirm the new password (up to
 72 bytes). Saving ends all PolarStar sessions for that account. Sign in again
 with the new password. API tokens and LightStar accounts remain unchanged.
 Token-based sessions do not show this action.
@@ -1201,8 +1202,11 @@ or choose **Set visibility** on the detail page. Search either list for **Public
 or **Private**. Guests and tokens with `env:rw` can select public parameters in
 **Add Deployment** or click **Clone environment** or **Deploy** on the parameter
 detail page. Copies and new deployments belong to the caller and default to
-private. Edits in the deployment wizard apply only to this run. Templates,
-images and deploy keys require the caller's own access. A private **Shared to**
+private. Edits in the deployment wizard apply only to this run. The deployment
+wizard lists only **Image Library** images as instance sources; when an
+environment parameter set was created from a template, the wizard does not
+inherit that template and requires an image selection. Templates, images and
+deploy keys require the caller's own access. A private **Shared to**
 grant only allows viewing the parameters.
 **Project Deployments** shows only runs the viewer can access. A public
 deployment shows its configuration snapshot. The source parameters,

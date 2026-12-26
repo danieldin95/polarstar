@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # Sourced by tests/scenario.sh.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【datastore】存储生命周期与文件传输
+预置条件  节点有可用空间，datastore@04 至 @09 中有空闲别名。
+输入参数  临时别名、ISO 和 raw 文件，--store 指定备用存储。
+测试步骤与状态检查
+  1. 创建存储，查询名称，开关 autostart 并读回布尔值。
+  2. 停止、启动和刷新存储，上传测试文件，列出卷并下载 ISO 比对字节。
+预期结果  新存储状态和文件列表正确，下载与原文件相同。无空闲别名时 SKIP。
+PLAN
+    exit 0
+fi
+
 scenario_datastore() {
     say "datastore: create, change state, upload and download"
     cli_check "list datastores" datastore list || return

@@ -7,6 +7,19 @@
 # what is not covered yet. Failure forensics and evidence bundles are now
 # covered by diagnostics.sh and are no longer probed here.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/gaps】未覆盖功能探针
+预置条件  隔离测试节点允许探测 GC、快照、批量删除等接口。
+输入参数  本轮实例 ID 或不存在的临时 ID、ttl=1h、lt-run 标签。
+测试步骤与状态检查
+  1. 请求续期、GC、/metrics、按标签删除和在线快照接口。
+  2. 记录每次 HTTP 状态，区分 404/405 与需要重新确认的其他响应。
+预期结果  每项记为 SKIP，写入 designGaps，不把接口存在或缺失当成测试通过。
+PLAN
+    exit 0
+fi
+
 # gap_probe <label> <method> <path> [json]
 gap_probe() {
     local label=$1 method=$2 path=$3 data=${4:-}

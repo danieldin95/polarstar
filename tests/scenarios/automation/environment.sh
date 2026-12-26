@@ -6,6 +6,20 @@
 # cloud-init). The happy path needs a template, a reachable git URL and a
 # booted guest, so it SKIPs when those fixtures/options are absent.
 
+if [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == --describe ]]; then
+    cat <<'PLAN'
+【automation/environment】部署密钥与项目环境
+预置条件  可创建部署密钥；成功部署另需模板及节点可访问的仓库。
+输入参数  --git-url URL、可选 --secret NAME、--verify-clone、--skip-boot。
+测试步骤与状态检查
+  1. 生成 ssh_deploy_key，检查 201、公钥和指纹，确认响应无私钥。
+  2. 提交缺少项目 URL 或认证引用的环境，检查 422。指定仓库后创建环境并读取状态、SSH 和引导日志，按需核验克隆。
+  3. 测试同名冲突 409，删除环境并查询关联虚机。
+预期结果  成功部署能读回，删除后环境和虚机均为 404。未指定仓库时跳过成功部署路径。
+PLAN
+    exit 0
+fi
+
 # _secret_checks exercises the deploy-key secret API. It runs only when the run
 # identity may manage secrets; deploy-key secrets require the admin scope.
 _secret_checks() {
