@@ -1,13 +1,13 @@
-name: Publish PolarStar, LightStar, SDK and Skill 2.1.2-beta
+name: Publish PolarStar, LightStar, SDK and Skill 2.1.2-rc
 
 on:
   push:
-    tags: ['v2.1.2-beta']
+    tags: ['v2.1.2-rc']
 
 permissions:
   contents: write
 
-concurrency: release-v2.1.2-beta
+concurrency: release-v2.1.2-rc
 
 jobs:
   release:
@@ -22,10 +22,10 @@ jobs:
         shell: bash
         run: |
           version=$(cat VERSION)
-          test "$version" = "2.1.2-beta"
+          test "$version" = "2.1.2-rc"
           test "$GITHUB_REF_NAME" = "v$version"
           sdk_version=$(PYTHONPATH=python python3 -c 'import polar; print(polar.__version__)')
-          test "$sdk_version" = "2.1.2b0"
+          test "$sdk_version" = "2.1.2rc0"
           make package-automation
           test -f "build/polar_sdk-$sdk_version-py3-none-any.whl"
           test -f build/polarstar-env.zip
@@ -56,61 +56,64 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$(git rev-parse HEAD)"
           version=$(cat VERSION)
           archive="lightstar-$version-linux-amd64.tar.gz"
-          wheel="build/polar_sdk-2.1.2b0-py3-none-any.whl"
+          wheel="build/polar_sdk-2.1.2rc0-py3-none-any.whl"
           test -f "$archive"
           test -f "$wheel"
           test -f build/polarstar-env.zip
           cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
-          ## 主要变化
+          ## 相对上一测试版的变化
 
-          - 环境参数支持单项和批量导入、导出，可先检查本地文件再创建私有配置。支持从 Git 清单导入并批量添加参数前缀。
-          - 部署和定时任务可在运行历史中统一跟踪，支持日志实时预览、分段下载、失败统计与到期提醒。删除计划和运行时会保留历史记录。
-          - Dashboard 新增节点 CPU、内存、网卡和磁盘历史趋势，支持节点与聚合视图、峰值统计、采样缺口提示以及 2/8/24/48 小时窗口。
-          - OpenLAN 连接会读取当前网桥和 VPN 地址池生成主机路由规划，VPS 配置默认使用 PolarStar 请求地址，并在复用令牌前提示目标地址变化。
-          - 管理员账号不再使用共享默认密码。首次启动生成独立密码哈希，升级保留现有凭据。
+          - 集群邮件告警支持按用户订阅。来宾可接收本人资源的部署失败、部署恢复和自动化失败通知，管理员可以发送测试邮件并查看投递历史。
+          - 访问令牌按资源分类选择只读或读写权限。管理员权限单独选择，切换到来宾用户时会清除不适用的权限。
+          - 创建部署时，实例来源只列出镜像库中的镜像。修改密码时可单独显示或隐藏每个输入框。
+          - 客户机中的自动化执行进程异常退出后，管理面会在宽限期后将未确认的任务标记为 `unknown/runner_exited`，并保存 `UNCONFIRMED` 报告。
+          - 测试场景支持 `--describe`，可离线查看预置条件、输入参数、操作步骤、状态检查和预期结果。
 
           ## 升级提示
+
+          使用模板创建的环境参数仍可保留。通过部署向导发起新部署时，请为实例选择镜像库中的镜像。
+          使用邮件告警前，请配置 SMTP 和收件邮箱，使用测试邮件确认投递。
 
           仍在使用旧版默认管理员密码的部署应立即执行
           `starctl passwd-reset --generate`，节点和管理面需要分别重置。
           全新安装没有共享默认密码，请在首次启动后分别生成并保存节点与管理面密码。
 
           本版同时发布 Linux amd64 镜像、Python SDK 和 Codex Skill。SDK 的 Python
-          标准版本号为 2.1.2b0，Wheel 与 Skill 内附带的 SDK 来自同一份源码。
+          标准版本号为 2.1.2rc0，Wheel 与 Skill 内附带的 SDK 来自同一份源码。
 
           ## 下载与校验
 
-          下载全部附件后，在同一目录执行：
+          下载全部附件后，在同一目录执行以下命令。
 
           ```sh
           sha256sum -c SHA256SUMS
           sha256sum -c polar-SHA256SUMS
-          docker load -i lightstar-2.1.2-beta-linux-amd64.tar.gz
+          docker load -i lightstar-2.1.2-rc-linux-amd64.tar.gz
           ```
 
-          安装 SDK 或 Codex Skill：
+          按需安装 SDK 或 Codex Skill。
 
           ```sh
-          python3 -m pip install --no-index ./polar_sdk-2.1.2b0-py3-none-any.whl
+          python3 -m pip install --no-index ./polar_sdk-2.1.2rc0-py3-none-any.whl
           mkdir -p "$HOME/.agents/skills"
           python3 -m zipfile -e polarstar-env.zip "$HOME/.agents/skills"
           ```
 
           升级前请备份配置并保留旧镜像。容器和自动化包的使用说明见
-          [容器部署指南](https://github.com/danieldin95/polarstar/blob/v2.1.2-beta/docker/README.zh-CN.md)
-          和 [SDK 与 Skill 发布指南](https://github.com/danieldin95/polarstar/blob/v2.1.2-beta/docs/automation/release.md)。
+          [容器部署指南](https://github.com/danieldin95/polarstar/blob/v2.1.2-rc/docker/README.zh-CN.md)
+          和 [SDK 与 Skill 发布指南](https://github.com/danieldin95/polarstar/blob/v2.1.2-rc/docs/automation/release.md)。
           NOTES
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null; then
             gh release upload "$tag" "$archive" SHA256SUMS \
               "$wheel" build/polarstar-env.zip build/polar-SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" \
-              --title "PolarStar, LightStar, SDK & Skill 2.1.2-beta" \
+              --title "PolarStar, LightStar, SDK & Skill 2.1.2-rc" \
               --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false
           else
             gh release create "$tag" "$archive" SHA256SUMS \
               "$wheel" build/polarstar-env.zip build/polar-SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
-              --title "PolarStar, LightStar, SDK & Skill 2.1.2-beta" \
+              --title "PolarStar, LightStar, SDK & Skill 2.1.2-rc" \
               --notes-file "$RUNNER_TEMP/notes.md"
           fi

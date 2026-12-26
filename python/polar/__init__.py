@@ -10,4 +10,4 @@ from .client import Polar
 from .errors import PolarError, PolarTimeout
 
 __all__ = ["Polar", "PolarError", "PolarTimeout"]
-__version__ = "2.1.2b0"
+__version__ = "2.1.2rc0"

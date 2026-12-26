@@ -56,18 +56,18 @@ LightStar 是一个单一的静态 Go 二进制文件，负责渲染 SPA、暴�
 
 ### 构建
 
-Linux amd64 用户可从 [2.1.2-beta 预发布页](https://github.com/danieldin95/polarstar/releases/tag/v2.1.2-beta)
+Linux amd64 用户可从 [2.1.2-rc 预发布页](https://github.com/danieldin95/polarstar/releases/tag/v2.1.2-rc)
 下载镜像和 `SHA256SUMS`，在下载目录执行以下命令。
 
 ```bash
 sha256sum -c SHA256SUMS
-docker load -i lightstar-2.1.2-beta-linux-amd64.tar.gz
+docker load -i lightstar-2.1.2-rc-linux-amd64.tar.gz
 ```
 
-如需从源码构建，请切换到 `v2.1.2-beta` 标签后执行以下命令。
+如需从源码构建，请切换到 `v2.1.2-rc` 标签后执行以下命令。
 
 ```bash
-docker build -f docker/Dockerfile -t lightstar:2.1.2-beta .
+docker build -f docker/Dockerfile -t lightstar:2.1.2-rc .
 ```
 
 构建阶段使用 vendor 中的依赖（`-mod=vendor`），并设置 `CGO_ENABLED=0`。
@@ -122,7 +122,7 @@ docker run -d --name lightstar \
   -v /opt/lightstar/data:/lightstar \
   -v /var/lib/libvirt/images:/var/lib/libvirt/images \
   -v /sys/devices:/sys/devices:rw \
-  lightstar:2.1.2-beta
+  lightstar:2.1.2-rc
 ```
 
 也可以使用 compose 文件：它从 `LIGHTSTAR_ROOT`（默认为 `/opt/lightstar`）
@@ -166,7 +166,7 @@ docker run -d --name lightstar --restart unless-stopped \
   -v /opt/lightstar/cert:/var/lightstar/cert \
   -v /lightstar:/lightstar \
   -v /sys/devices:/sys/devices:rw \
-  lightstar:2.1.2-beta
+  lightstar:2.1.2-rc
 
 # 3. 从 systemd 单元接管 :10010。
 systemctl stop lightstar && systemctl disable lightstar

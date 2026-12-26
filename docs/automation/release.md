@@ -16,26 +16,26 @@ make package-automation
 ```
 
 命令运行 SDK 和 Skill 测试，检查 Wheel 导入、版本及两份 SDK 源码是否一致。
-本次预发布版本为 **2.1.2-beta**，对应的 [Python 标准版本号](https://packaging.python.org/en/latest/specifications/version-specifiers/#implicit-pre-release-number)
-为 `2.1.2b0`。自动化部分只分发以下三个文件。
+本次预发布版本为 **2.1.2-rc**，对应的 [Python 标准版本号](https://packaging.python.org/en/latest/specifications/version-specifiers/#implicit-pre-release-number)
+为 `2.1.2rc0`。自动化部分只分发以下三个文件。
 
 | 文件 | 用途 |
 | --- | --- |
-| `build/polar_sdk-2.1.2b0-py3-none-any.whl` | Python 安装包 |
+| `build/polar_sdk-2.1.2rc0-py3-none-any.whl` | Python 安装包 |
 | `build/polarstar-env.zip` | Codex Skill、运行脚本、示例和 SDK |
 | `build/polar-SHA256SUMS` | 上述两个文件的 SHA-256 校验值 |
 
 打包读取当前工作区，不会上传。升级 SDK 时同步修改[发行包版本](../../python/pyproject.toml)
 和 [`__version__`](../../python/polar/__init__.py)。服务端的 [VERSION](../../VERSION) 可以独立维护；
-本次 `2.1.2-beta` 把镜像与自动化包放在同一个 GitHub Release 中。
+本次 `2.1.2-rc` 把镜像与自动化包放在同一个 GitHub Release 中。
 只需要 Skill 时也可以[单独打包](README.md#打包-polarstar-env-skill)。
 
 ## 分发给使用者
 
-**内网分发**时，将这三个文件一起放进内部制品库的版本目录，例如 `polarstar/sdk/2.1.2-beta/`。
+**内网分发**时，将这三个文件一起放进内部制品库的版本目录，例如 `polarstar/sdk/2.1.2-rc/`。
 使用者下载到同一目录后即可校验。不要上传整个 `build/`。
 
-**GitHub Release** 使用标签 `v2.1.2-beta`。该 Release 同时提供 Linux amd64
+**GitHub Release** 使用标签 `v2.1.2-rc`。该 Release 同时提供 Linux amd64
 镜像、Python SDK Wheel、Codex Skill 和两份 SHA-256 校验文件。
 标签推送后由 GitHub Actions 自动运行两套测试、构建并发布；维护者应先把
 发布改动推送到目标仓库，再从该提交创建标签。
@@ -52,7 +52,7 @@ Action 会核对标签对应的提交仍然指向正在构建的提交，避免�
 分别进入下载目录或 `build/`。
 
 ```bash
-gh release download v2.1.2-beta --repo danieldin95/polarstar \
+gh release download v2.1.2-rc --repo danieldin95/polarstar \
   --pattern 'polar_sdk-*.whl' --pattern polarstar-env.zip --pattern polar-SHA256SUMS
 ```
 
@@ -80,7 +80,7 @@ export POLARSTAR_URL=https://polar.example.com:10011
 ```bash
 python3 -m venv .venv-polar
 . .venv-polar/bin/activate
-python3 -m pip install --no-index ./polar_sdk-2.1.2b0-py3-none-any.whl
+python3 -m pip install --no-index ./polar_sdk-2.1.2rc0-py3-none-any.whl
 python3 - <<'PY'
 import os
 from polar import Polar

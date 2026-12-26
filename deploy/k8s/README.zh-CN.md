@@ -38,12 +38,12 @@
 kubectl label node <name> lightstar.io/kvm=true
 
 # 2. 构建并推送两个镜像（参见 ../docker/README.md）。
-docker build -f docker/Dockerfile          -t lightstar:2.1.2-beta .
-docker build -f docker/libvirtd.Dockerfile -t lightstar-libvirtd:2.1.2-beta .
+docker build -f docker/Dockerfile          -t lightstar:2.1.2-rc .
+docker build -f docker/libvirtd.Dockerfile -t lightstar-libvirtd:2.1.2-rc .
 
 # 3. 在节点上初始化 /var/lib/lightstar/libvirt-etc，否则空的 hostPath
 #    会覆盖打包的 qemu.conf 和 libvirtd.conf。
-docker run --rm --entrypoint tar lightstar-libvirtd:2.1.2-beta \
+docker run --rm --entrypoint tar lightstar-libvirtd:2.1.2-rc \
     -C /etc/libvirt -cf - . | ssh <node> tar -C /var/lib/lightstar/libvirt-etc -xf -
 
 # 4. 应用清单（命名空间包含在该目录中）。

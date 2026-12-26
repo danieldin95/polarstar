@@ -38,7 +38,7 @@ spec:
                   app.kubernetes.io/name: lightstar-libvirtd
       containers:
         - name: lightstar
-          image: lightstar:2.1.2-beta
+          image: lightstar:2.1.2-rc
           imagePullPolicy: IfNotPresent
           securityContext:
             capabilities:

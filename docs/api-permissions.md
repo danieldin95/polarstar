@@ -1,7 +1,7 @@
 # PolarStar 与 LightStar API 及权限设计
 
 > 状态：**当前实现对账 + 设计评审稿**（2026-12-18 权限修复后更新）。
-> 基线：LightStar / PolarStar `2.1.2-beta`，包含多节点 P1、Automation Phase A 与当前工作区的增量改动。
+> 基线：LightStar / PolarStar `2.1.2-rc`，包含多节点 P1、Automation Phase A 与当前工作区的增量改动。
 > 范围：两套控制面的 API 分层、身份/凭据、scope、授权判定链、代理授权、节点生命周期门禁，以及当前实现中的风险点。
 > 关联文档：[多节点统一管理](multi-node-management.md)、[多节点管理 MVP](multi-node-mvp.md)、[多节点自动化与拓扑环境](automation-multi-node.md)、[架构说明](architecture.md)、[Dashboard 指南](dashboard.md)。
 
