@@ -97,7 +97,10 @@ fi
 # empty value keeps the listener on HTTP. Without the empty value the manager
 # would pick up /var/lightstar/cert (it is created in the image) and then fail
 # to listen because that directory holds no crt/key pair.
-if [[ -s "$cert/crt" && -s "$cert/key" ]]; then
+if [[ -e "$conf/server-tls.json" ]]; then
+    args+=(-crt:dir "$cert")
+    log "serving https with managed certificate in ${conf}"
+elif [[ -s "$cert/crt" && -s "$cert/key" ]]; then
     args+=(-crt:dir "$cert")
     log "serving https with ${cert}/crt"
 else

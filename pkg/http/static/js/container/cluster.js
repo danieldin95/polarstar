@@ -948,7 +948,10 @@ export class Cluster extends Container {
             this.updateBatchBar();
             return;
         }
-        const items = visible.map((node) => Object.assign({}, node, this.nodeFactsView(node.name)));
+        const items = visible.map(node => ({
+            ...node, ...this.nodeFactsView(node.name),
+            showCertificate: !!this.props.certificates && !node.local && /^https:\/\//i.test(node.url),
+        }));
         $(this.id("#node-body")).html(this.compile(`
             {{each items v}}
             <tr class="js-node-row" data-name="{{v.name}}">
@@ -1006,6 +1009,13 @@ export class Cluster extends Container {
                             <button type="button" class="dropdown-item" data-action="edit">
                                 <i class="bi bi-pencil" aria-hidden="true"></i>{{'edit' | i}}
                             </button>
+                            {{if v.showCertificate}}
+                            <button type="button" class="dropdown-item" data-action="certificate"
+                                    aria-haspopup="dialog" aria-controls="polarstar-certificates"
+                                    {{if v.disabled || v.quarantined || v.state === 'quarantined'}}disabled{{/if}}>
+                                <i class="bi bi-shield-lock" aria-hidden="true"></i>{{'tls manage' | i}}
+                            </button>
+                            {{/if}}
                             <button type="button" class="dropdown-item" data-action="token">
                                 <i class="bi bi-key" aria-hidden="true"></i>{{'token permissions' | i}}
                             </button>
@@ -1266,6 +1276,11 @@ export class Cluster extends Container {
         case "edit":
             this.openEditNode(name);
             break;
+        case "certificate": {
+            const node = this.nodeByName(name);
+            if (node) this.props.certificates?.open(node, button.closest("tr").find(".table-row-more"));
+            break;
+        }
         case "token":
             this.openNodeToken(name);
             break;

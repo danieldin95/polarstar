@@ -9,7 +9,9 @@
 // Node.js 22+ and Chrome/Chromium; override its path with LIGHTSTAR_TEST_CHROME
 // (add LIGHTSTAR_TEST_CHROME_NO_SANDBOX=1 when the sandbox forbids Chrome's own).
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {execFileSync, spawn} from "node:child_process";
+import {createHash, X509Certificate} from "node:crypto";
+import {createServer as createHttpsServer} from "node:https";
 import {existsSync} from "node:fs";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {createServer} from "node:http";
@@ -33,6 +35,8 @@ describe({
 });
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../pkg/http/static");
+const loginPolicy = (await readFile(resolve(root, "../login.csp"), "utf8")).trim();
+const dashboardPolicy = (await readFile(resolve(root, "../dashboard.csp"), "utf8")).trim();
 const shell = resolve(root, "ui/polarstar.html");
 const shellText = await readFile(shell, "utf8");
 const chromePath = process.env.LIGHTSTAR_TEST_CHROME || [
@@ -370,13 +374,15 @@ const catalogNodes = process.argv.includes("--resource-nodes")
     ? Array.from({length: 11}, (_, i) => "node-" + (i + 1)) : null;
 let partialCatalog = false;
 let templateVariants = false;
-const server = createServer(async (req, res) => {
+const certificateCase = process.argv.includes("--certificates");
+let expiringNode = true;
+const serve = async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const pathname = url.pathname;
     if (pathname === "/ui/login" || pathname === "/node/login") {
         const file = pathname === "/ui/login" ? "polarstar-login.html" : "login.html";
         const html = await readFile(resolve(root, "ui", file), "utf8");
-        res.writeHead(200, {"Content-Type": "text/html; charset=utf-8"});
+        res.writeHead(200, {"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": loginPolicy});
         res.end(html.replace(/{{ if ne \.Error "" }}[\s\S]*?{{ end }}/, ""));
         return;
     }
@@ -424,6 +430,17 @@ const server = createServer(async (req, res) => {
     await new Promise((done) => req.on("end", done));
     requests.push({method: req.method, path: pathname + url.search, body, role,
         contentType: req.headers["content-type"] || ""});
+    if (certificateCase && pathname.endsWith("/certificate")) {
+        const node = pathname.split("/")[4];
+        const days = node === "node-a" && expiringNode && req.method === "GET" ? 5 : 120;
+        if (node === "node-a" && req.method === "PUT") expiringNode = false;
+        return reply(res, {
+            subject: req.method === "GET" ? "Current" : "Replacement", issuer: "Test CA",
+            notBefore: new Date(Date.now() - 86400000), notAfter: new Date(Date.now() + days * 86400000),
+            names: ["localhost"], warning: pathname.includes("/cluster/") ? "Test hostname warning" : "",
+            serial: "f2", algorithm: "ECDSA", fingerprint: "AB".repeat(32),
+        });
+    }
     if (pathname === "/api/v1/cluster/alerts/settings") {
         if (req.method === "PUT") {
             const next = JSON.parse(body);
@@ -1500,8 +1517,9 @@ const server = createServer(async (req, res) => {
         return;
     case "/api/v1/nodes":
         reply(res, {items: [
-            {name: "node-a", status: {state: "ready"}, labels: {site: "lab", gpu: "a100"}},
-            {name: "node-b", url: nodeBURL, reserved: nodeBReservation, status: {state: nodeBState}},
+            {name: "node-a", url: certificateCase ? "https://a.example.test" : undefined,
+                status: {state: "ready"}, labels: {site: "lab", gpu: "a100"}},
+            {name: "node-b", url: certificateCase ? "https://b.example.test" : nodeBURL, insecure: certificateCase, reserved: nodeBReservation, status: {state: nodeBState}},
         ]});
         return;
     case "/api/v1/cluster/health":
@@ -1654,7 +1672,7 @@ const server = createServer(async (req, res) => {
         res.writeHead(200).end("ok");
         return;
     }
-    const headers = {"Content-Type": "text/html; charset=utf-8"};
+    const headers = {"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": dashboardPolicy};
     if (guestShell || ownerAdminShell || readerShell || mixedShell) {
         headers["Set-Cookie"] = "polarstar-role=guest; Path=/";
     }
@@ -1664,15 +1682,27 @@ const server = createServer(async (req, res) => {
             : ownerAdminShell ? "catalog:rw image:rw guest:rw network:rw"
                 : readerShell ? "cluster:r"
                     : mixedShell ? "catalog:rw env:rw" : ""));
-});
+};
 
 const profile = await mkdtemp(resolve(tmpdir(), "polarstar-batch-"));
-let chrome, ws;
+let chrome, ws, server;
 let browserErrors = 0;
 checks: try {
+    if (certificateCase) {
+        const key = resolve(profile, "test.key");
+        const cert = execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", key, "-days", "1", "-subj", "/CN=localhost"], {stdio: ["ignore", "pipe", "pipe"]});
+        const spki = new X509Certificate(cert).publicKey.export({format:"der", type:"spki"});
+        chromeFlags.push("--ignore-certificate-errors-spki-list=" + createHash("sha256").update(spki).digest("base64"));
+        server = createHttpsServer({cert, key: await readFile(key)}, serve);
+        await rm(key);
+    } else {
+        server = createServer(serve);
+    }
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
-    const url = `http://127.0.0.1:${server.address().port}/#/guests`;
-    const guestUrl = `http://127.0.0.1:${server.address().port}/guest/#/guests`;
+    const origin = `${certificateCase ? "https" : "http"}://127.0.0.1:${server.address().port}`;
+    const url = origin + "/#/guests";
+    const guestUrl = origin + "/guest/#/guests";
     chrome = spawn(chromePath, ["--headless=new", "--disable-gpu", ...chromeFlags, "--no-first-run",
         "--no-default-browser-check", "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1", "--disable-background-networking",
@@ -1791,6 +1821,11 @@ checks: try {
                         svg.querySelectorAll('.north-star').length === 1 && !svg.querySelector('.mirror, .reflection');
                 })()`);
             await navigate();
+            await check(path + " renders password and token controls without dynamic template compilation",
+                "typeof window.template === 'undefined' && $('#name:enabled').length === 1 && $('#token:disabled').length === 1");
+            await click('[data-login-mode="token"]');
+            await check(path + " switches credentials under the login policy",
+                "$('#token:enabled').length === 1 && $('#password:disabled').length === 1");
             await checkScene("dark", "rgb(156, 180, 202)");
             await click("#polarstar-theme");
             await checkScene("light", "rgb(53, 75, 96)");
@@ -1885,7 +1920,10 @@ checks: try {
             $('#polarstar-language').text() === '简体中文' &&
             $('h1 a')[0].getBoundingClientRect().right <= $('#polarstar-language')[0].getBoundingClientRect().left &&
             document.documentElement.scrollWidth <= innerWidth`);
-        // Exercise the node console's actual preferences dialog with the same cookie.
+        // Preferences is a dashboard widget. Run it with the runtime compiler
+        // available on the dashboard, then verify the cookie on the node login.
+        await navigate("/ui#/guests");
+        await waitFor("$('#table-body .js-row').length === 3 && document.documentElement.lang === 'en-US'");
         await evaluate(`(async () => {
             const {PreferencesWid} = await import('/static/js/widget/user/preferences.js');
             $('body').append('<div class="modal" id="preferencesModal"></div>');
@@ -1896,6 +1934,8 @@ checks: try {
         await evaluate("$('#lang').val('zh-CN')");
         await click("#preferencesModal [name=finish-btn]");
         await waitForLanguage("zh-CN");
+        await navigate("/node/login");
+        await waitFor("$('#submit').text() === '登录' && document.title.includes('LightStar')");
         await check("node language selection applies on save", "$('#submit').text() === '登录' && $.cookie('lang') === 'zh-CN'");
         assert.equal(browserErrors, 0, "browser exceptions");
         break checks;
@@ -2338,7 +2378,125 @@ checks: try {
         console.log("PASS create, edit, validate and clear per-user quotas");
         break checks;
     }
+    if (certificateCase) {
+        await click("#polarstar-user");
+        await waitFor("$('#polarstar-account-menu #tls-toggle').is(':visible')");
+        await check("English account menu uses short labels", `
+            $('#tls-toggle span').text() === 'Certificates' && $('#polarstar-show-about span').text() === 'About'`);
+        await click("#tls-toggle");
+        await waitFor("$('#polarstar-certificates.show #tls-target').text() === 'PolarStar' && $('#tls-current').text().includes('Current')");
+        const checkCards = async label => check(label + " shows current and replacement cards for a fixed service", `
+            $('#tls-panel > .card:visible').length === 2 && !$('#tls-panel select').length &&
+            $('#tls-panel > .card:first #tls-current').length === 1 &&
+            $('#tls-panel > .card:last #tls-crt, #tls-panel > .card:last #tls-key').length === 2`);
+        await checkCards("PolarStar");
+        assert.deepEqual(requests.filter(r => r.path.endsWith("/certificate")).map(r => r.path), ["/api/v1/cluster/certificate"]);
+        await check("user menu opens only PolarStar without leaving Guests", `
+            location.hash === '#/guests' && !$('#container #tls-panel').length && $('#tls-install').prop('disabled')`);
+        await check("both PEM file buttons have transparent backgrounds", `
+            $('#tls-panel input[type=file]').length === 2 && $('#tls-panel input[type=file]').toArray().every(el =>
+                getComputedStyle(el, '::file-selector-button').backgroundColor === 'rgba(0, 0, 0, 0)')`);
+        await evaluate("$('#tls-crt, #tls-key').val('mock-manager').trigger('input')");
+        await click("#tls-check");
+        await waitFor("!$('#tls-install').prop('disabled')");
+        await click("#tls-install");
+        await waitFor("!$('#tls-key').val() && $('#tls-result').hasClass('text-success')");
+        await evaluate("$('#tls-key').val('mock-key').trigger('input')");
+        await pressEscape();
+        await waitFor("!$('#polarstar-certificates').is(':visible') && !$('#tls-key').val()");
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor(`$('#dashboard-node-health [data-node=node-a] .tls-warning.is-urgent:visible').text().includes('5')`);
+        await check("Node Health separates manager and node alerts and hides healthy certificates", `
+            $('#dashboard-node-health .dash-card-heading .tls-warning:visible').text().includes('PolarStar') &&
+            !$('#dashboard-nodes [data-node=node-b] .tls-warning:visible').length &&
+            !$('#container #tls-toggle, #container #tls-panel').length`);
+        await evaluate("location.hash = '#/cluster'");
+        const openNodeCertificate = async name => {
+            const row = `#node-body tr[data-name="${name}"]`;
+            await waitFor(`$('${row} .table-row-more').length`);
+            await click(row + " .table-row-more");
+            await waitFor(`$('${row} [data-action=certificate]').is(':visible')`);
+            await click(row + " [data-action=certificate]");
+            await waitFor(`$('#polarstar-certificates.show #tls-target').text() === 'LightStar · ${name}' &&
+                $('#tls-current').text().includes('Current')`);
+        };
+        await openNodeCertificate("node-b");
+        await check("node with verification disabled requires an independent fingerprint", `
+            !$('#tls-key').prop('disabled') && !$('#tls-check').prop('disabled') &&
+            $('#tls-install').prop('disabled') && $('#tls-pin').is(':visible') && !$('#tls-pin').val()`);
+        await evaluate("$('#tls-key, #tls-crt').val('mock-pinned').trigger('input')");
+        await evaluate("$('#tls-pin').val('00'.repeat(32)).trigger('input')");
+        await click("#tls-check");
+        await check("incorrect fingerprint blocks submission", `
+            $('#tls-result').hasClass('text-danger') && $('#tls-install').prop('disabled')`);
+        await evaluate("$('#tls-pin').val(Array(32).fill('ab').join(':')).trigger('input')");
+        await click("#tls-check");
+        await waitFor("!$('#tls-install').prop('disabled')");
+        await evaluate("$('#tls-pin').trigger('input')");
+        await check("changing the fingerprint invalidates validation", "$('#tls-install').prop('disabled')");
+        await click("#tls-check");
+        await waitFor("!$('#tls-install').prop('disabled')");
+        await click("#tls-install");
+        await waitFor("!$('#tls-pin').val() && !$('#tls-key').val() && $('#tls-result').hasClass('text-success')");
+        await click("#polarstar-certificates .close");
+        await openNodeCertificate("node-a");
+        await checkCards("LightStar");
+        await check("node opens with empty fields and validation reset", `
+            !$('#tls-pin').is(':visible') && !$('#tls-pin').val() &&
+            !$('#tls-key').prop('disabled') && !$('#tls-key').val() && !$('#tls-crt').val() && $('#tls-install').prop('disabled')`);
+        await evaluate("$('#tls-crt').val('mock-crt').trigger('input')");
+        await check("CRT input alone keeps the replacement unvalidated", "!$('#tls-preview').text() && $('#tls-install').prop('disabled')");
+        await evaluate("$('#tls-key').val('mock-key').trigger('input')");
+        await click("#tls-check");
+        await waitFor("$('#tls-preview').text().includes('Replacement') && !$('#tls-install').prop('disabled')");
+        await check("certificate fingerprints wrap within each column", `
+            $('#tls-panel dd').toArray().every(el => el.scrollWidth <= el.clientWidth + 1)`);
+        await send("Emulation.setDeviceMetricsOverride", {width: 375, height: 820, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await check("node cards stack and fit a narrow screen", `(() => {
+            const panel = document.querySelector('#tls-panel');
+            const [a, b] = [...panel.children].map(el => el.getBoundingClientRect());
+            return a.bottom < b.top && panel.scrollWidth <= panel.clientWidth + 1;
+        })()`);
+        await send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false}, sessionId);
+        await click("#tls-install");
+        await waitFor("!$('#tls-key').val() && $('#tls-result').hasClass('text-success')");
+        assert.deepEqual(requests.filter(r => r.path.endsWith("/certificate") && r.method !== "GET")
+            .map(r => [r.method, r.path, JSON.parse(r.body).key, JSON.parse(r.body).currentFingerprint]), [
+            ["POST", "/api/v1/cluster/certificate", "mock-manager", undefined],
+            ["PUT", "/api/v1/cluster/certificate", "mock-manager", undefined],
+            ["POST", "/api/v1/nodes/node-b/certificate", "mock-pinned", "AB".repeat(32)],
+            ["POST", "/api/v1/nodes/node-b/certificate", "mock-pinned", "AB".repeat(32)],
+            ["PUT", "/api/v1/nodes/node-b/certificate", "mock-pinned", "AB".repeat(32)],
+            ["POST", "/api/v1/nodes/node-a/certificate", "mock-key", undefined],
+            ["PUT", "/api/v1/nodes/node-a/certificate", "mock-key", undefined],
+        ]);
+        await click("#polarstar-certificates .close");
+        await evaluate("location.hash = '#/dashboard'");
+        await waitFor("$('#dashboard-nodes tr').length === 2 && $('#dashboard-node-health .dash-card-heading .tls-warning:visible').length === 1");
+        await check("install updates only the selected node warning", "!$('#dashboard-nodes .tls-warning:visible').length");
+        await click("#dashboard-refresh");
+        await waitRequests(list => count(list, "GET", "/cluster/dashboard?refresh=1") > 0, "dashboard refresh");
+        await waitFor("$('#dashboard-node-health .dash-card-heading .tls-warning:visible').length === 1");
+        await evaluate("$.cookie('lang', 'zh-CN', {path:'/'})");
+        await send("Page.reload", {}, sessionId);
+        await waitFor("document.documentElement.lang === 'zh-CN' && $('#dashboard-body').length");
+        await click("#polarstar-user");
+        await waitFor("$('#tls-toggle').is(':visible')");
+        await check("Chinese account menu uses short labels", `
+            $('#tls-toggle span').text() === '证书管理' && $('#polarstar-show-about span').text() === '关于'`);
+        await send("Page.navigate", {url: guestUrl.replace("#/guests", "#/dashboard")}, sessionId);
+        await waitFor("$('hyper').attr('role') === 'guest' && $('#dashboard-nodes tr').length === 2");
+        await check("guest has no certificate controls or certificate warnings", `
+            !$('#tls-toggle, #polarstar-certificates, .tls-warning').length`);
+        await evaluate("location.hash = '#/cluster'");
+        await waitFor("$('#node-body .js-node-row').length === 2");
+        await check("guest has no certificate action in Cluster", "!$('#node-body [data-action=certificate]').length");
+        assert.ok(!requests.some(r => r.role === "guest" && r.path.endsWith("/certificate")));
+        assert.equal(browserErrors, 0, "certificate browser exceptions");
+        break checks;
+    }
     if (process.argv.includes("--account-menu")) {
+        await check("HTTP hides the certificate manager", "!$('#tls-toggle, #polarstar-certificates').length");
         const openAccount = async () => {
             await click("#polarstar-user");
             await waitFor("$('#polarstar-account-menu').is(':visible')");
@@ -4870,12 +5028,40 @@ checks: try {
         // account menu and never exposes the shared SMTP configuration.
         await send("Page.navigate", {url: new URL("/guest/#/dashboard", url).href}, sessionId);
         await waitFor("$('hyper').attr('role') === 'guest' && $('#dashboard-body').length === 1 && $('#polarstar-email-alerts').length === 1");
-        await click("#polarstar-user");
-        await waitFor("$('#polarstar-account-menu').is(':visible')");
-        await click("#polarstar-email-alerts");
+        const openPersonalEmail = async (lang) => {
+            await click("#polarstar-user");
+            await waitFor("$('#polarstar-account-menu').is(':visible')");
+            await check(lang + " personal email menu has a visible envelope and bell", `
+                document.querySelector('#polarstar-email-alerts use').getBBox().width > 0`);
+            await check(lang + " quota and email icons and labels align", `(() => {
+                const quota = document.querySelector('#polarstar-my-quota');
+                const email = document.querySelector('#polarstar-email-alerts');
+                return [0, 1].every(i => Math.abs(quota.children[i].getBoundingClientRect().left -
+                    email.children[i].getBoundingClientRect().left) < 0.5);
+            })()`);
+            await click("#polarstar-email-alerts");
+        };
+        await openPersonalEmail("en-US");
         await waitFor(`$('#polarstar-email-alerts-modal').hasClass('show') &&
             !($('#polarstar-email-alerts-modal').data('bs.modal') || {})._isTransitioning &&
             $('#polarstar-alert-email').val() === 'guest-admin@example.test'`);
+        const checkEmailDialog = async (lang, width) => {
+            await send("Emulation.setDeviceMetricsOverride", {width, height: 800, deviceScaleFactor: 1, mobile: false}, sessionId);
+            await settle();
+            await check(lang + " personal email description and controls fit at " + width, `(() => {
+                const box = document.querySelector('#polarstar-email-alerts-modal .modal-content');
+                const desc = box.querySelector('#polarstar-email-alerts-desc');
+                const frame = box.getBoundingClientRect();
+                return document.documentElement.lang === '${lang}' && desc.textContent.includes("SMTP") &&
+                    box.textContent.split(desc.textContent).length === 2 &&
+                    box.querySelectorAll("use").length === 2 && [...box.querySelectorAll("use")].every(el => el.getBBox().width > 0) &&
+                    frame.left >= 0 && frame.right <= innerWidth && box.scrollWidth <= box.clientWidth + 1 &&
+                    [desc, box.querySelector(".close"), box.querySelector(".modal-footer")].every(el =>
+                        el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= frame.right);
+            })()`);
+        };
+        await checkEmailDialog("en-US", 1280);
+        await checkEmailDialog("en-US", 375);
         await evaluate(`(() => {
             $('#polarstar-alert-email').val('guest-new@example.test');
             $('#alert-event-user-deploy-fail').prop('checked', true);
@@ -4900,6 +5086,13 @@ checks: try {
         await click('#polarstar-email-alerts-modal [data-save]');
         await waitFor("!$('#polarstar-email-alerts-modal').hasClass('show')");
         console.log("PASS guest personal alert email settings and test delivery");
+        await evaluate("$.cookie('lang', 'zh-CN', {path:'/'})");
+        await send("Page.reload", {}, sessionId);
+        await waitFor("document.documentElement.lang === 'zh-CN' && $('#dashboard-body').length");
+        await openPersonalEmail("zh-CN");
+        await waitFor("$('#polarstar-email-alerts-modal.show #polarstar-email-alerts-desc').is(':visible')");
+        await checkEmailDialog("zh-CN", 375);
+        await checkEmailDialog("zh-CN", 1280);
         assert.equal(browserErrors, 0, "alert email browser exceptions");
         break checks;
     }
@@ -9456,7 +9649,7 @@ checks: try {
     try { ws?.close(); } catch {}
     try { chrome?.kill("SIGKILL"); } catch {}
     chrome?.stderr?.destroy();
-    await new Promise((done) => server.close(done));
+    if (server) await new Promise((done) => server.close(done));
     // Chrome subprocesses can finish writing the profile after the parent exits.
     await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
 }

@@ -1,0 +1,1 @@
+frame-ancestors 'none'; default-src 'self'; base-uri 'none'; form-action 'self'; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'self'; img-src 'self' data:; script-src 'self'

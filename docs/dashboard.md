@@ -741,7 +741,7 @@ account type while the scripts and locale catalog load. Select the avatar to ope
 Administrators can open **Users** and **Access Tokens** there. Guests can open
 **Access Tokens** to manage their own tokens. Administrators and password-authenticated
 guests can also open **Audit**. The menu shows the manager
-version and the logout button. Choose **About PolarStar**
+version and the logout button. Choose **About**
 to see the commit, license, documentation and source links in a dialog.
 Press Esc or click outside the dialog to return to your current view.
 

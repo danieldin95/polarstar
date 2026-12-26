@@ -30,12 +30,12 @@ export function initUserEmailAlerts() {
         <section class="card alert-settings-card">
             <div class="card-header">
                 <span class="alert-card-title">
-                    <i class="bi bi-envelope-at" aria-hidden="true"></i>
+                    <svg width="16" height="16" aria-hidden="true" focusable="false"><use href="#mail-alert-icon"/></svg>
                     <span>{{'personal alert settings' | i}}</span>
                 </span>
             </div>
             <div class="card-body">
-                <p class="small text-muted mb-3">{{'personal alert description' | i}}</p>
+                <p id="polarstar-email-alerts-desc" class="small text-muted mb-3">{{'personal alert description' | i}}</p>
                 <div class="form-group">
                     <label for="polarstar-alert-email">{{'alert email address' | i}}</label>
                     <input id="polarstar-alert-email" type="email" class="form-control form-control-sm"

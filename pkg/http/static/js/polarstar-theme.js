@@ -1,6 +1,17 @@
 // Both the login page and the console load this before their stylesheets.
 (() => {
     const root = document.documentElement;
+    if (root.dataset.manager === "true") {
+        // Restore the collapsed rail before paint; the module keeps it in sync
+        // and owns the toggle. Storage may be unavailable in private mode.
+        try {
+            if (localStorage.getItem("polarstar.nav-collapsed") === "1") {
+                document.documentElement.classList.add("polarstar-collapsed");
+            }
+        } catch (e) {
+            // Keep the rail expanded.
+        }
+    }
     const key = document.currentScript.dataset.themeKey || "polarstar.theme";
     const system = window.matchMedia("(prefers-color-scheme: dark)");
     const followSystem = key !== "polarstar.theme";

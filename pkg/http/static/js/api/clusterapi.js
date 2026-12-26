@@ -39,6 +39,11 @@ export class ClusterApi extends V1Api {
         this.getJSON("/cluster/dashboard/history?" + query, done, fail);
     }
 
+    certificate(node, method, body, done, fail) {
+        const path = node ? `/nodes/${segment(node)}/certificate` : "/cluster/certificate";
+        this.request(method, path, body, done, fail);
+    }
+
     alertSettings(done, fail) {
         this.getJSON("/cluster/alerts/settings", done, fail);
     }

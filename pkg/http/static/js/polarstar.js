@@ -28,6 +28,7 @@ import {Users} from "./container/users.js";
 import {AccessTokens} from "./container/access-tokens.js";
 import {initPolarStarMenu, restorePolarStarMenu} from "./widget/polarstar-menu.js";
 import {bindRowActionMenus} from "./widget/common/rowactions.js";
+import {initCertificates} from "./widget/certificates.js";
 import {initMyQuota} from "./widget/user/quota.js";
 import {initUserEmailAlerts} from "./widget/user/emailalerts.js";
 import {ChangePasswordWid} from "./widget/user/changepassword.js";
@@ -204,6 +205,7 @@ export class PolarStarRouter {
     // }
     constructor(props) {
         this.parent = props.parent;
+        this.certificates = props.certificates;
         this.page = null;
         this.shown = "";
         window.addEventListener("hashchange", () => this.navigate());
@@ -304,7 +306,7 @@ export class PolarStarRouter {
                 name: resolved.parts[0],
             });
         } else {
-            this.page = new PAGES[resolved.page]({parent: this.parent});
+            this.page = new PAGES[resolved.page]({parent: this.parent, certificates: this.certificates});
             if (createSchedule && resolved.page === "schedule") this.page.openCreator();
         }
         const activeTab = {openlan: "networks", schedule: "environments", deployments: "environments"}[resolved.page] || resolved.page;
@@ -440,7 +442,7 @@ $(function () {
         renderSidebarUser();
         applyReadOnlyShell();
         bindRowActionMenus();
-        new PolarStarRouter({parent: "#container"}).navigate();
+        new PolarStarRouter({parent: "#container", certificates: initCertificates()}).navigate();
         initPolarStarMenu();
     });
 });

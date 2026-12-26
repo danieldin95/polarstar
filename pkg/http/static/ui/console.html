@@ -34,10 +34,10 @@
     <!-- promise polyfills promises for IE11 -->
     <script src="/static/console/vendor/promise.js"></script>
     <!-- ES2015/ES6 modules polyfill -->
-    <script type="module">
+    <script nonce="{{.Nonce}}" type="module">
         window._noVNC_has_module_support = true;
     </script>
-    <script>
+    <script nonce="{{.Nonce}}">
         window.addEventListener("load", function() {
             if (window._noVNC_has_module_support) return;
             var loader = document.createElement("script");

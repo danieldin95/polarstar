@@ -3117,6 +3117,19 @@ select {
     padding-block: .8rem;
 }
 
+#dashboard-node-health .tls-warning {
+    margin-top: .2rem;
+    font-size: .75rem;
+    line-height: 1.4;
+    color: var(--ps-warn);
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+#dashboard-node-health .tls-warning.is-urgent {
+    color: var(--ps-danger);
+}
+
 #dashboard-node-health .dash-card-title,
 #dashboard-guest-usage .dash-card-title,
 #dashboard-datastore-usage .dash-card-title {
@@ -4641,7 +4654,8 @@ select {
     margin-left: .3rem;
 }
 
-.dropdown-item > .bi {
+.dropdown-item > .bi,
+.polarstar-account .dropdown-item > svg {
     width: 1rem;
     margin-right: .4rem;
     text-align: center;

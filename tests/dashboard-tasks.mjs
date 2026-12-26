@@ -145,6 +145,7 @@ const networkFixture = {
     dns: ['8.8.8.8', '1.1.1.1'], domain: 'lab.local',
 };
 let environmentSubmissionError = false;
+const dashboardPolicy = (await readFile(resolve(root, "../dashboard.csp"), "utf8")).trim();
 const fixture = `<!doctype html><html><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="/static/asset/bootstrap/4.0.0/css/bootstrap.css">
@@ -158,7 +159,8 @@ const fixture = `<!doctype html><html><head><meta charset="utf-8">
     <script src="/static/asset/popper.js/1.12.9/umd/popper.js"></script>
     <script src="/static/asset/bootstrap/4.0.0/js/bootstrap.js"></script>
     <script src="/static/asset/template-web.js"></script>
-    <script type="module">
+    <script type="module" src="/fixture.js"></script></body></html>`;
+const fixtureModule = `
         import {TasksPage} from '/static/js/widget/automation/taskspage.js';
         import {NavigationWid} from '/static/js/widget/navigation.js';
         import {Template} from '/static/js/lib/template.js';
@@ -257,7 +259,7 @@ const fixture = `<!doctype html><html><head><meta charset="utf-8">
         } else {
             window.taskPage = new TasksPage({parent: '#tasks'});
         }
-    </script></body></html>`;
+`;
 // A boot transcript is much longer than the log pane, so the diagnostics
 // dialog has to open it at the newest output instead of the first line.
 const guestConsoleLog = [
@@ -709,6 +711,10 @@ const server = createServer(async (req, res) => {
         }));
         return;
     }
+    if (pathname === '/fixture.js') {
+        res.writeHead(200, {"Content-Type": "text/javascript"}).end(fixtureModule);
+        return;
+    }
     if (pathname === '/ui/lite') {
         res.writeHead(200, {'Content-Type': 'text/html'}).end('<!doctype html><title>lite</title>');
         return;
@@ -729,7 +735,7 @@ const server = createServer(async (req, res) => {
         }
         return;
     }
-    res.writeHead(200, {"Content-Type": "text/html; charset=utf-8"});
+    res.writeHead(200, {"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": dashboardPolicy});
     res.end(fixture);
 });
 const profile = await mkdtemp(resolve(tmpdir(), "lightstar-task-dashboard-"));

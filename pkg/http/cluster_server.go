@@ -49,10 +49,11 @@ func (h *Server) LoadClusterRouter() {
 }
 
 // PolarStarLogin serves the cluster manager's own login page.
-type PolarStarLogin struct{}
+type PolarStarLogin struct{ limiter *loginLimiter }
 
-func (PolarStarLogin) Router(router *mux.Router) {
-	router.HandleFunc("/ui/login", PolarStarLogin{}.Login)
+func (l PolarStarLogin) Router(router *mux.Router) {
+	l.limiter = &loginLimiter{}
+	router.HandleFunc("/ui/login", l.Login).Methods("GET", "HEAD", "POST")
 }
 
 // ClusterUI serves the standalone PolarStar dashboard shell.
@@ -89,7 +90,7 @@ func (ClusterUI) Console(w http.ResponseWriter, r *http.Request) {
 	file := api.GetFile("ui/console.html")
 	// A console opened from PolarStar keeps the manager brand in the tab even
 	// though it is the same noVNC page the node serves.
-	data := struct{ PolarStar bool }{PolarStar: true}
+	data := consolePage(w, true)
 	if err := api.ParseFiles(w, file, data); err != nil {
 		libstar.Error("ClusterUI.Console %s", err)
 	}

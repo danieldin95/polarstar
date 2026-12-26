@@ -34,9 +34,8 @@ func rejectNodeRedirect(*http.Request, []*http.Request) error {
 
 // CheckNodeAdmin is shared by JSON, stream, reverse proxy and WebSocket calls.
 func CheckNodeAdmin(ctx context.Context, node schema.ClusterNode) error {
-	denied := &probeError{code: "node_auth", message: "register a LightStar bearer token with admin scope"}
-	if node.AuthType == schema.NodeAuthLegacyBasic || strings.TrimSpace(node.Token) == "" {
-		return denied
+	if err := requireNodeToken(node); err != nil {
+		return err
 	}
 	client, err := clusterHTTPClientFor(node)
 	if err != nil {
@@ -49,6 +48,24 @@ func CheckNodeAdmin(ctx context.Context, node schema.ClusterNode) error {
 			return nil
 		}
 	}
+	if err := verifyNodeAdmin(ctx, node, client); err != nil {
+		return err
+	}
+	nodeAdminChecks.Store(node.Name, nodeAdminCheck{
+		endpoint: node.URL, client: client, digest: digest, until: time.Now().Add(time.Minute),
+	})
+	return nil
+}
+
+func requireNodeToken(node schema.ClusterNode) error {
+	if node.AuthType == schema.NodeAuthLegacyBasic || strings.TrimSpace(node.Token) == "" {
+		return &probeError{code: "node_auth", message: "register a LightStar bearer token with admin scope"}
+	}
+	return nil
+}
+
+// Check the token using the caller's transport, including for pinned TLS.
+func verifyNodeAdmin(ctx context.Context, node schema.ClusterNode, client *http.Client) error {
 	token, err := readNodeToken(ctx, node, client)
 	if err != nil {
 		// A missing introspection endpoint must never be treated as a
@@ -57,11 +74,8 @@ func CheckNodeAdmin(ctx context.Context, node schema.ClusterNode) error {
 		return &probeError{code: probe.code, message: probe.message, legacy: probe.legacy}
 	}
 	if !slices.Contains(token.Scopes, service.ScopeAdmin) {
-		return denied
+		return &probeError{code: "node_auth", message: "register a LightStar bearer token with admin scope"}
 	}
-	nodeAdminChecks.Store(node.Name, nodeAdminCheck{
-		endpoint: node.URL, client: client, digest: digest, until: time.Now().Add(time.Minute),
-	})
 	return nil
 }
 

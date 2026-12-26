@@ -33,6 +33,87 @@
     min-height: 200px;
 }
 
+#polarstar-certificates .modal-dialog {
+    width: min(94vw, 1000px);
+    max-width: 94vw;
+}
+
+#polarstar-certificates .close,
+#polarstar-email-alerts-modal .close {
+    color: var(--ps-text);
+    text-shadow: none;
+    opacity: .85;
+}
+
+#tls-title {
+    min-width: 0;
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+}
+
+#tls-panel {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+    gap: .85rem;
+    max-height: 70vh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+}
+
+#tls-panel .tls-card {
+    min-width: 0;
+    margin: 0;
+    border: 1px solid var(--ps-panel-border) !important;
+    border-radius: var(--card-radius) !important;
+    background: var(--ps-panel);
+}
+
+#tls-panel .card-header {
+    color: var(--ps-heading);
+    border-bottom-color: var(--ps-panel-border) !important;
+}
+
+#tls-panel .card-header .bi {
+    color: var(--ps-link);
+}
+
+#tls-panel dl {
+    font-size: .8rem;
+    row-gap: .35rem;
+}
+
+#tls-panel dt {
+    color: var(--ps-muted);
+}
+
+#tls-panel dd {
+    margin-bottom: 0;
+}
+
+#tls-result:not(:empty) {
+    margin-top: .75rem;
+}
+
+#polarstar-certificates .modal-footer {
+    flex-wrap: wrap;
+    row-gap: .5rem;
+}
+
+#tls-panel input[type="file"] {
+    --file-button-bg: transparent;
+    color: var(--ps-text);
+}
+
+#tls-panel input[type="file"]::-webkit-file-upload-button {
+    border-color: var(--ps-button-border);
+    color: inherit;
+}
+
+#tls-panel input[type="file"]::file-selector-button {
+    border-color: var(--ps-button-border);
+    color: inherit;
+}
+
 /* Catalog and environment detail dialogs pin the modal-lg cap as a fixed
    width: resource types and environments have different facts, and a
    content-sized frame jumped every time another row was opened. Narrow
@@ -1092,6 +1173,22 @@
 
 /* Email alert dialogs: keep settings and history in explicit cards and use
    the PolarStar theme tokens for both checkbox variants. */
+#polarstar-email-alerts-modal .modal-dialog {
+    width: min(94vw, 580px);
+}
+#polarstar-email-alerts-modal .page-head,
+#polarstar-email-alerts-modal .modal-content {
+    min-width: 0;
+}
+#polarstar-email-alerts-modal .page-head-title,
+#polarstar-email-alerts-modal .modal-body {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+#polarstar-email-alerts-modal .modal-footer {
+    flex-wrap: wrap;
+    row-gap: .5rem;
+}
 .modal .alert-settings-card {
     margin: 0 0 .75rem;
     overflow: hidden;

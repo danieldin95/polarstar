@@ -151,6 +151,7 @@ export class Dashboard extends Container {
         this.alive = true;
         this.seq = 0;
         this.timer = 0;
+        this.certificates = props.certificates;
         this.render();
         this.loading();
     }
@@ -196,6 +197,7 @@ export class Dashboard extends Container {
             updated.text(status.join(" · ") || I18N.i("updated") + " " + formatClock(new Date()));
             if (meta.capturedAt || !meta.refreshing) {
                 this.renderView(this.viewModel(data));
+                this.certificates?.refresh(data.nodes, force);
                 updateDashboardStats(data);
             }
             this.schedule(meta.refreshing ? 1000 : REFRESH_MS);
@@ -531,6 +533,7 @@ export class Dashboard extends Container {
                     <div class="dash-card-heading">
                         <h2 class="dash-card-title"><i class="bi bi-hdd-rack mr-2" aria-hidden="true"></i>{{'node health' | i}}</h2>
                         <p class="dash-card-desc">{{'node health hint' | i}}</p>
+                        ${this.certificates ? '<div class="tls-warning" data-tls-for="" role="status" hidden></div>' : ""}
                     </div>
                     <a class="dash-card-hint" href="#/cluster">{{'cluster' | i}}</a>
                 </div>
@@ -554,6 +557,7 @@ export class Dashboard extends Container {
                             <td>
                                 {{if node.state === 'ready'}}<i class="dash-dot up mr-1 align-middle" aria-hidden="true"></i>{{/if}}
                                 <span class="{{node.stateClass}}">{{node.stateLabel}}</span>
+                                ${this.certificates ? '<div class="tls-warning" data-tls-for="{{node.name}}" role="status" hidden></div>' : ""}
                             </td>
                             <td>{{node.guests}}</td>
                             {{each node.utilization cell}}

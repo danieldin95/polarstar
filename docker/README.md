@@ -488,6 +488,55 @@ for that Switch or [the host overlay](docker-compose.openlan-host.yml) for a hos
 See the [deployment guide (Chinese)](../docs/openlan.md) for setup instructions.
 Keep the existing Compose file on LightStar nodes.
 
+## Rotate HTTPS server certificates
+
+Sign in to PolarStar over HTTPS as an administrator.
+
+- For PolarStar, open the user menu and choose **Certificates**.
+- For LightStar, open **Cluster**, find the node and choose **Certificates**
+  from its row menu (…).
+
+Check the service name in the dialog title. The two cards show the current
+certificate and the replacement form. Dashboard checks certificates every five
+minutes while open. **Node Health** shows
+PolarStar warnings below the heading and node warnings beside their status.
+Warnings start at 30 days and become urgent at seven days or after expiry.
+Refresh the dashboard to check immediately.
+
+Select or paste the PEM chain (leaf first) and one unencrypted PEM key. Choose
+**Validate certificate** and compare the subject, issuer, SANs, validity,
+serial number, algorithms and SHA-256 fingerprint. The SAN must match the
+browser host or the registered node host, including an IP SAN for IP URLs.
+Confirm that clients trust the issuer before choosing **Apply certificate**.
+New full TLS handshakes use the replacement immediately. Existing connections
+continue. Validation or persistence failures leave the previous pair active.
+
+For nodes, upgrade both services and configure an admin token. PolarStar checks
+the replacement against the federation trust roots when TLS verification is on.
+If the node or cluster skips verification, obtain the **current** certificate
+fingerprint on a trusted console of the target node. For the default port, run
+
+```sh
+openssl s_client -connect 127.0.0.1:10010 </dev/null 2>/dev/null |
+  openssl x509 -noout -sha256 -fingerprint
+```
+
+Paste the value after the equals sign into the replacement card. Do not copy it
+from the dialog. PolarStar checks it during validation and again during the
+update. The fingerprint applies only to this operation. The replacement must
+match the registered host, validity period, private key and any configured
+cluster CA. Nodes sharing a certificate have identical fingerprints. Use
+distinct certificates to identify individual nodes.
+
+For the manager itself, validation covers the supplied chain only. Client trust
+stores are unchanged. If the existing key is compromised or the connection is
+untrusted, rotate locally over a trusted administration channel first.
+
+Each service stores its own managed pair in `server-tls.json` in its configuration
+volume. This atomic, mode 0600 file contains private key material. Protect backups.
+Until the first dashboard update, the service uses `crt` and `key` in the mounted
+certificate directory. The active source is checked every two seconds.
+
 ## Shape B: libvirt in a container as well
 
 Sometimes the host cannot run libvirt: an immutable OS, a demo laptop, a CI

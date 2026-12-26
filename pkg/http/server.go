@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -442,6 +443,7 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 		if h.clusterOnly {
 			r = r.WithContext(api.WithCookieScope(r.Context(), api.CookieScopeCluster))
 		}
+		dashboardHeaders(w.Header(), r.URL.Path)
 		if !checkBrowserOrigin(r) {
 			auditAccess(schema.User{}, r, http.StatusForbidden, "access.origin_denied", "", "Cross-origin request denied")
 			http.Error(w, "Cross-origin request denied", http.StatusForbidden)
@@ -573,7 +575,11 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 
 func (h *Server) Start() {
 	h.Initialize()
-	if h.keyFile == "" || h.crtFile == "" {
+	// Keep HTTPS enabled after the bootstrap mount is retired. An unreadable
+	// managed pair must fail closed instead of downgrading to HTTP.
+	conf := filepath.Dir(h.adminFile)
+	_, managedErr := os.Stat(filepath.Join(conf, "server-tls.json"))
+	if (h.keyFile == "" || h.crtFile == "") && os.IsNotExist(managedErr) {
 		libstar.Info("Server.Start http://%s", h.listen)
 		if err := h.server.ListenAndServe(); err != nil {
 			libstar.Error("Server.Start on %s: %s", h.listen, err)
@@ -581,7 +587,14 @@ func (h *Server) Start() {
 		}
 	} else {
 		libstar.Info("Server.Start https://%s", h.listen)
-		if err := h.server.ListenAndServeTLS(h.crtFile, h.keyFile); err != nil {
+		certs, stop, err := api.WatchServerCertificate(h.server, h.crtFile, h.keyFile, conf, 2*time.Second)
+		if err != nil {
+			libstar.Error("Server.Start on %s: %s", h.listen, err)
+			return
+		}
+		defer stop()
+		certs.Router(h.Router(), h.clusterOnly)
+		if err := h.server.ListenAndServeTLS("", ""); err != nil {
 			libstar.Error("Server.Start on %s: %s", h.listen, err)
 			return
 		}

@@ -132,11 +132,11 @@ export class LoginWid extends Widget {
     }
 
     render() {
-        return this.compile(`
+        const form = $(`
         <form action="" method="post" class="login">
-            <input type="hidden" name="next" value="{{next}}"/>
+            <input type="hidden" name="next"/>
             <header>
-                <h1><a href="{{brandURL}}">{{brand}}</a></h1>
+                <h1><a></a></h1>
                 <button type="button" id="polarstar-language"><span data-language-name></span></button>
                 <button type="button" id="polarstar-theme" data-i18n="[aria-label]toggle theme">
                     <i class="bi bi-sun" aria-hidden="true"></i>
@@ -156,7 +156,7 @@ export class LoginWid extends Widget {
                 <label for="name" data-i18n="username"></label>
                 <div class="login-field">
                     <i class="bi bi-person" aria-hidden="true"></i>
-                    <input type="text" id="name" name="name" value="{{user}}" autocomplete="username"/>
+                    <input type="text" id="name" name="name" autocomplete="username"/>
                 </div>
                 <label for="password" data-i18n="password"></label>
                 <div class="login-field">
@@ -177,10 +177,12 @@ export class LoginWid extends Widget {
                 <p id="token-hint" data-i18n="token login hint"></p>
             </div>
             <button id="submit" type="submit" data-i18n="login"></button>
-            <p class="login-tagline">{{description}}</p>
-        </form>`, {
-            next: this.next(), user: this.user, brand: this.brand,
-            brandURL: this.brandURL, description: this.brandDesc,
-        });
+            <p class="login-tagline"></p>
+        </form>`);
+        form.find('[name="next"]').val(this.next());
+        form.find('#name').val(this.user);
+        form.find('h1 a').attr('href', this.brandURL).text(this.brand);
+        form.find('.login-tagline').text(this.brandDesc);
+        return form;
     }
 }

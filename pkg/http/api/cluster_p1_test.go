@@ -178,6 +178,11 @@ func TestClusterProxyForwarding(t *testing.T) {
 	var mu sync.Mutex
 	var got seen
 	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, key := range []string{"Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Cookie"} {
+			if r.Header.Get(key) != "" {
+				t.Errorf("manager forwarded browser header %s", key)
+			}
+		}
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		got = seen{
@@ -202,6 +207,10 @@ func TestClusterProxyForwarding(t *testing.T) {
 	req.Header.Set("Idempotency-Key", "env-7")
 	req.Header.Set("X-LightStar-Request-Id", "req-123")
 	req.Header.Set("Cookie", "session=secret")
+	req.Header.Set("Origin", "http://lightstar")
+	req.Header.Set("Referer", "http://lightstar/ui")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
 	w := serveAPI(router, req)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("proxy = %d %s", w.Code, w.Body.String())

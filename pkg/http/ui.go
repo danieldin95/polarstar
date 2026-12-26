@@ -9,6 +9,7 @@ import (
 	"github.com/gorilla/mux"
 	"io/ioutil"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -54,7 +55,7 @@ func (ui UI) Console(w http.ResponseWriter, r *http.Request) {
 	file := api.GetFile("ui/console.html")
 	// The console page uses the same noVNC shell on both listeners; the flag
 	// keeps the node's brand (title and favicon) when the node serves it.
-	data := struct{ PolarStar bool }{PolarStar: false}
+	data := consolePage(w, false)
 	if err := api.ParseFiles(w, file, data); err != nil {
 		libstar.Error("UI.Console %s", err)
 	}
@@ -68,7 +69,7 @@ func (ui UI) Lite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	file := api.GetFile("ui/lite.html")
-	if err := api.ParseFiles(w, file, nil); err != nil {
+	if err := api.ParseFiles(w, file, consolePage(w, false)); err != nil {
 		libstar.Error("UI.Lite %s", err)
 	}
 }
@@ -86,35 +87,40 @@ func (ui UI) Hi(w http.ResponseWriter, r *http.Request) {
 	api.ResponseJson(w, nil)
 }
 
-type Login struct {
-}
+type Login struct{ limiter *loginLimiter }
 
 func (l Login) Router(router *mux.Router) {
-	router.HandleFunc("/ui/login", l.Login)
+	l.limiter = &loginLimiter{}
+	router.HandleFunc("/ui/login", l.Login).Methods("GET", "HEAD", "POST")
 }
 
 func (l Login) Login(w http.ResponseWriter, r *http.Request) {
-	loginPage(w, r, false)
+	loginPage(w, r, false, l.limiter)
 }
 
 // PolarStarLogin is the cluster manager's login page: same session handling,
 // its own brand and shell.
 func (l PolarStarLogin) Login(w http.ResponseWriter, r *http.Request) {
-	loginPage(w, r, true)
+	loginPage(w, r, true, l.limiter)
 }
 
-func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
+func loginPage(w http.ResponseWriter, r *http.Request, manager bool, limiter *loginLimiter) {
 	w.Header().Set("Cache-Control", "no-cache")
 	data := struct {
 		Error string
 	}{}
 	if r.Method == "POST" {
-		name := r.FormValue("name")
-		pass := r.FormValue("password")
-		next := r.FormValue("next")
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Invalid login form", http.StatusBadRequest)
+			return
+		}
+		name := r.PostFormValue("name")
+		pass := r.PostFormValue("password")
+		next := r.PostFormValue("next")
 		// An API token may be posted in the dedicated field used by the token
 		// login mode, or as a password that carries the token prefix.
-		value := strings.TrimSpace(r.FormValue("token"))
+		value := strings.TrimSpace(r.PostFormValue("token"))
 		tokenLogin := value != "" || strings.HasPrefix(pass, service.TokenPlainPrefix)
 		if tokenLogin && value == "" {
 			value = pass
@@ -124,6 +130,20 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 			ident schema.Token
 			ok    bool
 		)
+		account := name
+		if tokenLogin || len(account) > 256 {
+			account = ""
+		}
+		if limiter != nil {
+			finish, retry := limiter.reserve(r.RemoteAddr, account, time.Now())
+			if retry > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(int((retry+time.Second-1)/time.Second)))
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, "Too many failed login attempts. Please try again later.", http.StatusTooManyRequests)
+				return
+			}
+			defer func() { finish(ok) }()
+		}
 		if tokenLogin {
 			user, ident, ok = api.AuthenticateRequestToken(r, value)
 			ok = ok && service.ValidateTokenScopesForRole(ident.Scopes, manager) == nil

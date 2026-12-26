@@ -126,6 +126,10 @@ func nodeNameFromProxy(r *http.Request) string {
 
 func proxyOwnerGuard(w http.ResponseWriter, r *http.Request, node string, target string) (proxyResourceRef, schema.User, bool) {
 	ref := proxyResourceRefFor(target, r)
+	if strings.HasPrefix(target, nodeCertificatePath) {
+		ErrorJson(w, http.StatusForbidden, "forbidden", "use the manager certificate endpoint")
+		return ref, schema.User{}, false
+	}
 	if strings.Contains(target, "/bootstrap/runs/") {
 		ErrorJson(w, http.StatusForbidden, "forbidden", "use the environment bootstrap API")
 		return ref, schema.User{}, false
@@ -763,10 +767,12 @@ func copyProxyRequestHeaders(dst, src http.Header) {
 			continue
 		}
 		switch lower {
-		case "authorization", "cookie", "host", "content-length":
+		// The manager validates browser provenance before dispatch. The node
+		// receives a new server-to-server request with its own credentials.
+		case "authorization", "cookie", "host", "content-length", "origin", "referer":
 			continue
 		}
-		if strings.HasPrefix(lower, "sec-websocket") {
+		if strings.HasPrefix(lower, "sec-websocket") || strings.HasPrefix(lower, "sec-fetch-") {
 			continue
 		}
 		for _, value := range values {

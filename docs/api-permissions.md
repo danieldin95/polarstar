@@ -122,6 +122,26 @@ Token。管理面在服务端保存凭据，调用节点时按目标选择。管
 - `disabled`、`drain`、`maintenance`、`quarantined`：manager 侧生命周期；
 - `labels`、`capacity`、`version`、`capabilities`：调度与展示元数据。
 
+### 2.5 通过 PolarStar 更换 HTTPS 服务证书
+
+以下接口要求 HTTPS 和管理员权限。节点接口同时检查调用者对目标节点的访问权限。
+
+| 路径 | 管理对象 |
+|---|---|
+| `/api/v1/cluster/certificate` | 当前 PolarStar 服务 |
+| `/api/v1/nodes/{node}/certificate` | 已登记的 LightStar 节点 |
+
+`GET` 返回当前证书信息和校验告警。用 `POST` 校验证书，再用 `PUT` 重新校验并安装。
+两个请求均以 JSON 提交 PEM 格式的 `certificate` 和 `key`，请求体上限为 128 KiB。
+新证书的 SAN 须覆盖目标地址。响应不包含私钥。
+
+当节点或集群跳过 TLS 校验时，`GET` 返回 `requiresFingerprint: true`。此时
+`POST` 和 `PUT` 还须传入从可信节点控制台取得的 `currentFingerprint`，即当前
+服务证书的 SHA-256 十六进制指纹。管理面不会自动信任探测结果。指纹只用于本次
+请求，不改变节点登记信息。正常启用 TLS 校验的节点仍按原有信任库和主机名校验。
+换证使用独立的 TLS 连接验证节点管理员令牌，并调用 LightStar 的
+`PUT /api/v1/node/certificate`，不复用普通集群连接或权限缓存。
+
 ## 3. Scope 与权限组
 
 ### 3.1 细粒度 scope
@@ -835,11 +855,29 @@ LightStar 虚机的 `metadataVersion` 可作为 `If-Match` 用于更新归属、
 引导会把私钥写入虚拟机，撤销共享不影响已有副本。共享不会授予管理面私钥下载、修改或删除权限。普通用户能管理自己的实例，不应借助
 通用代理获取其他用户的日志、凭据或控制台。接口细则见 §3.3.3 和 §5.5。
 
-### 10.7 其他
+### 10.7 Dashboard 浏览器防护
+
+LightStar 和 PolarStar 在认证前检查写请求的来源。浏览器跨站或同站跨源提交会收到
+HTTP 403。检查也覆盖 WebSocket 握手和会注销会话的 `GET /ui/login`。
+服务端使用 `Sec-Fetch-Site` 和 `Origin`，两者缺失时检查 `Referer`。没有这些
+浏览器请求头的 CLI 和 SDK 继续使用原有认证。反向代理应保留外部 Host 和端口。
+管理面校验浏览器来源后，以自己的节点凭据转发请求，移除浏览器来源与 Cookie。
+
+每个监听器独立限制 `POST /ui/login`。从首次尝试起的 60 秒内，同一账号最多
+允许 5 次密码失败，同一来源 IP 最多允许 10 次密码或令牌失败。正在验证的请求
+先占用名额，验证成功后释放。触发限制时返回 HTTP 429，`Retry-After` 给出等待秒数。
+计数保存在进程内，重启后清空。来源取 TCP 对端地址，反向代理后的用户可能共享
+同一个 IP 限额。多副本部署应在入口层补充统一限流。
+
+登录页与主面板通过 CSP 的 `frame-ancestors 'none'` 和 `X-Frame-Options: DENY`
+禁止嵌入。登录页脚本只允许同源文件。主面板仍使用 art-template 在运行时编译
+模板，脚本策略保留 `'unsafe-eval'`。两个页面均禁止内联脚本，允许内联样式。
+noVNC 仅允许同源嵌入，每次响应为内联脚本生成独立的随机 nonce。
+
+### 10.8 其他
 
 - 项目部署已排除 `drain` 节点，其他写入路径仍需逐项核对。
 - cluster scope 粒度较粗，`cluster:rw` 是 manager 的大权限；
-- 没有统一的 CSRF 防护/速率限制（需要按部署形态评估）；
 - `insecure` 逐节点关闭 TLS 校验，只适合实验室；
 - 代理把节点 401/403 收口为 `node_auth`，排障需要 `/nodes/{node}/token` 辅助。
 

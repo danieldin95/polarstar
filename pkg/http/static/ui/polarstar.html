@@ -5,17 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="icon" type="image/svg+xml" href="/static/images/polarstar-favicon.svg">
     <title>PolarStar</title>
-    <script>
-        // Restore the collapsed rail before paint; the module keeps it in sync
-        // and owns the toggle. Storage may be unavailable in private mode.
-        try {
-            if (localStorage.getItem("polarstar.nav-collapsed") === "1") {
-                document.documentElement.classList.add("polarstar-collapsed");
-            }
-        } catch (e) {
-            // Keep the rail expanded.
-        }
-    </script>
     <script src="/static/js/polarstar-theme.js"></script>
     <!-- Bootstrap CSS -->
     <link rel="stylesheet" href="/static/asset/bootstrap/4.0.0/css/bootstrap.css">
@@ -661,6 +650,10 @@
             background: #171717;
             box-shadow: 0 10px 26px rgba(0, 0, 0, .55);
         }
+        #node-body .table-row-menu {
+            max-height: calc(100vh - 16px);
+            overflow-y: auto;
+        }
         .table-row-menu.show {
             display: block;
         }
@@ -741,6 +734,14 @@
 <hyper name="PolarStar" alias="PolarStar" user="{{.User.Name}}" role="{{.User.Type}}" scopes="{{.User.ScopeAttr}}" groups="{{.User.GroupAttr}}">
     <!--Loading-->
 </hyper>
+<svg width="0" height="0" class="position-absolute" aria-hidden="true" focusable="false">
+    <symbol id="mail-alert-icon" viewBox="0 0 24 24">
+        <path d="M10 18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2M3 6l8 6 8-6"
+              fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M17.5 9a1 1 0 0 1 1 1v.5a4 4 0 0 1 3 3.9v1.4c0 1.8 1.5 2 1.5 3a.8.8 0 0 1-.8.8h-9.4a.8.8 0 0 1-.8-.8c0-1 1.5-1.2 1.5-3v-1.4a4 4 0 0 1 3-3.9V10a1 1 0 0 1 1-1M15.6 21h3.8a2 2 0 0 1-3.8 0"
+              fill="var(--ps-warn)"/>
+    </symbol>
+</svg>
 <div class="polarstar-shell">
     <aside class="polarstar-side">
         <div class="polarstar-brand-row">
@@ -819,6 +820,11 @@
                     <i class="bi bi-key" aria-hidden="true"></i>
                     <span data-i18n="access tokens">Access Tokens</span>
                 </a>
+                <button id="tls-toggle" class="dropdown-item d-none" type="button"
+                        aria-haspopup="dialog" aria-controls="polarstar-certificates">
+                    <i class="bi bi-shield-lock" aria-hidden="true"></i>
+                    <span data-i18n="tls manage">Certificates</span>
+                </button>
                 {{ end }}
                 {{ if ne .User.Type "admin" }}
                 <a class="dropdown-item" href="#/tokens" data-account-page="tokens">
@@ -838,7 +844,7 @@
                 </button>
                 <button id="polarstar-email-alerts" class="dropdown-item" type="button"
                         aria-haspopup="dialog" aria-controls="polarstar-email-alerts-modal">
-                    <i class="bi bi-envelope-at" aria-hidden="true"></i>
+                    <svg width="1em" height="1em" aria-hidden="true" focusable="false"><use href="#mail-alert-icon"/></svg>
                     <span data-i18n="my email alerts">My email alerts</span>
                 </button>
                 <button id="polarstar-language" class="dropdown-item" type="button">
@@ -855,7 +861,7 @@
                 <button id="polarstar-show-about" class="dropdown-item" type="button"
                         aria-haspopup="dialog" aria-controls="polarstar-about">
                     <i class="bi bi-info-circle" aria-hidden="true"></i>
-                    <span data-i18n="about polarstar">About PolarStar</span>
+                    <span data-i18n="about">About</span>
                     <small class="ml-auto text-muted">{{.Version.Version}}</small>
                 </button>
                 <div class="dropdown-divider"></div>
@@ -898,16 +904,13 @@
     </div>
 </div>
 <div id="polarstar-email-alerts-modal" class="modal fade" tabindex="-1" role="dialog" aria-modal="true"
-     aria-hidden="true" aria-labelledby="polarstar-email-alerts-title">
+     aria-hidden="true" aria-labelledby="polarstar-email-alerts-title" aria-describedby="polarstar-email-alerts-desc">
     <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
         <div class="modal-content">
             <div class="modal-header">
                 <div class="page-head">
-                    <span class="page-mark tone-sky"><i class="bi bi-envelope-at" aria-hidden="true"></i></span>
-                    <span class="page-head-text">
-                        <span class="page-head-title" id="polarstar-email-alerts-title" data-i18n="my email alerts">My email alerts</span>
-                        <span class="page-head-desc" data-i18n="personal alert description"></span>
-                    </span>
+                    <span class="page-mark tone-sky"><svg width="16" height="16" aria-hidden="true" focusable="false"><use href="#mail-alert-icon"/></svg></span>
+                    <h5 class="page-head-title" id="polarstar-email-alerts-title" data-i18n="my email alerts">My email alerts</h5>
                 </div>
                 <button type="button" class="close" data-dismiss="modal" data-i18n="[aria-label]close">
                     <span aria-hidden="true">&times;</span>
