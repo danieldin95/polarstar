@@ -11,6 +11,7 @@ import (
 
 	"github.com/danieldin95/lightstar/pkg/janitor"
 	"github.com/danieldin95/lightstar/pkg/schema"
+	"github.com/danieldin95/lightstar/pkg/service"
 )
 
 func waitClusterEnvironmentReady(t *testing.T, store interface {
@@ -94,6 +95,9 @@ func TestClusterEnvironmentTTL(t *testing.T) {
 
 	// A shutdown request alone is not confirmation. Simulate the guest
 	// progressing through shutdown while retaining its identity and owner.
+	oldHistory := service.Manager.History
+	service.Manager.History = &service.History{}
+	defer func() { service.Manager.History = oldHistory }()
 	var stops atomic.Int32
 	var state atomic.Value
 	state.Store("running")
@@ -132,6 +136,10 @@ func TestClusterEnvironmentTTL(t *testing.T) {
 	result := sweepExpiredClusterEnvironments(time.Now())
 	if len(result.Reclaimed) != 1 || result.Reclaimed[0].Name != "env-ttl" || len(result.Failed) != 0 {
 		t.Fatalf("sweep = %+v", result)
+	}
+	rows, total := service.Manager.History.Query(service.HistoryFilter{Action: "environment.expiry.shutdown", Limit: -1})
+	if total != 2 || rows[0].Status != 200 || rows[0].Target != "env-ttl" || rows[1].Node != "node-a" || rows[1].Status != 202 || !strings.Contains(rows[1].Result, "uuid-env-ttl") {
+		t.Fatalf("expiry audit = %+v", rows)
 	}
 	retained, ok := store.Get("env-ttl")
 	if !ok || !retained.ExpiryStopped || retained.State != "ready" || retained.Members[0].Instance != "uuid-env-ttl" ||

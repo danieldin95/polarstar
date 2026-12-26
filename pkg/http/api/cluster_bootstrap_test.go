@@ -101,6 +101,10 @@ func TestScheduledBootstrap(t *testing.T) {
 		t.Fatal("delete running test", w.Code, w.Body.String())
 	}
 	executeTest(s, due[0], true)
+	auditRows, total := service.Manager.History.Query(service.HistoryFilter{Action: "bootstrap.schedule.run", Search: due[0].ID, Limit: -1})
+	if total != 2 || auditRows[1].Status != 202 || auditRows[0].Result != "failed case_failed" || auditRows[0].User != due[0].Actor.Name || auditRows[0].Node != due[0].Node {
+		t.Fatalf("scheduled audit = %+v", auditRows)
+	}
 	r, _ := s.Get(due[0].ID)
 	if r.State != "failed" || !r.ShortWorkDir || r.Case == nil || *r.Case != 7 || len(r.Files) != 3 || r.Project != strings.Repeat("a", 40) {
 		t.Fatalf("run = %+v", r)

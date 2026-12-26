@@ -37,12 +37,15 @@ func (httpErrorWriter) Write(p []byte) (int, error) {
 
 type historyResponseWriter struct {
 	http.ResponseWriter
-	status int
-	body   bytes.Buffer
+	status  int
+	body    bytes.Buffer
+	capture bool
 }
 
 func (w *historyResponseWriter) WriteHeader(status int) {
-	w.status = status
+	if w.status == 0 && status >= 200 {
+		w.status = status
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -50,7 +53,7 @@ func (w *historyResponseWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	if w.body.Len() < 8192 {
+	if w.capture && w.status < 400 && w.body.Len() < 8192 {
 		remain := 8192 - w.body.Len()
 		if remain > len(p) {
 			remain = len(p)
@@ -108,12 +111,13 @@ func (h *Server) Router() *mux.Router {
 		return h.router
 	}
 	h.router = mux.NewRouter()
+	h.router.MethodNotAllowedHandler = h.auditUnmatched(http.StatusMethodNotAllowed, nil)
 	return h.router
 }
 
 func (h *Server) LoadRouter() {
 	router := h.Router()
-	router.NotFoundHandler = http.HandlerFunc(h.Handle404)
+	router.NotFoundHandler = h.auditUnmatched(http.StatusNotFound, h.Handle404)
 	router.Use(h.Middleware)
 
 	// static files
@@ -257,10 +261,7 @@ func (h *Server) History(user schema.User, r *http.Request, status int, body str
 			}
 		}
 		if status >= 400 {
-			result = trimBody
-			if result == "" {
-				result = http.StatusText(status)
-			}
+			result = http.StatusText(status)
 		}
 		action, target := auditRequest(method, r.URL.Path)
 		// The manager correlates proxy writes with the node's audit trail by
@@ -441,10 +442,29 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 		if h.clusterOnly {
 			r = r.WithContext(api.WithCookieScope(r.Context(), api.CookieScopeCluster))
 		}
+		if !checkBrowserOrigin(r) {
+			auditAccess(schema.User{}, r, http.StatusForbidden, "access.origin_denied", "", "Cross-origin request denied")
+			http.Error(w, "Cross-origin request denied", http.StatusForbidden)
+			return
+		}
 		h.LogRequest(r)
-		if h.IsAuth(w, r) {
-			user, _ := api.GetUser(r)
-			public := h.Filter(r)
+		user, authenticated := api.GetUser(r)
+		rw := &historyResponseWriter{ResponseWriter: w, capture: r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasPrefix(r.URL.Path, "/ui")}
+		w = rw
+		defer func() {
+			if rw.status == 0 {
+				rw.status = http.StatusOK
+			}
+			if !authenticated && strings.HasPrefix(r.URL.Path, "/ui") && rw.status >= 300 && rw.status < 400 && strings.HasPrefix(w.Header().Get("Location"), "/ui/login") {
+				auditAccess(schema.User{}, r, http.StatusUnauthorized, "auth.unauthorized", "", "Login required")
+				return
+			}
+			if !auditAccessResult(user, r, rw.status) {
+				h.History(user, r, rw.status, rw.body.String())
+			}
+		}()
+		public := h.Filter(r)
+		if public || authenticated {
 			// Check bearer and session scopes before role checks or cached reads.
 			// Console routes authenticate in their handlers despite Filter.
 			if user.Token != "" && (!public || r.URL.Path == "/ext/ws/graphics" || r.URL.Path == "/ui/console") &&
@@ -538,9 +558,7 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 				if !h.clusterOnly && !tokenUserCache && readCache.Serve(w, r, user.Name, next) {
 					return
 				}
-				rw := &historyResponseWriter{ResponseWriter: w}
-				next.ServeHTTP(rw, r)
-				h.History(user, r, rw.status, rw.body.String())
+				next.ServeHTTP(w, r)
 			} else {
 				http.Error(w, "Request not allowed", http.StatusForbidden)
 			}

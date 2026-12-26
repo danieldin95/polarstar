@@ -7,6 +7,14 @@ function normalizeList(value) {
 }
 
 export class AuditApi {
+    static resultText(record) {
+        const result = String(record.result || "");
+        if (!(record.count > 1)) {
+            return result;
+        }
+        return `×${record.count} ${result} [${record.firstSeen} – ${record.date}]`;
+    }
+
     constructor(props) {
         this.props = props || {};
     }

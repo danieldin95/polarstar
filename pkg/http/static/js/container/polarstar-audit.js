@@ -339,7 +339,7 @@ export class Audit extends Container {
         const method = String(item.method || "").toUpperCase();
         const status = Number(item.status) || 0;
         const statusClass = status >= 100 ? Math.floor(status / 100) : 0;
-        const result = String(item.result || "");
+        const result = AuditApi.resultText(item);
         return {
             date: item.date || "",
             dateDisplay: formatTime(item.date) || "-",

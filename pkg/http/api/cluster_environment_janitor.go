@@ -56,7 +56,11 @@ func stopExpiredMember(record schema.ClusterEnvironmentRecord, member schema.Clu
 	case "shutdown":
 		return false, nil
 	}
-	return false, target.power("shutdown")
+	if err := target.power("shutdown"); err != nil {
+		return false, err
+	}
+	auditExpiry(record, member, "accepted", 202)
+	return false, nil
 }
 
 // Serialize the expiry check and power actions with renewal and manual deletion.
@@ -81,6 +85,7 @@ func stopExpiredClusterEnvironment(item janitor.Item) error {
 		}
 		off, err := stopExpiredMember(record, member)
 		if err != nil {
+			auditExpiry(record, member, "failed", 500)
 			failures = append(failures, fmt.Errorf("%s/%s: %w", member.Node, member.Instance, err))
 		}
 		pending = pending || !off
@@ -94,8 +99,10 @@ func stopExpiredClusterEnvironment(item janitor.Item) error {
 	if err := store.Update(item.Name, func(rec *schema.ClusterEnvironmentRecord) {
 		rec.ExpiryStopped = true
 	}); err != nil {
+		auditExpiry(record, schema.ClusterEnvironmentMember{}, "store_failed", 500)
 		return err
 	}
+	auditExpiry(record, schema.ClusterEnvironmentMember{}, "stopped", 200)
 	event.Publish(event.Event{
 		Type: "environment.expired",
 		Data: map[string]interface{}{"name": item.Name, "expiresAt": item.ExpiresAt.UTC().Format(time.RFC3339)},

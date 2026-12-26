@@ -167,3 +167,87 @@ func TestHistoryNodeFilterAndSearch(t *testing.T) {
 		t.Fatalf("facets nodes = %v", nodes)
 	}
 }
+
+func TestHistoryDenialWindow(t *testing.T) {
+	h := &History{}
+	file := filepath.Join(t.TempDir(), "history.json")
+	if err := h.Load(file); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 26, 12, 0, 30, 0, time.UTC)
+	at := func(n int) string { return start.Add(time.Duration(n) * time.Second).Format(time.RFC3339) }
+	first := historyRecord("anonymous", at(0), "GET", "/api/user", "auth.unauthorized", "", "Unauthorized", 401)
+	first.Client, first.RequestId = "[::1]:1234", "req-first"
+	h.Add(first)
+	h.Add(historyRecord("alice", at(1), "POST", "/api/template", "template.create", "", "success", 200))
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	next := *first
+	next.Date, next.Client, next.RequestId = at(5), "[::1]:5555", "req-next"
+	h.Add(&next)
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	h = &History{}
+	if err := h.Load(file); err != nil {
+		t.Fatal(err)
+	}
+	last := next
+	last.Date, last.RequestId = at(59), "req-last"
+	h.Add(&last)
+	rows, n := h.Query(HistoryFilter{Limit: -1})
+	if n != 2 || rows[0].Count != 3 || rows[0].FirstSeen != first.Date || rows[0].FirstRequestId != first.RequestId || rows[0].Date != last.Date || rows[0].RequestId != last.RequestId || rows[0].Client != last.Client || first.Count != 0 {
+		t.Fatalf("merged rows: %+v", rows)
+	}
+	if _, n := h.Query(HistoryFilter{Search: "req-first", To: start}); n != 1 {
+		t.Fatal("first request missing")
+	}
+	if _, n := h.Query(HistoryFilter{From: start.Add(time.Minute)}); n != 0 {
+		t.Fatal("outside range")
+	}
+	boundary := last
+	boundary.Date = at(60)
+	h.Add(&boundary)
+	if rows, n := h.Query(HistoryFilter{}); n != 3 || rows[0].Count != 0 {
+		t.Fatal(rows)
+	}
+}
+
+func TestHistoryDenialIsolation(t *testing.T) {
+	base := historyRecord("token:reader", "2026-12-26T00:00:00Z", "GET", "/api/user", "access.denied", "alice", "Forbidden", 403)
+	base.TokenOwner, base.TokenId = "bob", "token1"
+	for name, change := range map[string]func(*schema.History){
+		"client": func(r *schema.History) { r.Client = "127.0.0.2:1234" },
+		"owner":  func(r *schema.History) { r.TokenOwner = "alice" },
+		"token":  func(r *schema.History) { r.TokenId = "token2" },
+		"target": func(r *schema.History) { r.Target = "bob" },
+		"node":   func(r *schema.History) { r.Node = "node-a" },
+		"method": func(r *schema.History) { r.Method = "POST" },
+		"path":   func(r *schema.History) { r.Url = "/api/audit" },
+		"result": func(r *schema.History) { r.Result = "denied" },
+		"status": func(r *schema.History) { r.Status = 401 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &History{}
+			h.Add(base)
+			other := *base
+			change(&other)
+			h.Add(&other)
+			if _, n := h.Query(HistoryFilter{}); n != 2 {
+				t.Fatal("merged distinct requests")
+			}
+		})
+	}
+	for _, r := range []*schema.History{
+		historyRecord("alice", base.Date, "POST", "/ui/login", "auth.login", "alice", "success", 200),
+		historyRecord("alice", base.Date, "DELETE", "/api/user", "user.delete", "bob", "forbidden", 403),
+	} {
+		h := &History{}
+		h.Add(r)
+		h.Add(r)
+		if _, n := h.Query(HistoryFilter{}); n != 2 {
+			t.Fatal("merged ordinary events")
+		}
+	}
+}

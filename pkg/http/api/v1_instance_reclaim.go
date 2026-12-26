@@ -233,6 +233,25 @@ func sweepExpiredEnvironments(now time.Time) janitor.Result {
 	return reaper.Sweep()
 }
 
+// Only the background reaper acts as the system. On-demand GC requests
+// retain the authenticated caller in HTTP history.
+func auditNodeReclaim(result janitor.Result) {
+	janitor.Log(result)
+	record := func(item janitor.Item, status int, outcome string) {
+		service.SERVICE.History.Add(&schema.History{
+			User: "system", Method: "SYSTEM", Client: "janitor", Node: "localhost",
+			Date: time.Now().Format(time.RFC3339), Action: item.Kind + ".expiry.reclaim", Target: item.Name,
+			Status: status, Result: outcome + " expiresAt=" + item.ExpiresAt.UTC().Format(time.RFC3339),
+		})
+	}
+	for _, item := range result.Reclaimed {
+		record(item, 200, "reclaimed")
+	}
+	for _, failure := range result.Failed {
+		record(failure.Item, 500, "failed")
+	}
+}
+
 // StartNodeJanitor starts the background sweep for expired guests and
 // environments. A zero interval keeps it off, so the behaviour is opt-in per
 // deployment.
@@ -241,6 +260,7 @@ func StartNodeJanitor(interval time.Duration) {
 		return
 	}
 	reaper := instanceReaper(interval, nodeJanitorItems)
+	reaper.OnResult = auditNodeReclaim
 	go reaper.Start(nil)
 }
 

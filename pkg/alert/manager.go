@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -31,20 +32,21 @@ type delivery struct {
 // worker. A single worker preserves a deterministic delivery order and keeps
 // alert producers from waiting on SMTP.
 type Manager struct {
-	store     *store
-	mu        sync.Mutex
-	persistMu sync.Mutex
-	settings  Settings
-	password  string
-	history   []Record
-	users     map[string]UserSettings
-	incidents map[string]time.Time
-	queue     chan delivery
-	retries   []time.Duration
-	now       func() time.Time
-	stop      chan struct{}
-	done      chan struct{}
-	closeOnce sync.Once
+	store            *store
+	mu               sync.Mutex
+	persistMu        sync.Mutex
+	settings         Settings
+	password         string
+	history          []Record
+	users            map[string]UserSettings
+	incidents        map[string]time.Time
+	suppressedAccess uint64
+	queue            chan delivery
+	retries          []time.Duration
+	now              func() time.Time
+	stop             chan struct{}
+	done             chan struct{}
+	closeOnce        sync.Once
 }
 
 func newManager(dir string) (*Manager, error) {
@@ -212,6 +214,9 @@ func (m *Manager) UpdateSettings(input Settings) (Settings, error) {
 	validated.ClearPassword = false
 	if err := m.store.saveSettings(validated, password); err != nil {
 		return Settings{}, err
+	}
+	if !validated.Enabled || !slices.Contains(validated.Events, EventAccessDenied) || !slices.Equal(validated.Recipients, m.settings.Recipients) {
+		m.suppressedAccess = 0
 	}
 	m.settings, m.password = validated, password
 	return m.publicSettingsLocked(), nil
@@ -459,8 +464,15 @@ func (m *Manager) Notify(notification Notification) {
 			delete(m.incidents, notification.Incident)
 		} else {
 			if active && !notification.BypassCooldown && now.Sub(last) < time.Duration(m.settings.CooldownMinutes)*time.Minute {
+				if notification.Type == EventAccessDenied {
+					m.suppressedAccess++
+				}
 				m.mu.Unlock()
 				return
+			}
+			if notification.Type == EventAccessDenied && m.suppressedAccess > 0 {
+				notification.Message += fmt.Sprintf("\nAdditional requests suppressed during cooldown: %d", m.suppressedAccess)
+				m.suppressedAccess = 0
 			}
 			m.incidents[notification.Incident] = now
 		}
@@ -655,6 +667,31 @@ func emit(notification Notification) {
 	if m := Default(); m != nil {
 		m.Notify(notification)
 	}
+}
+
+// NotifyAccessDenied shares one incident across clients, accounts and routes.
+// Only server-defined action codes and peer IPs go into security mail. Paths,
+// login form values and request IDs can contain untrusted or secret data.
+func NotifyAccessDenied(action, client string, status int) {
+	if m := Default(); m != nil {
+		m.notifyAccessDenied(action, client, status)
+	}
+}
+
+func (m *Manager) notifyAccessDenied(action, client string, status int) {
+	host, _, err := net.SplitHostPort(client)
+	if err != nil {
+		host = client
+	}
+	ip := net.ParseIP(host)
+	source := "unknown"
+	if ip != nil {
+		source = ip.String()
+	}
+	m.Notify(Notification{
+		Type: EventAccessDenied, Incident: EventAccessDenied, Subject: "Access denied",
+		Message: fmt.Sprintf("Audit action: %s\nStatus: %d\nSource IP: %s\nReview the audit log for details.", action, status, source),
+	})
 }
 
 // NotifyNodeState maps probe transitions to incidents. Only unreachable and

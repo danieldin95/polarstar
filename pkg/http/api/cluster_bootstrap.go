@@ -45,12 +45,16 @@ func StartBootstrapSchedules(conf string) error {
 				}
 				prune = now.Add(time.Hour)
 			}
-			due, err := s.Due(now)
+			due, err := s.DueWithSkipped(now)
 			if err != nil {
 				libstar.Warn("bootstrap schedule: %v", err)
 				continue
 			}
 			for _, r := range due {
+				if r.State != "running" {
+					auditScheduledRun(r)
+					continue
+				}
 				go executeTest(s, r, true)
 			}
 		}
@@ -689,6 +693,7 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 		// Keep the instance reserved if the durable index is temporarily unavailable.
 		for {
 			if err := s.Finish(r, pause); err == nil {
+				auditScheduledRun(r)
 				return
 			} else {
 				libstar.Warn("seal bootstrap run %s: %v", r.ID, err)
@@ -697,6 +702,7 @@ func executeTest(s *testrun.Store, r testrun.Run, launch bool) {
 		}
 	}
 	if launch {
+		auditScheduledRun(r)
 		if reason, pause := dispatchTest(&r, path); reason != "" {
 			state := "error"
 			if reason == "bootstrap_busy" {

@@ -93,6 +93,19 @@ func auditRequest(method, rawPath string) (action, target string) {
 		target = rest[0]
 	}
 	verb := auditMethodVerb(method)
+	if resource == "cluster" {
+		if len(rest) == 2 && rest[0] == "bootstrap" && rest[1] == "schedules" {
+			return "bootstrap.schedule." + verb, ""
+		}
+		if len(rest) == 4 && rest[0] == "environments" && rest[2] == "bootstrap" {
+			switch rest[3] {
+			case "schedule":
+				return "bootstrap.schedule." + verb, rest[1]
+			case "runs":
+				return "bootstrap.run." + verb, rest[1]
+			}
+		}
+	}
 	// A manager proxy write is audited as node.proxy.<verb> against the node,
 	// not against the API resource the node happens to expose: the node keeps
 	// its own detailed audit record.

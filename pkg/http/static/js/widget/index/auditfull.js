@@ -409,7 +409,7 @@ export class AuditFullWid extends Widget {
         item = item || {};
         let method = String(item.method || "").toUpperCase();
         let status = Number(item.status) || 0;
-        let result = String(item.result || "");
+        let result = AuditApi.resultText(item);
         let statusClass = status >= 100 ? Math.floor(status / 100) : 0;
         return {
             date: item.date || "",

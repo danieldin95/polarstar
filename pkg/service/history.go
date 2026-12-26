@@ -2,12 +2,14 @@ package service
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/alert"
 	"github.com/danieldin95/lightstar/pkg/schema"
 )
 
@@ -58,17 +60,93 @@ func (h *History) Load(file string) error {
 	return nil
 }
 
+// Bound work under the write lock even when every request has a unique path.
+const denialScanLimit = 512
+const denialWindow = time.Minute
+
+func mergeableDenial(r *schema.History) bool {
+	if r.Client == "" || r.Count != 0 {
+		return false
+	}
+	switch r.Action {
+	case "auth.login", "auth.unauthorized", "access.denied", "access.origin_denied",
+		"access.rate_limited", "access.method_not_allowed", "access.not_found",
+		"cluster.console", "cluster.ssh", "console.open", "ssh.open":
+		switch r.Status {
+		case 400, 401, 403, 404, 405, 429:
+			return true
+		}
+	}
+	return false
+}
+
+func denialKey(r schema.History) schema.History {
+	if host, _, err := net.SplitHostPort(r.Client); err == nil {
+		r.Client = host
+	}
+	r.Date, r.RequestId, r.FirstSeen, r.FirstRequestId, r.Count = "", "", "", "", 0
+	return r
+}
+
+// Replace the row rather than mutating pointers previously returned by List.
+// The first request anchors the window so a sustained flood still leaves a trail.
+func (h *History) mergeDenial(r *schema.History) bool {
+	now, err := time.Parse(time.RFC3339, r.Date)
+	if err != nil {
+		return false
+	}
+	key := denialKey(*r)
+	for i := len(h.History) - 1; i >= 0 && i >= len(h.History)-denialScanLimit; i-- {
+		prev := h.History[i]
+		if prev == nil || prev.Action != r.Action || prev.Url != r.Url || denialKey(*prev) != key {
+			continue
+		}
+		first := prev.FirstSeen
+		if first == "" {
+			first = prev.Date
+		}
+		start, err := time.Parse(time.RFC3339, first)
+		if err != nil || now.Before(start) || now.Sub(start) >= denialWindow {
+			return false
+		}
+		last, err := time.Parse(time.RFC3339, prev.Date)
+		if err != nil || now.Before(last) {
+			return false
+		}
+		merged := *r
+		merged.FirstSeen = first
+		merged.FirstRequestId = prev.FirstRequestId
+		if prev.Count == 0 {
+			merged.FirstRequestId = prev.RequestId
+		}
+		merged.Count = max(1, prev.Count) + 1
+		copy(h.History[i:], h.History[i+1:])
+		h.History[len(h.History)-1] = &merged
+		return true
+	}
+	return false
+}
+
 func (h *History) Add(obj *schema.History) {
 	if obj == nil {
 		return
 	}
+	denial := mergeableDenial(obj)
 	h.Lock.Lock()
-	defer h.Lock.Unlock()
-	h.History = append(h.History, obj)
-	if len(h.History) > maxHistoryEntries {
-		h.History = append([]*schema.History(nil), h.History[len(h.History)-maxHistoryEntries:]...)
+	if !denial || !h.mergeDenial(obj) {
+		h.History = append(h.History, obj)
+		if len(h.History) > maxHistoryEntries {
+			h.History = append([]*schema.History(nil), h.History[len(h.History)-maxHistoryEntries:]...)
+		}
 	}
 	h.dirty = true
+	h.Lock.Unlock()
+
+	// Count each denied request, including those merged into an audit row.
+	// Normal browser redirects and missing resources are audit-only.
+	if denial && obj.Status != 404 && !(obj.Action == "auth.unauthorized" && obj.Result == "Login required") {
+		alert.NotifyAccessDenied(obj.Action, obj.Client, obj.Status)
+	}
 }
 
 func (h *History) List(user string) <-chan *schema.History {
@@ -133,15 +211,19 @@ func (f HistoryFilter) matches(record *schema.History) bool {
 		if !f.From.IsZero() && date.Before(f.From) {
 			return false
 		}
+		// A date range includes a group when its interval overlaps the range.
 		if !f.To.IsZero() && date.After(f.To) {
-			return false
+			first, err := time.Parse(time.RFC3339, record.FirstSeen)
+			if err != nil || first.After(f.To) {
+				return false
+			}
 		}
 	}
 	if f.Search != "" {
 		haystack := strings.ToLower(strings.Join([]string{
 			record.User, record.TokenOwner, record.TokenId, record.Action, record.Method,
 			record.Url, record.Target, record.Result, record.Client,
-			record.Node, record.RequestId,
+			record.Node, record.RequestId, record.FirstRequestId,
 		}, " "))
 		if !strings.Contains(haystack, strings.ToLower(f.Search)) {
 			return false

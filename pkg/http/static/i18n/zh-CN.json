@@ -1739,6 +1739,7 @@
   "node recovered alert": "节点恢复",
   "deployment failed alert": "部署失败",
   "deployment recovered alert": "部署恢复",
+  "access denied alert": "非法访问（仅全局收件人，共用冷却时间）",
   "automation failed alert": "自动化运行失败",
   "delivery history": "投递记录",
   "latest 30 deliveries": "最近 30 条",

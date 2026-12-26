@@ -1,6 +1,11 @@
 package autostart
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/danieldin95/lightstar/pkg/service"
+)
 
 func TestShouldStart(t *testing.T) {
 	cases := []struct {
@@ -23,5 +28,20 @@ func TestShouldStart(t *testing.T) {
 					c.seeded, c.saved, c.current, got, c.want)
 			}
 		})
+	}
+}
+
+func TestAuditedStart(t *testing.T) {
+	old := service.SERVICE.History
+	defer func() { service.SERVICE.History = old }()
+	service.SERVICE.History = &service.History{}
+	for _, err := range []error{nil, errors.New("unavailable")} {
+		if got := auditedStart("instance", "vm", func() error { return err }); got != err {
+			t.Fatal(got)
+		}
+	}
+	rows, n := service.SERVICE.History.Query(service.HistoryFilter{Action: "instance.autostart.start", Limit: -1})
+	if n != 2 || rows[0].Status != 500 || rows[1].Status != 200 || rows[1].Target != "vm" {
+		t.Fatal(rows)
 	}
 }

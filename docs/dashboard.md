@@ -950,8 +950,16 @@ The **Email Alerts** button in the Cluster toolbar opens the manager-wide
 **Email sending settings**. Administrators configure the SMTP server, port,
 connection security (STARTTLS, TLS or none), username, password, sender,
 global recipients and Dashboard URL, then select which events may send mail:
-node unreachable, node recovered, deployment failed, deployment recovered and
-automation run failed.
+node unreachable, node recovered, deployment failed, deployment recovered,
+automation run failed and access denied.
+
+**Access denied** (`security.access_denied`) goes only to global recipients.
+Select it after an upgrade if you already saved an event list. The first denial
+triggers a notification. All IPs, accounts and paths share one cooldown per
+manager process (30 minutes by default). The next denial after cooldown reports
+the number suppressed. Restarts restore the cooldown from delivery history and
+reset the counter. Login redirects and 404s stay in the audit log. Emails include
+the peer IP, audit action and status code. See the audit log for details.
 
 **Test recipient** defaults to the global recipients and can select any user
 with a configured receiving email; when a user is selected, the test goes only

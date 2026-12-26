@@ -505,7 +505,7 @@ func (c *commands) audit(args []string) int {
 		_ = writer.Write([]string{
 			item.User, item.Date, item.Client, item.Action,
 			item.Method, item.Url, item.Target,
-			strconv.Itoa(item.Status), item.Result, item.TokenOwner, item.TokenId,
+			strconv.Itoa(item.Status), item.ResultText(), item.TokenOwner, item.TokenId,
 		})
 	}
 	writer.Flush()

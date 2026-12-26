@@ -609,3 +609,80 @@ func TestQueuedHistoryIsMarkedFailedOnRestart(t *testing.T) {
 		t.Fatalf("reloaded record = %+v", records)
 	}
 }
+
+func TestAccessDeniedGlobalCooldown(t *testing.T) {
+	server := newFakeSMTP(t)
+	dir := t.TempDir()
+	m, err := newManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	settings := smtpSettings(server)
+	settings.CooldownMinutes = 10
+	if _, err = m.UpdateSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.UpdateUserSettings("guest", UserSettings{Enabled: true, Email: "guest@example.test", Events: []string{EventAccessDenied}}); err == nil {
+		t.Fatal("guest subscribed to security mail")
+	}
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	var wg sync.WaitGroup
+	for i := range 100 {
+		wg.Go(func() {
+			if i%2 == 0 {
+				m.notifyAccessDenied("auth.login", "192.0.2."+strconv.Itoa(i)+":5000", 401)
+			} else {
+				m.notifyAccessDenied("access.denied", "[2001:db8::1]:5001", 403)
+			}
+		})
+	}
+	wg.Wait()
+	server.next(t)
+	records := waitDeliveryStatus(t, m, 1)
+	if len(records) != 1 || records[0].Audience != "global" || records[0].Type != EventAccessDenied {
+		t.Fatalf("unexpected mail: %+v", records)
+	}
+	now = now.Add(10 * time.Minute)
+	m.notifyAccessDenied("access.rate_limited", "[2001:db8::1]:5002", 429)
+	server.next(t)
+	records = waitDeliveryStatus(t, m, 2)
+	if len(records) != 2 || !strings.Contains(records[0].Message, "suppressed during cooldown: 99") || !strings.Contains(records[0].Message, "Source IP: 2001:db8::1") {
+		t.Fatal(records)
+	}
+	m.Close()
+	restarted, err := newManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	restarted.now = func() time.Time { return now.Add(time.Minute) }
+	restarted.notifyAccessDenied("auth.login", "192.0.2.1:123", 401)
+	if restarted.historyCount() != 2 {
+		t.Fatal("restart bypassed cooldown")
+	}
+}
+
+func TestAccessDeniedSettings(t *testing.T) {
+	server := newFakeSMTP(t)
+	m, err := newManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	settings := smtpSettings(server)
+	for _, event := range []string{EventNodeUnreachable, EventAccessDenied} {
+		settings.Events = []string{event}
+		if event == EventAccessDenied {
+			settings.Recipients = nil
+		}
+		if _, err := m.UpdateSettings(settings); err != nil {
+			t.Fatal(err)
+		}
+		m.notifyAccessDenied("access.denied", "192.0.2.1:123", 403)
+		if m.historyCount() != 0 {
+			t.Fatal("unexpected security mail")
+		}
+	}
+}

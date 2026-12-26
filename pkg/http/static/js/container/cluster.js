@@ -1817,6 +1817,11 @@ export class Cluster extends Container {
                                                    value="automation.failed" data-alert-event>
                                             <span>{{'automation failed alert' | i}}</span>
                                         </label></div>
+                                        <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
+                                            <input id="alert-event-access-denied" type="checkbox"
+                                                   value="security.access_denied" data-alert-event>
+                                            <span>{{'access denied alert' | i}}</span>
+                                        </label></div>
                                     </div>
                                 </fieldset>
                             </div>

@@ -145,6 +145,10 @@ func (w WsGraphics) Handle(ws *websocket.Conn) {
 	proxy(ws, conn)
 }
 
+func auditTunnel(r *http.Request, user schema.User, action, target string, status int) {
+	api.RequestService(r).History.Add(auditWSRecord(r, user, user.Name != "", action, "", auditResult(target), http.StatusText(status), status))
+}
+
 type WsTcp struct {
 }
 
@@ -157,13 +161,15 @@ func (t WsTcp) Local(host string, ws *websocket.Conn) {
 	ws.PayloadType = websocket.BinaryFrame
 	r := ws.Request()
 	target := api.GetQueryOne(r, "target")
+	user, _ := api.GetUser(r)
 	conn, err := net.Dial("tcp", target)
 	if err != nil {
+		auditTunnel(r, user, "tcp.open", target, http.StatusBadGateway)
 		libstar.Error("WsTcp.Local %s", err)
 		return
 	}
 	defer conn.Close()
-	user, _ := api.GetUser(r)
+	auditTunnel(r, user, "tcp.open", target, http.StatusSwitchingProtocols)
 	libstar.Debug("WsTcp.Local with %s", user.Name)
 	proxy(ws, conn)
 }
@@ -182,29 +188,35 @@ func (w WsProxy) Router(router *mux.Router) {
 func (w WsProxy) Handle(ws *websocket.Conn) {
 	defer ws.Close()
 	target, _ := api.GetArg(ws.Request(), "target")
+	user, ok := api.GetUser(ws.Request())
+	audit := func(status int) { auditTunnel(ws.Request(), user, "ssh.open", target, status) }
 	if target == "" {
+		audit(http.StatusBadRequest)
 		libstar.Error("WsProxy.Handle target notFound.")
 		return
 	}
 	// WebSSH and other browsers reach this endpoint with a session cookie.
 	// Only guest addresses the user can access may be tunnelled, otherwise an
 	// authenticated user could proxy to arbitrary hosts.
-	user, ok := api.GetUser(ws.Request())
 	if !ok {
+		audit(http.StatusUnauthorized)
 		libstar.Warn("WsProxy.Handle unauthenticated target %s", target)
 		return
 	}
 	host, _, err := net.SplitHostPort(target)
 	if err != nil || !api.AuthorizeSSHHost(user, host) {
+		audit(http.StatusForbidden)
 		libstar.Warn("WsProxy.Handle denied %s for %s", target, user.Name)
 		return
 	}
 	conn, err := net.Dial("tcp", target)
 	if err != nil {
+		audit(http.StatusBadGateway)
 		libstar.Error("WsProxy.Handle %s", err)
 		return
 	}
 	defer conn.Close()
+	audit(http.StatusSwitchingProtocols)
 	libstar.Debug("WsProxy.Handle %s", target)
 	wait := libstar.NewWaitOne(2)
 	go func() {

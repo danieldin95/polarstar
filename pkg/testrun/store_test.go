@@ -309,3 +309,31 @@ func TestScheduleSummaryLatest(t *testing.T) {
 		t.Fatalf("unexpected latest run summary: %+v", got)
 	}
 }
+
+func TestDueWithSkipped(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	target := Target{Node: "a", UUID: "vm"}
+	plan := Plan{Enabled: true, Calendar: Calendar{Period: "hourly", Zone: "UTC"}}
+	if err := s.Set(target, &plan, now); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.DueWithSkipped(now.Add(61 * time.Minute))
+	if err != nil || len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != "missed" {
+		t.Fatal(runs, err)
+	}
+	manual, err := s.Manual(target, Actor{}, now.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err = s.DueWithSkipped(now.Add(2 * time.Hour))
+	if err != nil || len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != "busy "+manual.ID {
+		t.Fatal(runs, err)
+	}
+	if pending := s.Pending(); len(pending) != 1 || pending[0].ID != manual.ID {
+		t.Fatal(pending)
+	}
+}

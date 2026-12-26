@@ -1,5 +1,7 @@
 package schema
 
+import "fmt"
+
 // History is one audited operation. Older records only carry the first six
 // fields; the audit fields are optional so existing history.json files load
 // unchanged.
@@ -10,6 +12,12 @@ type History struct {
 	Client string `json:"client"`
 	Url    string `json:"url"`
 	Result string `json:"result"`
+
+	// Only repeated denials carry aggregate fields. Date, Client and
+	// RequestId always describe the latest request.
+	Count          int    `json:"count,omitempty"`
+	FirstSeen      string `json:"firstSeen,omitempty"`
+	FirstRequestId string `json:"firstRequestId,omitempty"`
 
 	// Token-authenticated actions keep the legacy token:<name> user label.
 	// Only the verified owner and public ID identify a specific credential.
@@ -30,4 +38,12 @@ type History struct {
 type ListHistory struct {
 	List
 	Items []History `json:"items"`
+}
+
+// ResultText keeps the existing CSV column layout for both audit exports.
+func (h History) ResultText() string {
+	if h.Count < 2 {
+		return h.Result
+	}
+	return fmt.Sprintf("×%d %s [%s – %s]", h.Count, h.Result, h.FirstSeen, h.Date)
 }

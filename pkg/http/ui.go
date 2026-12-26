@@ -133,10 +133,12 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 		if ok {
 			token, err := service.NewToken()
 			if err != nil {
+				auditAccess(user, r, http.StatusInternalServerError, "auth.login", user.Name, "cannot create session")
 				http.Error(w, "cannot create session", http.StatusInternalServerError)
 				return
 			}
 			if err := api.ClearSession(w, r); err != nil {
+				auditAccess(user, r, http.StatusInternalServerError, "auth.login", user.Name, "cannot revoke session")
 				http.Error(w, "cannot revoke session", http.StatusInternalServerError)
 				return
 			}
@@ -155,6 +157,7 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 			api.RequestService(r).Session.Add(sess)
 			if err := api.RequestService(r).Session.Save(); err != nil {
 				api.RequestService(r).Session.Del(sess.Uuid)
+				auditAccess(user, r, http.StatusInternalServerError, "auth.login", user.Name, "cannot save session")
 				http.Error(w, "cannot save session", http.StatusInternalServerError)
 				return
 			}
@@ -180,7 +183,7 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 			data.Error = "Invalid username or password."
 		}
 		api.RequestService(r).History.Add(&schema.History{
-			User:   name,
+			User:   auditResult(name),
 			Date:   time.Now().Format(time.RFC3339),
 			Method: r.Method,
 			Url:    r.URL.Path,
@@ -188,25 +191,18 @@ func loginPage(w http.ResponseWriter, r *http.Request, manager bool) {
 			Result: "invalid credentials",
 			Status: http.StatusUnauthorized,
 			Action: "auth.login",
-			Target: name,
+			Target: auditResult(name),
 		})
 	}
 	if r.Method == http.MethodGet {
-		if user, ok := api.GetUser(r); ok {
-			api.RequestService(r).History.Add(auditWithActor(user, schema.History{
-				Date:   time.Now().Format(time.RFC3339),
-				Method: r.Method,
-				Url:    r.URL.Path,
-				Client: r.RemoteAddr,
-				Result: "success",
-				Status: http.StatusOK,
-				Action: "auth.logout",
-				Target: user.Name,
-			}))
-		}
+		user, ok := api.GetUser(r)
 		if err := api.ClearSession(w, r); err != nil {
+			auditAccess(user, r, http.StatusInternalServerError, "auth.logout", user.Name, "cannot revoke session")
 			http.Error(w, "cannot revoke session", http.StatusInternalServerError)
 			return
+		}
+		if ok {
+			auditAccess(user, r, http.StatusOK, "auth.logout", user.Name, "success")
 		}
 	}
 	templateFile := "ui/login.html"

@@ -109,7 +109,7 @@ export class AuditRailWid extends Widget {
 
     compactItem(record) {
         const method = String(record.method || "").toUpperCase();
-        const result = String(record.result || "").trim();
+        const result = AuditApi.resultText(record).trim();
         const status = record.status == null || record.status === "" ? "" : String(record.status);
         const failed = (Number(record.status) >= 400) || this.failed(result);
         const title = this.compactTitle(record, method, status, result);
@@ -273,7 +273,7 @@ export class AuditRailWid extends Widget {
 
     showDetail(record, trigger) {
         const method = String(record.method || "").toUpperCase();
-        const result = String(record.result || "").trim();
+        const result = AuditApi.resultText(record).trim();
         const status = record.status == null || record.status === "" ? "" : String(record.status);
         const failed = (Number(record.status) >= 400) || this.failed(result);
         const modal = this.ensureDetailModal();

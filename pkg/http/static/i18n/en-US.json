@@ -1739,6 +1739,7 @@
   "node recovered alert": "Node recovered",
   "deployment failed alert": "Deployment failed",
   "deployment recovered alert": "Deployment recovered",
+  "access denied alert": "Access denied (global recipients only, shared cooldown)",
   "automation failed alert": "Automation run failed",
   "delivery history": "Delivery history",
   "latest 30 deliveries": "Latest 30 deliveries",

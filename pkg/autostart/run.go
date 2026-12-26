@@ -11,6 +11,7 @@ import (
 	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/network"
 	"github.com/danieldin95/lightstar/pkg/schema"
+	"github.com/danieldin95/lightstar/pkg/service"
 	"github.com/danieldin95/lightstar/pkg/storage"
 )
 
@@ -247,7 +248,7 @@ func startDatastores(p *progress) error {
 			if err != nil || active {
 				return err
 			}
-			return pool.Start()
+			return auditedStart("datastore", pool.Name, pool.Start)
 		})
 		if err != nil {
 			failures = append(failures, fmt.Errorf("datastore %s: %w", pool.Name, err))
@@ -272,7 +273,7 @@ func startNetworks(p *progress) error {
 			if err != nil || active {
 				return err
 			}
-			return obj.Create()
+			return auditedStart("network", name, obj.Create)
 		})
 		if err != nil {
 			failures = append(failures, fmt.Errorf("network %s: %w", name, err))
@@ -297,11 +298,23 @@ func startGuests(p *progress) error {
 			if err != nil || active {
 				return err
 			}
-			return dom.Create()
+			return auditedStart("instance", name, dom.Create)
 		})
 		if err != nil {
 			failures = append(failures, fmt.Errorf("guest %s: %w", name, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// Record actual start attempts only. Already active resources need no action.
+func auditedStart(kind, name string, start func() error) error {
+	err := start()
+	h := &schema.History{User: "system", Method: "SYSTEM", Client: "autostart", Node: "localhost",
+		Date: time.Now().Format(time.RFC3339), Action: kind + ".autostart.start", Target: name, Status: 200, Result: "started"}
+	if err != nil {
+		h.Status, h.Result = 500, "failed"
+	}
+	service.SERVICE.History.Add(h)
+	return err
 }

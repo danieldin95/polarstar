@@ -17,6 +17,9 @@ func TestAuditRequest(t *testing.T) {
 		action, target string
 	}{
 		{"POST", "/api/user", "user.create", ""},
+		{"PUT", "/api/v1/cluster/environments/start/bootstrap/schedule", "bootstrap.schedule.update", "start"},
+		{"DELETE", "/api/v1/cluster/environments/demo/bootstrap/schedule", "bootstrap.schedule.delete", "demo"},
+		{"POST", "/api/v1/cluster/bootstrap/schedules", "bootstrap.schedule.create", ""},
 		{"PUT", "/api/user/alice", "user.update", "alice"},
 		{"PUT", "/api/user/alice/password", "user.password", "alice"},
 		{"DELETE", "/api/user/alice", "user.delete", "alice"},

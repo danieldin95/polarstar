@@ -273,7 +273,7 @@ func (a Audit) exportRows(records []schema.History) [][]string {
 			// string field passes through csvSafe.
 			row = append(row, csvSafe(record.Node), csvSafe(record.RequestId))
 		}
-		row = append(row, strconv.Itoa(record.Status), csvSafe(record.Result), csvSafe(record.Client),
+		row = append(row, strconv.Itoa(record.Status), csvSafe(record.ResultText()), csvSafe(record.Client),
 			csvSafe(record.TokenOwner), csvSafe(record.TokenId))
 		rows = append(rows, row)
 	}

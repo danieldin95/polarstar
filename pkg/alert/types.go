@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	EventAccessDenied         = "security.access_denied"
 	EventNodeUnreachable      = "node.unreachable"
 	EventNodeRecovered        = "node.recovered"
 	EventDeploymentFailed     = "deployment.failed"
@@ -42,6 +43,7 @@ func invalidSettingsf(format string, args ...any) error {
 }
 
 var allEvents = []string{
+	EventAccessDenied,
 	EventNodeUnreachable,
 	EventNodeRecovered,
 	EventDeploymentFailed,
@@ -250,7 +252,7 @@ func validateUserSettings(s UserSettings) (UserSettings, error) {
 		}
 	}
 	for _, event := range s.Events {
-		if !slices.Contains(allEvents, event) {
+		if event == EventAccessDenied || !slices.Contains(allEvents, event) {
 			return s, fmt.Errorf("%w: unknown user alert event %q", ErrInvalidUserSettings, event)
 		}
 	}

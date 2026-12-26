@@ -489,6 +489,12 @@ func (s *Store) ManualAll(targets []Target, a Actor, now time.Time) ([]Run, erro
 
 // Due commits each run ID and the next firing together before dispatch.
 func (s *Store) Due(now time.Time) ([]Run, error) {
+	runs, err := s.DueWithSkipped(now)
+	return slices.DeleteFunc(runs, func(r Run) bool { return r.State != "running" }), err
+}
+
+// DueWithSkipped also returns persisted missed and busy runs for auditing.
+func (s *Store) DueWithSkipped(now time.Time) ([]Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Run
@@ -509,9 +515,7 @@ func (s *Store) Due(now time.Time) ([]Run, error) {
 		p.NextAt = n
 		next.Plans[key] = p
 		r := create(&next, p.Target, p.Actor, "scheduled", at, now)
-		if r.State == "running" {
-			out = append(out, r)
-		}
+		out = append(out, r)
 	}
 	if next.Plans != nil {
 		if err := s.save(next); err != nil {
