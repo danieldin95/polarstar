@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/alert"
 	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
 )
@@ -224,6 +225,7 @@ func (e *ClusterEnvironments) updateLocked(record *schema.ClusterEnvironmentReco
 		*record = old
 		return err
 	}
+	alert.NotifyDeploymentTransition(next.Name, schema.NormalizeOwner(next.Owner), old.State, next.State, next.Error)
 	return nil
 }
 

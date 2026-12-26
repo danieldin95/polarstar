@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/alert"
 	"github.com/danieldin95/lightstar/pkg/http/api"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
@@ -90,6 +91,42 @@ func TestClusterServerRoutes(t *testing.T) {
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusMovedPermanently && w.Code != http.StatusFound {
 		t.Fatalf("GET /ui = %d, want a redirect to /ui/login", w.Code)
+	}
+}
+
+func TestGuestCanManageOwnAlertSubscription(t *testing.T) {
+	authFixture(t)
+	if err := service.SERVICE.Users.Add(&schema.User{
+		Name: "bob", Type: "guest", Password: "bob-secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := alert.Init(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(alert.Close)
+	server := NewClusterServer("", "static", "")
+	server.LoadClusterRouter()
+
+	call := func(method, target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.SetBasicAuth("bob", "bob-secret")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		server.Router().ServeHTTP(w, req)
+		return w
+	}
+	body := `{"email":"bob@example.test","enabled":true,"events":["deployment.failed"]}`
+	if w := call(http.MethodPut, "/api/v1/cluster/alerts/subscription", body); w.Code != http.StatusOK {
+		t.Fatalf("guest alert subscription PUT = %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodGet, "/api/v1/cluster/alerts/subscription", ""); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"email":"bob@example.test"`) {
+		t.Fatalf("guest alert subscription GET = %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodPut, "/api/v1/cluster/alerts/settings", body); w.Code != http.StatusForbidden {
+		t.Fatalf("guest global alert settings PUT = %d %s", w.Code, w.Body.String())
 	}
 }
 

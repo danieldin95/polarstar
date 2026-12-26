@@ -1519,11 +1519,16 @@ try {
             $('#tokenOwner').length === 1 && $('#tokenOwner option').length === 2 &&
             $('#tokenOwner').val() === 'admin' && $('#tokenOwner').prop('disabled') === false`);
         await check('token create dialog only offers node permission groups', `
-            $('#users-content #createDialogModal input[name="scopes"]').map((_, el) => el.value).get().join(',') ===
+            $('#users-content #createDialogModal input[data-token-choice][value!=""]').map((_, el) => el.value).get().join(',') ===
                 'instance-read,instance-write,catalog-read,catalog-write,node-service' &&
-            $('#users-content #createDialogModal input[name="scopes"]:checked').length === 1 &&
+            $('#users-content #createDialogModal input[data-token-choice][value!=""]:checked').length === 1 &&
             $('#users-content #createDialogModal input[value="instance-write"]').prop('checked') === true &&
             $('#users-content #createDialogModal input[value="catalog-read"]').prop('checked') === false`);
+        await evaluate("$('#tokenGroup-instance-read').click(); $('#tokenGroup-catalog-read').click(); $('#tokenGroup-catalog-write').click()");
+        await check('node permission levels are exclusive per category', `
+            $('#tokenGroup-instance-read').is(':checked') && !$('#tokenGroup-instance-write').is(':checked') &&
+            !$('#tokenGroup-catalog-read').is(':checked') && $('#tokenGroup-catalog-write').is(':checked') &&
+            $('#tokenGroup-admin').length === 0`);
         await click('#users-content #createDialogModal [name=cancel-btn]');
         await waitFor("!$('#users-content #createDialogModal').hasClass('show') && !$('#users-content #createDialogModal').data('bs.modal')._isTransitioning");
 
@@ -1539,7 +1544,7 @@ try {
         await waitFor("$('#users-content #createDialogModal').hasClass('show') && !$('#users-content #createDialogModal').data('bs.modal')._isTransitioning");
         await check('token create dialog locks the filtered owner', `
             $('#tokenOwner').val() === 'bob' && $('#tokenOwner').prop('disabled') === true &&
-            $('#users-content #createDialogModal input[name="scopes"]').length === 5 &&
+            $('#users-content #createDialogModal input[data-token-choice][value!=""]').length === 5 &&
             $('#tokenGroup-env-automation').length === 0`);
         await evaluate("$('#tokenName').val('bob-ui'); $('#users-content #createDialogModal [name=finish-btn]').click()");
         await waitFor("window.usersPage.tokenPage.items.some(item => item.name === 'bob-ui') && $('#tokenRevealModal').hasClass('show')");

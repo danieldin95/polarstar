@@ -263,17 +263,17 @@ lets the token manage its own account's Codex/DeepSeek auth (as does
 session or an admin-role token with the `admin` scope. The node API rejects these manager
 presets and their scopes. PolarStar rejects node presets and scopes.
 
-When the token owner is a **guest** account, the create dialog hides **Cluster ·
-read/write** (`cluster-write`) and clears it if it was checked: guest-owned
-tokens may hold only **Cluster · read only**, **Environment automation** and
+When the token owner is a **guest**, the dialog hides and clears both
+**Cluster · read/write** and **Administrator · full access**. Guest tokens may hold only **Cluster · read only**, **Environment automation** and
 **Owner resources · read/write**, or fine scopes within their union. The
 manager API rejects guest-owned `cluster-write`/`cluster:rw` and `admin` scopes
 with 422 `invalid_token`, and guest tokens issued before this rule that carry
 them are rejected when they authenticate. Tokens owned by an administrator are
 unaffected.
 
-The create dialog offers one checkbox per group and defaults to
-`instance-write`; the token list and detail dialog show the groups as badges
+On a node, choose None, Read only or Read/write separately for guest instances
+and for catalog and deploy keys. Guest instances default to `instance-write`.
+Node service is a separate checkbox. The token list and detail dialog show the groups as badges
 plus the expanded scopes the token stores. Fine scopes can still be passed
 to the API directly, and a token created that way reports every group whose
 complete scope set it holds.
@@ -934,6 +934,47 @@ sequentially with a `succeeded/failed` summary.
 Upgrade legacy nodes and use **Edit** to replace Basic credentials with an admin token. A
 read-only session sees the same registry without **Add node**, the selection
 column, the batch bar, the actions column or any lifecycle entry.
+
+### Email sending and personal receiving
+
+The **Email Alerts** button in the Cluster toolbar opens the manager-wide
+**Email sending settings**. Administrators configure the SMTP server, port,
+connection security (STARTTLS, TLS or none), username, password, sender,
+global recipients and Dashboard URL, then select which events may send mail:
+node unreachable, node recovered, deployment failed, deployment recovered and
+automation run failed.
+
+**Test recipient** defaults to the global recipients and can select any user
+with a configured receiving email; when a user is selected, the test goes only
+to that user's personal receiving address. After saving, **Send test email**
+saves the form and synchronously verifies SMTP delivery. **Delivery history**
+shows the latest 30 attempts with time, subject, resource, status, attempt count
+and failure reason. The SMTP password is
+write-only: the API reports only `passwordSet` and the manager encrypts the
+stored value with AES-GCM. Saving with a blank password preserves the existing
+credential; select **Clear the saved password** to remove it.
+
+The **Email receiving** card also lets an administrator select a guest user,
+enter their email and enable delivery. Saving with delivery enabled replaces
+the guest's subscriptions with deployment failures, deployment recoveries and
+automation failures for their own resources. The test-recipient list refreshes immediately.
+
+Every account, including guests, can open **My email alerts** from the account
+menu to configure its own receiving email, enable switch and subscribed events.
+Personal receiving settings contain no SMTP credentials and are separate from
+the administrator's sending settings. Node unreachable/recovered events go to
+personal accounts subscribed to those events; deployment and automation alerts
+go only to the owning account's subscribed address, so other users do not see
+their resource details. Global recipients continue to receive mail according
+to the administrator's event selection. Duplicate addresses are delivered once.
+
+Delivery runs asynchronously through one queue with three attempts (retries
+after 2 and 10 seconds). Node alerts fire only when a node enters **Unreachable**
+and resolve when it later becomes **Ready**; repeated probes do not send a mail
+every 30 seconds, and duplicate node incidents observe the configured 30-minute
+cooldown by default. Deployment alerts fire on transitions into `failed` or
+`partial`, resolve on `ready`, and notify again when a retry fails. Automation
+runs send mail when they end in `failed`, `error`, `timeout` or `unknown`.
 
 ### Guests page
 
@@ -1742,8 +1783,15 @@ to preserve the limits or send `"quota":{}` to clear them.
 The **Access Tokens** tab (`#/users?tab=tokens`, optionally `&user=<name>`)
 lists manager tokens with name, owner, permission groups, creation and expiry
 time, opens a read-only detail dialog on a row click, and revokes tokens from
-the row action. **Create Access Token** uses the same permission-group dialog,
-but only the manager presets are offered:
+the row action. In **Create Access Token**, choose None, Read only or Read/write
+for cluster access. Environment automation and Owner resources can be selected
+independently. Select at least one permission to create a token.
+
+For an administrator owner, selecting **Administrator · full access** clears the
+other choices and submits only the `admin` scope. This allows user and token
+management. Existing tokens keep their permissions. Issue a new token to change access.
+
+The manager offers the following presets.
 
 | Group | Expands to |
 | --- | --- |

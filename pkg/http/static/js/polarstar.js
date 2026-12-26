@@ -29,6 +29,7 @@ import {AccessTokens} from "./container/access-tokens.js";
 import {initPolarStarMenu, restorePolarStarMenu} from "./widget/polarstar-menu.js";
 import {bindRowActionMenus} from "./widget/common/rowactions.js";
 import {initMyQuota} from "./widget/user/quota.js";
+import {initUserEmailAlerts} from "./widget/user/emailalerts.js";
 import {ChangePasswordWid} from "./widget/user/changepassword.js";
 
 const PAGES = {
@@ -433,6 +434,7 @@ $(function () {
         I18N.bindLanguageSwitch($("#polarstar-language"));
         initPasswordChange();
         initMyQuota();
+        initUserEmailAlerts();
         $("#polarstar-show-about").on("click", () => $("#polarstar-about").modal("show"));
         $("#polarstar-about").on("hidden.bs.modal", () => $("#polarstar-user").trigger("focus"));
         renderSidebarUser();

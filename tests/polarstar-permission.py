@@ -29,6 +29,7 @@ Other environment:
   POLARSTAR_NODE=node-250                 target node for resources
   POLARSTAR_TEST_IMAGE=jammy              public image for the temporary template
                                           (default: auto-select on the target node)
+  POLARSTAR_TEST_BRIDGE=virbr1             existing bridge for the disposable guest (default: node default)
   POLARSTAR_AREAS=admin,guest,groups,owner  subset of areas to run
   POLARSTAR_SKIP_INSTANCE=1               skip the disposable guest owner cases
   POLARSTAR_INSECURE=0                    verify TLS (default 1: self-signed lab certs)
@@ -389,7 +390,7 @@ class Suite:
         self.check(A, "admin lists cluster instances", "GET", "/api/v1/cluster/instances?limit=500&fresh=true", "admin", 200)
         self.check(A, "admin reads node service token metadata", "GET",
                    "/api/v1/nodes/%s/token" % self.node, "admin", 200,
-                   predicate=lambda r: (bool((r.json or {}).get("scopes")) and "lst_" not in r.text,
+                   predicate=lambda r: ("admin" in ((r.json or {}).get("scopes") or []) and "lst_" not in r.text,
                                         "scopes=%s" % len((r.json or {}).get("scopes") or [])))
         self.check(A, "admin proxies node federation facts", "GET",
                    "/api/v1/nodes/%s/proxy/api/v1/node/facts" % self.node, "admin", 200)
@@ -404,13 +405,14 @@ class Suite:
         for kind in ("instance", "network", "datastore", "hyper"):
             self.check(A, "admin proxies node legacy %s via the service token" % kind, "GET",
                        "/api/v1/nodes/%s/proxy/api/%s" % (self.node, kind), "admin", 200)
-        # Node user/audit legacy paths need admin scope, which the node service
-        # token does not carry; the proxy must not be an admin bypass.
+        # CheckNodeAdmin requires an admin credential on registered nodes.
+        # Only a manager admin may use it to read node users or audit records.
         for kind in ("user", "audit"):
-            self.check(A, "admin proxy to node legacy %s is denied for the service token" % kind, "GET",
-                       "/api/v1/nodes/%s/proxy/api/%s" % (self.node, kind), "admin", 502,
-                       predicate=lambda r: ((r.json or {}).get("error", {}).get("code") == "node_auth",
-                                            "code=%s" % (r.json or {}).get("error", {}).get("code")))
+            path = "/api/v1/nodes/%s/proxy/api/%s" % (self.node, kind)
+            self.check(A, "administrator can read node %s through the proxy" % kind,
+                       "GET", path, "admin", 200, sensitive=True)
+            self.check(A, "cluster-read cannot inherit node admin access to %s" % kind,
+                       "GET", path, "admin_cr", 403, sensitive=True)
 
     # -- guest area --------------------------------------------------------
     def area_guest(self):
@@ -603,11 +605,8 @@ class Suite:
                    "/api/v1/nodes/%s" % self.node, bob_sess, 200 if visible else 404)
         self.check(G, "guest node facts follow the node visibility filter", "GET",
                    "/api/v1/nodes/%s/facts" % self.node, bob_sess, 200 if visible else 404)
-        if not visible:
-            self.check(G, "hidden node service-token metadata is not readable by a guest", "GET",
-                       "/api/v1/nodes/%s/token" % self.node, bob_sess, (403, 404))
-        else:
-            self.skip(G, "hidden node service-token metadata", "node is visible to this guest")
+        self.check(G, "guest cannot read node service-token metadata even on visible nodes", "GET",
+                   "/api/v1/nodes/%s/token" % self.node, bob_sess, (403, 404), sensitive=True)
 
     # -- permission groups area -------------------------------------------
     def area_groups(self):
@@ -813,12 +812,10 @@ class Suite:
                        "code=%s" % (r.json or {}).get("error", {}).get("code")), sensitive=True)
 
         # owner-admin is owner-scoped and lacks cluster/env/datastore-admin access.
-        admin_private_secret = ""
-        for item in self.admin_list("secrets"):
-            if isinstance(item, dict) and (item.get("owner") or "admin") not in (u_bob, u_carol) and \
-                    not item.get("public"):
-                admin_private_secret = str(item.get("name", ""))
-                break
+        admin_private_secret = next((
+            item["name"] for item in self.admin_list("secrets")
+            if item.get("node") == self.node and (item.get("owner") or "admin") == "admin"
+            and not item.get("public") and item.get("name")), "")
         paths("bob_oa", [
             ("owner-admin reads nodes", "GET", "/api/v1/nodes", 200, None),
             ("owner-admin reads cluster instances", "GET", "/api/v1/cluster/instances?limit=500&fresh=true", 200, None),
@@ -875,7 +872,8 @@ class Suite:
                    predicate=lambda r: (self.node in r.names(), "nodes=%s" % ",".join(r.names())))
         self.check(P, "cluster-read sees admin-owned secrets", "GET", "/api/v1/cluster/secrets?limit=500&fresh=true",
                    "admin_cr", 200,
-                   predicate=lambda r: (bool(admin_private_secret) and admin_private_secret in r.names(),
+                   predicate=lambda r: (bool(admin_private_secret) and
+                                        "%s:%s" % (self.node, admin_private_secret) in r.pairs(),
                                         "secrets=%d" % len(r.items())))
         self.check(P, "cluster-read token sees no nodes for its guest owner", "GET", "/api/v1/nodes",
                    "bob_cr", 200,
@@ -1335,10 +1333,13 @@ class Suite:
         if not self.created["image"]:
             self.skip(O, "template owner cases", "no public image on the target node (set POLARSTAR_TEST_IMAGE)")
         else:
+            template = {"name": tpl, "image": self.created["image"], "osFamily": "linux",
+                        "defaultUser": "root", "defaultCpu": 1, "defaultMem": 512}
+            bridge = os.environ.get("POLARSTAR_TEST_BRIDGE", "").strip()
+            if bridge:
+                template["interfaces"] = [{"source": bridge, "model": "virtio"}]
             created_tpl = self.check(O, "owner-admin bob creates a temp template via the node proxy", "POST",
-                                     proxy + "/api/v1/template", "bob_oa", 201,
-                                     body={"name": tpl, "image": self.created["image"], "osFamily": "linux",
-                                           "defaultUser": "root", "defaultCpu": 1, "defaultMem": 512})
+                                     proxy + "/api/v1/template", "bob_oa", 201, body=template)
             if created_tpl.status == 201:
                 self.created["template"] = tpl
             self.check(O, "manager records bob as the template owner (private)", "GET",
@@ -1409,12 +1410,25 @@ class Suite:
                                              ("admin_cr", "admin-owned cluster-read", False)):
                     self.check(O, "%s %s the private guest" % (who, "sees" if expected else "does not see"),
                                "GET", detail, actor, 200 if expected else 404)
+                # fresh=true bypasses the manager cache. The node still caches
+                # inventory for two seconds. Confirm the new UUID has reached
+                # the admin list before testing each principal's visibility.
+                inventory = "/api/v1/cluster/instances?limit=500&fresh=true"
+                deadline = time.monotonic() + 5
+                while True:
+                    snapshot = self.request("GET", inventory)
+                    present = any(i.get("uuid") == uuid for i in snapshot.items())
+                    if present or snapshot.status != 200 or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.25)
+                self.local(O, "admin inventory includes the new private guest", present,
+                           "status=%s present=%s" % (snapshot.status, present))
                 for actor, who, expected in (("bob_oa", "owner-admin bob", True),
                                              ("carol_oa", "owner-admin carol", False),
                                              ("bob_sess", "password guest bob", True),
                                              ("carol_sess", "password guest carol", False)):
                     self.check(O, "%s %s the private guest in the list" % (who, "sees" if expected else "does not see"),
-                               "GET", "/api/v1/cluster/instances?limit=500&fresh=true", actor, 200,
+                               "GET", inventory, actor, 200,
                                predicate=lambda r, expected=expected: (
                                    any(i.get("uuid") == uuid for i in r.items()) == expected,
                                    "present=%s" % any(i.get("uuid") == uuid for i in r.items())))

@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/alert"
 	"github.com/danieldin95/lightstar/pkg/http"
 	"github.com/danieldin95/lightstar/pkg/http/api"
 	"github.com/danieldin95/lightstar/pkg/libstar"
@@ -64,6 +65,9 @@ func main() {
 	if err := service.SERVICE.Load(*conf); err != nil {
 		libstar.Error("load configuration: %v", err)
 		os.Exit(1)
+	}
+	if err := alert.Init(service.SERVICE.Cluster.Dir + "/alerts"); err != nil {
+		libstar.Warn("alert email notifications disabled: %v", err)
 	}
 	// Cluster task records (ct-) survive a manager restart so the UI can show
 	// interrupted operations instead of losing them.

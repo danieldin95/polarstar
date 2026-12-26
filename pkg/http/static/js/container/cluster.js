@@ -167,6 +167,7 @@ export class Cluster extends Container {
         this.removeNodes = [];
         this.confirmNodeName = "";
         this.confirmNodes = [];
+        this.alertUsers = [];
         // Any in-flight refresh older than this sequence number is discarded.
         this.seq = 0;
 
@@ -186,6 +187,19 @@ export class Cluster extends Container {
 
         $(this.id("#refresh")).off("click").on("click", () => this.refresh());
         $(this.id("#add-node")).off("click").on("click", () => this.openAddNode());
+        $(this.id("#alert-settings")).off("click").on("click", () => this.openAlertSettings());
+        $(this.id("#alert-settings-save")).off("click").on("click", () => this.saveAlertSettings(false));
+        $(this.id("#alert-settings-test")).off("click").on("click", () => this.saveAlertSettings(true));
+        $(this.id("#alert-smtp-password")).off("input.polarstar").on("input.polarstar", (e) => {
+            if (String($(e.currentTarget).val() || "") !== "") {
+                $(this.id("#alert-clear-password")).prop("checked", false);
+            }
+        });
+        $(this.id("#alert-user-manage")).off("change.polarstar").on("change.polarstar", () => this.fillAlertUserEmail());
+        $(this.id("#alert-user-email-save")).off("click.polarstar").on("click.polarstar", () => this.saveAlertUserEmail());
+        $(this.id("#alert-settings-modal")).off("hidden.bs.modal.polarstar").on("hidden.bs.modal.polarstar", () => {
+            $(this.id("#alert-smtp-password")).val("");
+        });
         $(this.id("#add-node-submit")).off("click").on("click", () => this.submitAddNode());
         $(this.id("#edit-node-submit")).off("click").on("click", () => this.submitEditNode());
         $(this.id("#remove-node-submit")).off("click").on("click", () => this.submitRemoveNode());
@@ -309,6 +323,282 @@ export class Cluster extends Container {
             this.refresh();
         }, (err) => {
             fail(ClusterApi.reason(err));
+        });
+    }
+
+    alertMessage(text, kind = "danger") {
+        const target = $(this.id("#alert-settings-message"));
+        target.attr("class", `alert alert-${kind} py-2 ${text ? "" : "d-none"}`).text(text || "");
+    }
+
+    openAlertSettings() {
+        if (!this.writer) {
+            return;
+        }
+        $(this.id("#alert-smtp-password")).val("").attr("placeholder", I18N.i("SMTP password"));
+        $(this.id("#alert-clear-password")).prop("checked", false).closest(".form-group").addClass("d-none");
+        $(this.id("#alert-settings-save, #alert-settings-test")).prop("disabled", false);
+        this.alertMessage("");
+        $(this.id("#alert-settings-modal")).modal("show");
+        this.loadAlertSettings();
+        this.loadAlertUsers();
+        this.loadAlertHistory();
+    }
+
+    loadAlertSettings() {
+        this.api.alertSettings((settings) => {
+            if (!this.alive) {
+                return;
+            }
+            settings = settings || {};
+            $(this.id("#alert-enabled")).prop("checked", settings.enabled === true);
+            $(this.id("#alert-smtp-host")).val(settings.host || "");
+            $(this.id("#alert-smtp-port")).val(settings.port || 587);
+            $(this.id("#alert-smtp-security")).val(settings.security || "starttls");
+            $(this.id("#alert-smtp-username")).val(settings.username || "");
+            $(this.id("#alert-smtp-password")).val("").attr("placeholder",
+                I18N.i(settings.passwordSet ? "leave blank to keep password" : "SMTP password"));
+            $(this.id("#alert-clear-password")).prop("checked", false).closest(".form-group")
+                .toggleClass("d-none", settings.passwordSet !== true);
+            $(this.id("#alert-from")).val(settings.from || "");
+            $(this.id("#alert-recipients")).val((settings.recipients || []).join("\n"));
+            $(this.id("#alert-public-url")).val(settings.publicUrl || "");
+            $(this.id("#alert-cooldown")).val(settings.cooldownMinutes || 30);
+            const selected = new Set(Array.isArray(settings.events) ? settings.events : []);
+            $(this.id("#alert-settings-modal [data-alert-event]")).each(function () {
+                $(this).prop("checked", selected.has($(this).val()));
+            });
+        }, (err) => {
+            if (this.alive) {
+                this.alertMessage(ClusterApi.reason(err));
+            }
+        });
+    }
+
+    loadAlertUsers() {
+        this.api.alertUsers((resp) => {
+            if (!this.alive) {
+                return;
+            }
+            this.alertUsers = (resp?.items || []).filter(item => item && item.username).map(item => ({
+                username: String(item.username),
+                email: String(item.email || ""),
+                enabled: item.enabled === true,
+                events: Array.isArray(item.events) ? item.events.map(String) : [],
+                role: String(item.role || "guest"),
+            }));
+            this.renderAlertTestUsers();
+            const manage = $(this.id("#alert-user-manage"));
+            const previous = String(manage.val() || "");
+            manage.empty().append(new Option(I18N.i("select guest user"), ""));
+            for (const item of this.alertUsers) {
+                if (item.role !== "guest") {
+                    continue;
+                }
+                manage.append(new Option(item.email ? `${item.username} — ${item.email}` : item.username,
+                    item.username));
+            }
+            if (previous && manage.find(`option[value="${previous}"]`).length) {
+                manage.val(previous);
+            }
+            this.fillAlertUserEmail();
+        }, () => {
+            // Global delivery testing remains available if the user list fails.
+            this.renderAlertTestUsers();
+            this.fillAlertUserEmail();
+        });
+    }
+
+    renderAlertTestUsers() {
+        const select = $(this.id("#alert-test-user"));
+        const previous = String(select.val() || "");
+        select.empty().append($("<option>", {value: ""}).text(I18N.i("default recipients")));
+        for (const item of this.alertUsers || []) {
+            if (!item.email) {
+                continue;
+            }
+            select.append(new Option(`${item.username} — ${item.email}`, item.username));
+        }
+        if (previous && select.find(`option[value="${previous}"]`).length) {
+            select.val(previous);
+        }
+    }
+
+    setAlertUserMessage(text = "", kind = "danger") {
+        const message = $(this.id("#alert-user-email-message"));
+        message.attr("class", `small mt-2 ${text ? "text-" + kind : "d-none"}`).text(text);
+    }
+
+    fillAlertUserEmail() {
+        const username = String($(this.id("#alert-user-manage")).val() || "");
+        const item = (this.alertUsers || []).find(user => user.username === username);
+        const active = !!item;
+        $(this.id("#alert-user-email")).prop("disabled", !active).val(item?.email || "");
+        $(this.id("#alert-user-email-enabled")).prop("disabled", !active)
+            .prop("checked", item?.enabled === true);
+        $(this.id("#alert-user-email-save")).prop("disabled", !active);
+        this.setAlertUserMessage();
+    }
+
+    saveAlertUserEmail() {
+        if (this._alertUserBusy) {
+            return;
+        }
+        const username = String($(this.id("#alert-user-manage")).val() || "");
+        const item = (this.alertUsers || []).find(user => user.username === username);
+        if (!item) {
+            return;
+        }
+        const email = String($(this.id("#alert-user-email")).val() || "").trim();
+        const enabled = $(this.id("#alert-user-email-enabled")).prop("checked") === true;
+        if (enabled && !email) {
+            this.setAlertUserMessage(I18N.i("alert email required"));
+            return;
+        }
+        this._alertUserBusy = true;
+        const button = $(this.id("#alert-user-email-save"));
+        button.prop("disabled", true);
+        this.setAlertUserMessage(I18N.i("saving"), "muted");
+        const events = enabled ? ["deployment.failed", "deployment.recovered", "automation.failed"] : item.events;
+        this.api.updateAlertUser(username, {email, enabled, events}, (updated) => {
+            if (!this.alive) {
+                return;
+            }
+            this._alertUserBusy = false;
+            item.email = String(updated.email || "");
+            item.enabled = updated.enabled === true;
+            item.events = Array.isArray(updated.events) ? updated.events.map(String) : item.events;
+            this.renderAlertTestUsers();
+            $(this.id("#alert-user-email")).val(item.email);
+            $(this.id("#alert-user-email-enabled")).prop("checked", item.enabled);
+            button.prop("disabled", false);
+            this.setAlertUserMessage(I18N.i("user alert email saved"), "success");
+            Alert.success("tasks", I18N.i("user alert email saved"));
+        }, (err) => {
+            if (!this.alive) {
+                return;
+            }
+            this._alertUserBusy = false;
+            button.prop("disabled", false);
+            this.setAlertUserMessage(ClusterApi.reason(err));
+        });
+    }
+
+    readAlertSettings() {
+        const recipients = String($(this.id("#alert-recipients")).val() || "")
+            .split(/[\n,;]+/).map(value => value.trim()).filter(Boolean);
+        const events = [];
+        $(this.id("#alert-settings-modal [data-alert-event]:checked")).each(function () {
+            events.push(String($(this).val()));
+        });
+        return {
+            enabled: $(this.id("#alert-enabled")).prop("checked") === true,
+            host: String($(this.id("#alert-smtp-host")).val() || "").trim(),
+            port: Number($(this.id("#alert-smtp-port")).val() || 587),
+            security: String($(this.id("#alert-smtp-security")).val() || "starttls"),
+            username: String($(this.id("#alert-smtp-username")).val() || "").trim(),
+            password: String($(this.id("#alert-smtp-password")).val() || ""),
+            clearPassword: $(this.id("#alert-clear-password")).prop("checked") === true,
+            from: String($(this.id("#alert-from")).val() || "").trim(),
+            recipients,
+            publicUrl: String($(this.id("#alert-public-url")).val() || "").trim(),
+            cooldownMinutes: Number($(this.id("#alert-cooldown")).val() || 30),
+            events,
+        };
+    }
+
+    saveAlertSettings(testAfter) {
+        if (this._alertsBusy) {
+            return;
+        }
+        const body = this.readAlertSettings();
+        if (body.enabled && (!body.host || !body.from || body.events.length === 0)) {
+            this.alertMessage(I18N.i("alert settings incomplete"));
+            return;
+        }
+        this._alertsBusy = true;
+        const testUsername = String($(this.id("#alert-test-user")).val() || "");
+        this.alertMessage(testAfter ? I18N.i("saving and testing email") : I18N.i("saving"), "info");
+        $(this.id("#alert-settings-save, #alert-settings-test")).prop("disabled", true);
+        this.api.updateAlertSettings(body, (settings) => {
+            if (!this.alive) {
+                return;
+            }
+            $(this.id("#alert-smtp-password")).val("").attr("placeholder",
+                I18N.i(settings?.passwordSet ? "leave blank to keep password" : "SMTP password"));
+            $(this.id("#alert-clear-password")).prop("checked", false).closest(".form-group")
+                .toggleClass("d-none", settings?.passwordSet !== true);
+            if (!testAfter) {
+                this._alertsBusy = false;
+                $(this.id("#alert-settings-save, #alert-settings-test")).prop("disabled", false);
+                this.alertMessage(I18N.i("alert settings saved"), "success");
+                Alert.success("tasks", I18N.i("alert settings saved"));
+                $(this.id("#alert-settings-modal")).modal("hide");
+                return;
+            }
+            this.api.testAlertSettings(testUsername, () => {
+                if (!this.alive) {
+                    return;
+                }
+                this._alertsBusy = false;
+                $(this.id("#alert-settings-save, #alert-settings-test")).prop("disabled", false);
+                this.alertMessage(I18N.i("test email sent"), "success");
+                Alert.success("tasks", I18N.i("test email sent"));
+                this.loadAlertHistory();
+            }, (err) => {
+                if (!this.alive) {
+                    return;
+                }
+                this._alertsBusy = false;
+                $(this.id("#alert-settings-save, #alert-settings-test")).prop("disabled", false);
+                this.alertMessage(ClusterApi.reason(err));
+                this.loadAlertHistory();
+            });
+        }, (err) => {
+            if (!this.alive) {
+                return;
+            }
+            this._alertsBusy = false;
+            $(this.id("#alert-settings-save, #alert-settings-test")).prop("disabled", false);
+            this.alertMessage(ClusterApi.reason(err));
+        });
+    }
+
+    loadAlertHistory() {
+        const body = $(this.id("#alert-history-body"));
+        body.html(`<tr><td colspan="5" class="text-center text-muted">${I18N.i("loading")}</td></tr>`);
+        this.api.alertHistory(30, (resp) => {
+            if (!this.alive) {
+                return;
+            }
+            const rows = resp?.items || [];
+            body.empty();
+            if (rows.length === 0) {
+                body.append($("<tr>").append($("<td>", {colspan: 5, "class": "text-center text-muted"})
+                    .text(I18N.i("no alert history"))));
+                return;
+            }
+            for (const record of rows) {
+                const status = String(record.status || "—");
+                const tone = status === "sent" ? "text-success" : status === "failed" ? "text-danger" : "text-muted";
+                const statusLabels = {queued: I18N.i("queued"), sent: I18N.i("sent"), failed: I18N.i("failed")};
+                const statusCell = $("<td>").append($("<span>", {"class": tone}).text(statusLabels[status] || status));
+                if (record.lastError) {
+                    statusCell.append($("<div>", {"class": "small text-danger text-break"}).text(record.lastError));
+                }
+                body.append($("<tr>")
+                    .append($("<td>", {"class": "text-nowrap"}).text(formatShortTime(record.occurredAt)))
+                    .append($("<td>").text(record.subject || record.type || "—"))
+                    .append($("<td>").text(record.resource || record.node || "—"))
+                    .append(statusCell)
+                    .append($("<td>").text(String(record.attempts || 0))));
+            }
+        }, (err) => {
+            if (!this.alive) {
+                return;
+            }
+            body.empty().append($("<tr>").append($("<td>", {colspan: 5, "class": "text-center text-danger"})
+                .text(ClusterApi.reason(err))));
         });
     }
 
@@ -1307,6 +1597,9 @@ export class Cluster extends Container {
                         </div>
                         <span id="cluster-updated" class="text-muted text-nowrap"></span>
                         <div class="d-flex">
+                            ${this.writer ? `<button id="alert-settings" type="button" class="btn btn-outline-dark btn-sm mr-2">
+                                <i class="bi bi-envelope" aria-hidden="true"></i>{{'email alerts' | i}}
+                            </button>` : ""}
                             ${this.writer ? `<button id="add-node" type="button" class="btn btn-outline-info btn-sm mr-2">
                                 <i class="bi bi-plus-lg" aria-hidden="true"></i>{{'add' | i}} {{'node' | i}}
                             </button>` : ""}
@@ -1351,6 +1644,207 @@ export class Cluster extends Container {
                 </div>
             </div>
         </div>
+        ${this.writer ? `<div id="alert-settings-modal" class="modal fade" tabindex="-1" role="dialog"
+             aria-labelledby="alert-settings-title" aria-hidden="true">
+            <div class="modal-dialog modal-lg" role="document">
+                <div class="modal-content" style="max-height:calc(100vh - 3rem);overflow-y:auto">
+                    <div class="modal-header">
+                        <div class="page-head">
+                            <span class="page-mark tone-sky"><i class="bi bi-envelope" aria-hidden="true"></i></span>
+                            <span class="page-head-text">
+                                <span class="page-head-title" id="alert-settings-title">{{'email alert settings' | i}}</span>
+                                <span class="page-head-desc">{{'email alert description' | i}}</span>
+                            </span>
+                        </div>
+                        <button type="button" class="close" data-dismiss="modal" aria-label="{{'close' | i}}">
+                            <span aria-hidden="true">&times;</span>
+                        </button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="alert-settings-message" class="alert py-2 d-none" role="status"></div>
+                        <section class="card alert-settings-card">
+                            <div class="card-header">
+                                <i class="bi bi-sliders" aria-hidden="true"></i>
+                                <span>{{'email sending' | i}}</span>
+                            </div>
+                            <div class="card-body">
+                                <div class="form-group mb-3">
+                                    <label class="alert-check alert-switch">
+                                        <input id="alert-enabled" type="checkbox" role="switch">
+                                        <span class="alert-switch-control" aria-hidden="true"></span>
+                                        <span>{{'enabled' | i}}</span>
+                                    </label>
+                                </div>
+                                <div class="form-row">
+                                    <div class="form-group col-md-8">
+                                        <label for="alert-smtp-host">{{'SMTP server' | i}}</label>
+                                        <input id="alert-smtp-host" type="text" class="form-control form-control-sm"
+                                               autocomplete="off" placeholder="smtp.example.com">
+                                    </div>
+                                    <div class="form-group col-md-4">
+                                        <label for="alert-smtp-port">{{'SMTP port' | i}}</label>
+                                        <input id="alert-smtp-port" type="number" min="1" max="65535"
+                                               class="form-control form-control-sm" placeholder="587">
+                                    </div>
+                                </div>
+                                <div class="form-row">
+                                    <div class="form-group col-md-4">
+                                        <label for="alert-smtp-security">{{'SMTP security' | i}}</label>
+                                        <select id="alert-smtp-security" class="form-control form-control-sm">
+                                            <option value="starttls">STARTTLS</option>
+                                            <option value="tls">TLS</option>
+                                            <option value="none">{{'none' | i}}</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group col-md-4">
+                                        <label for="alert-smtp-username">{{'username' | i}}</label>
+                                        <input id="alert-smtp-username" type="text" class="form-control form-control-sm"
+                                               autocomplete="off">
+                                    </div>
+                                    <div class="form-group col-md-4">
+                                        <label for="alert-smtp-password">{{'SMTP password' | i}}</label>
+                                        <input id="alert-smtp-password" type="password" class="form-control form-control-sm"
+                                               autocomplete="new-password">
+                                    </div>
+                                </div>
+                                <div class="form-group d-none">
+                                    <label class="alert-check alert-checkbox">
+                                        <input id="alert-clear-password" type="checkbox">
+                                        <span>{{'clear saved password' | i}}</span>
+                                    </label>
+                                </div>
+                                <div class="form-row">
+                                    <div class="form-group col-md-8">
+                                        <label for="alert-from">{{'sender address' | i}}</label>
+                                        <input id="alert-from" type="email" class="form-control form-control-sm"
+                                               autocomplete="off" placeholder="polarstar@example.com">
+                                    </div>
+                                    <div class="form-group col-md-4">
+                                        <label for="alert-cooldown">{{'cooldown minutes' | i}}</label>
+                                        <input id="alert-cooldown" type="number" min="1" max="10080"
+                                               class="form-control form-control-sm">
+                                    </div>
+                                </div>
+                                <div class="form-group">
+                                    <label for="alert-public-url">{{'dashboard URL' | i}}</label>
+                                    <input id="alert-public-url" type="url" class="form-control form-control-sm"
+                                           autocomplete="off" placeholder="https://polarstar.example.com">
+                                </div>
+                            </div>
+                        </section>
+                        <section class="card alert-settings-card">
+                            <div class="card-header">
+                                <i class="bi bi-inbox" aria-hidden="true"></i>
+                                <span>{{'email receiving' | i}}</span>
+                            </div>
+                            <div class="card-body">
+                                <p class="small text-muted">{{'email receiving description' | i}}</p>
+                                <div class="form-group">
+                                    <label for="alert-recipients">{{'alert global recipients' | i}}</label>
+                                    <textarea id="alert-recipients" class="form-control form-control-sm" rows="2"
+                                              placeholder="oncall@example.com"></textarea>
+                                    <small class="form-text text-muted">{{'recipients hint' | i}}</small>
+                                </div>
+                                <div class="form-group">
+                                    <label for="alert-test-user">{{'test recipient' | i}}</label>
+                                    <select id="alert-test-user" class="form-control form-control-sm">
+                                        <option value="">{{'default recipients' | i}}</option>
+                                    </select>
+                                    <small class="form-text text-muted">{{'test recipient hint' | i}}</small>
+                                </div>
+                                <div class="alert-user-email-editor">
+                                    <label for="alert-user-manage">{{'admin user email settings' | i}}</label>
+                                    <div class="form-row align-items-center">
+                                        <div class="form-group col-md-4">
+                                            <select id="alert-user-manage" class="form-control form-control-sm">
+                                                <option value="">{{'select guest user' | i}}</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group col-md-4">
+                                            <input id="alert-user-email" type="email" class="form-control form-control-sm"
+                                                   autocomplete="off" placeholder="guest@example.com"
+                                                   aria-label="{{'alert email address' | i}}" disabled>
+                                        </div>
+                                        <div class="form-group col-md-4">
+                                            <div class="alert-user-email-actions">
+                                                <label class="alert-check alert-switch mb-0">
+                                                    <input id="alert-user-email-enabled" type="checkbox" role="switch" disabled>
+                                                    <span class="alert-switch-control" aria-hidden="true"></span>
+                                                    <span>{{'enabled' | i}}</span>
+                                                </label>
+                                                <button id="alert-user-email-save" type="button"
+                                                        class="btn btn-outline-info btn-sm" disabled>{{'save email' | i}}</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div id="alert-user-email-message" class="small mt-2 d-none" role="status"></div>
+                                    <small class="form-text text-muted">{{'admin user email hint' | i}}</small>
+                                </div>
+                                <fieldset class="form-group mb-0">
+                                    <legend class="col-form-label">{{'alert events' | i}}</legend>
+                                    <div class="row mx-0">
+                                        <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
+                                            <input id="alert-event-node-down" type="checkbox"
+                                                   value="node.unreachable" data-alert-event>
+                                            <span>{{'node unreachable alert' | i}}</span>
+                                        </label></div>
+                                        <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
+                                            <input id="alert-event-node-up" type="checkbox"
+                                                   value="node.recovered" data-alert-event>
+                                            <span>{{'node recovered alert' | i}}</span>
+                                        </label></div>
+                                        <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
+                                            <input id="alert-event-deploy-fail" type="checkbox"
+                                                   value="deployment.failed" data-alert-event>
+                                            <span>{{'deployment failed alert' | i}}</span>
+                                        </label></div>
+                                        <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
+                                            <input id="alert-event-deploy-up" type="checkbox"
+                                                   value="deployment.recovered" data-alert-event>
+                                            <span>{{'deployment recovered alert' | i}}</span>
+                                        </label></div>
+                                        <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
+                                            <input id="alert-event-automation" type="checkbox"
+                                                   value="automation.failed" data-alert-event>
+                                            <span>{{'automation failed alert' | i}}</span>
+                                        </label></div>
+                                    </div>
+                                </fieldset>
+                            </div>
+                        </section>
+                        <section class="card alert-settings-card alert-history-card">
+                            <div class="card-header">
+                                <span class="alert-card-title">
+                                    <i class="bi bi-clock-history" aria-hidden="true"></i>
+                                    <span>{{'delivery history' | i}}</span>
+                                </span>
+                                <span class="small text-muted">{{'latest 30 deliveries' | i}}</span>
+                            </div>
+                            <div class="card-body">
+                                <div class="table-responsive" style="max-height:18rem;overflow-y:auto">
+                                    <table class="table table-sm table-hover mb-0">
+                                        <thead><tr>
+                                            <th>{{'time' | i}}</th><th>{{'subject' | i}}</th><th>{{'resource' | i}}</th>
+                                            <th>{{'status' | i}}</th><th>{{'attempts' | i}}</th>
+                                        </tr></thead>
+                                        <tbody id="alert-history-body"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </section>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-dark btn-sm mr-auto" data-dismiss="modal">{{'close' | i}}</button>
+                        <button id="alert-settings-test" type="button" class="btn btn-outline-info btn-sm">
+                            <i class="bi bi-send" aria-hidden="true"></i>{{'test email' | i}}
+                        </button>
+                        <button id="alert-settings-save" type="button" class="btn btn-outline-info btn-sm">
+                            <i class="bi bi-check-lg" aria-hidden="true"></i>{{'save' | i}}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>` : ""}
         <div id="add-node-modal" class="modal fade" tabindex="-1" role="dialog" aria-hidden="true">
             <div class="modal-dialog" role="document">
                 <div class="modal-content">

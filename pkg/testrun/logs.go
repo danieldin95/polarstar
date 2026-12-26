@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/danieldin95/lightstar/pkg/alert"
 )
 
 const (
@@ -263,6 +265,15 @@ func (s *Store) Finish(r Run, pause bool) error {
 	}
 	if err := s.Update(r, pause); err != nil {
 		return err
+	}
+	switch r.State {
+	case "failed", "error", "timeout", "unknown":
+		alert.NotifyAutomationFailure(alert.AutomationFailure{
+			Environment: r.Environment, Member: r.Member, Owner: r.Owner,
+			Node: r.Node, Trigger: r.Trigger, State: r.State, Reason: r.Reason,
+			Project: r.Project, RunID: r.ID, Exit: r.Exit,
+			Ended: r.Ended.UTC().Format(time.RFC3339),
+		})
 	}
 	for _, name := range []string{Bootstrap, Automation, Report} {
 		p, _ := s.logPath(r.ID, name)

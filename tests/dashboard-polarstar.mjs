@@ -65,6 +65,16 @@ let automationFailures, automationRunning, expiryWarnings;
 let nodeBState = "ready";
 let nodeBURL;
 let nodeBReservation;
+let alertSettings = {
+    enabled: false, host: "", port: 587, security: "starttls", username: "", passwordSet: false,
+    from: "", recipients: [], publicUrl: "", cooldownMinutes: 30,
+    events: ["node.unreachable", "node.recovered", "deployment.failed", "deployment.recovered", "automation.failed"],
+};
+let alertHistory = [];
+let userAlertSettings = {
+    username: "guest", role: "guest", email: "guest@example.test", enabled: true,
+    events: ["node.unreachable"],
+};
 const sharedEnvironments = new Map();
 const publicEnvironments = new Set(["shared/deployments/run-b"]);
 let deploymentReport = "# AGREE\n\n## 验证证据\n\n" +
@@ -399,6 +409,64 @@ const server = createServer(async (req, res) => {
     await new Promise((done) => req.on("end", done));
     requests.push({method: req.method, path: pathname + url.search, body, role,
         contentType: req.headers["content-type"] || ""});
+    if (pathname === "/api/v1/cluster/alerts/settings") {
+        if (req.method === "PUT") {
+            const next = JSON.parse(body);
+            alertSettings = {...alertSettings, ...next, password: undefined, passwordSet: !!next.password || !!alertSettings.passwordSet};
+            delete alertSettings.password;
+        }
+        reply(res, alertSettings);
+        return;
+    }
+    if (pathname === "/api/v1/cluster/alerts/settings/test" && req.method === "POST") {
+        const target = body ? JSON.parse(body) : {};
+        const userTest = !!target.username;
+        alertHistory.unshift({
+            id: "al-test", type: "test.email", state: "firing", severity: "info",
+            subject: userTest ? "[PolarStar][INFO] User alert test email" : "[PolarStar][INFO] Test email",
+            message: "test", occurredAt: new Date().toISOString(),
+            status: "sent", attempts: 1, sentAt: new Date().toISOString(),
+        });
+        reply(res, {sent: true});
+        return;
+    }
+    if (pathname === "/api/v1/cluster/alerts" && req.method === "GET") {
+        reply(res, {items: alertHistory, total: alertHistory.length});
+        return;
+    }
+    if (pathname === "/api/v1/cluster/alerts/subscription") {
+        if (req.method === "PUT") {
+            const next = JSON.parse(body);
+            userAlertSettings = {
+                username: role === "guest" ? "guest" : "admin",
+                email: next.email || "", enabled: next.enabled === true,
+                events: Array.isArray(next.events) ? next.events : [],
+                updatedAt: new Date().toISOString(),
+            };
+        }
+        reply(res, userAlertSettings);
+        return;
+    }
+    if (pathname === "/api/v1/cluster/alerts/subscription/test" && req.method === "POST") {
+        reply(res, {sent: true});
+        return;
+    }
+    if (pathname === "/api/v1/cluster/alerts/users" && req.method === "GET") {
+        const items = userAlertSettings.email ? [userAlertSettings] : [];
+        reply(res, {items, total: items.length});
+        return;
+    }
+    if (pathname === "/api/v1/cluster/alerts/users/guest" && req.method === "PUT") {
+        const next = JSON.parse(body);
+        userAlertSettings = {
+            ...userAlertSettings,
+            email: next.email || "", enabled: next.enabled === true,
+            events: Array.isArray(next.events) ? next.events : userAlertSettings.events,
+            updatedAt: new Date().toISOString(),
+        };
+        reply(res, userAlertSettings);
+        return;
+    }
     if (catalogNodes && /^\/api\/v1\/cluster\/(templates|images|secrets)$/.test(pathname)) {
         const items = catalogNodes.flatMap((node, i) => {
             const base = {node, owner: "admin"};
@@ -1138,6 +1206,11 @@ const server = createServer(async (req, res) => {
         if (!run) return reply(res, {items, total: items.length});
         if (pathname.endsWith("/log")) {
             return reply(res, {log: `${run} / ${url.searchParams.get("member")}`});
+        }
+        // Keep the reader fixture on its own instance (g-9) when using
+        // the deployment details API. The proxy audit below checks this UUID.
+        if (env === "shared" && run === "env-guest") {
+            return reply(res, {...guestOwnedEnvironment, environment: env, envRevision: 1});
         }
         const ownTask = process.argv.includes("--deployment-search") && role === "guest" && run === "run-c";
         return reply(res, {...environments[0], name: run, owner: ownTask ? "guest" : "admin",
@@ -4613,6 +4686,120 @@ checks: try {
         assert.equal(browserErrors, 0, "browser exceptions");
         break checks;
     }
+    if (process.argv.includes("--alert-email")) {
+        await send("Page.navigate", {url: new URL("/#/cluster", url).href}, sessionId);
+        await waitFor("$('#alert-settings').is(':visible') && $('#node-body .js-node-row').length === 2");
+        await click("#alert-settings");
+        await waitFor(`$('#alert-settings-modal').hasClass('show') &&
+            !($('#alert-settings-modal').data('bs.modal') || {})._isTransitioning &&
+            $('#alert-smtp-port').val() === '587' && $('#alert-test-user option[value=guest]').length === 1 &&
+            $('#alert-user-manage option[value=guest]').length === 1`);
+        await evaluate(`(() => {
+            $('#alert-enabled').prop('checked', true);
+            $('#alert-smtp-host').val('smtp.example.test');
+            $('#alert-smtp-security').val('starttls');
+            $('#alert-smtp-username').val('mailer');
+            $('#alert-smtp-password').val('smtp-secret').trigger('input');
+            $('#alert-from').val('polarstar@example.test');
+            $('#alert-recipients').val('oncall@example.test\\nowner@example.test');
+            $('#alert-public-url').val('https://polarstar.example.test');
+            $('#alert-cooldown').val('45');
+            $('#alert-test-user').val('guest');
+        })()`);
+        await check("email sending settings use cards and theme-aware checkboxes", `(() => {
+            const card = document.querySelector('#alert-settings-modal .alert-settings-card');
+            const checkbox = document.querySelector('#alert-event-node-down');
+            const switchTrack = document.querySelector('#alert-enabled + .alert-switch-control');
+            document.documentElement.dataset.theme = 'light';
+            const light = [getComputedStyle(card).borderTopColor,
+                getComputedStyle(checkbox).backgroundColor, getComputedStyle(switchTrack).backgroundColor].join('|');
+            document.documentElement.dataset.theme = 'dark';
+            const dark = [getComputedStyle(card).borderTopColor,
+                getComputedStyle(checkbox).backgroundColor, getComputedStyle(switchTrack).backgroundColor].join('|');
+            const cards = $('#alert-settings-modal .alert-settings-card');
+            return cards.length === 3 &&
+                cards.eq(0).children('.card-header').text().includes('Email sending') &&
+                cards.eq(1).children('.card-header').text().includes('Email receiving') &&
+                cards.eq(2).children('.card-header').text().includes('Delivery history') &&
+                checkbox.offsetWidth >= 10 && switchTrack.offsetWidth >= 30 && light !== dark;
+        })()`);
+        await evaluate(`(() => {
+            $('#alert-user-manage').val('guest').trigger('change');
+            $('#alert-user-email').val('guest-admin@example.test');
+            $('#alert-user-email-enabled').prop('checked', true);
+        })()`);
+        await click("#alert-user-email-save");
+        await waitFor(`$('#alert-user-email-message').text() === 'User receiving email saved.' &&
+            $('#alert-test-user option[value=guest]').text().includes('guest-admin@example.test')`);
+        await evaluate("$('#alert-test-user').val('guest').trigger('change')");
+        await click("#alert-settings-test");
+        await waitRequests((list) => list.filter((item) => item.method === "POST" &&
+            item.path === "/api/v1/cluster/alerts/settings/test").length === 1, "alert email test request");
+        await waitFor(`$('#alert-settings-message').text() === 'Test email sent.' &&
+            $('#alert-history-body').text().includes('User alert test email') &&
+            $('#alert-smtp-password').val() === ''`);
+        const alertRequests = await evaluate("fetch('/__requests').then((r) => r.json())");
+        const saved = [...alertRequests].reverse().find((item) => item.method === "PUT" &&
+            item.path === "/api/v1/cluster/alerts/settings");
+        assert.ok(saved, "alert settings PUT request");
+        const savedBody = JSON.parse(saved.body);
+        assert.equal(savedBody.host, "smtp.example.test");
+        assert.equal(savedBody.password, "smtp-secret");
+        assert.deepEqual(savedBody.recipients, ["oncall@example.test", "owner@example.test"]);
+        assert.equal(savedBody.events.length, 5);
+        assert.equal(savedBody.cooldownMinutes, 45);
+        const adminUserEmail = [...alertRequests].reverse().find((item) => item.method === "PUT" &&
+            item.path === "/api/v1/cluster/alerts/users/guest");
+        assert.ok(adminUserEmail, "administrator guest receiving email PUT");
+        assert.deepEqual(JSON.parse(adminUserEmail.body), {
+            email: "guest-admin@example.test", enabled: true,
+            events: ["deployment.failed", "deployment.recovered", "automation.failed"],
+        });
+        const selectedTest = [...alertRequests].reverse().find((item) => item.method === "POST" &&
+            item.path === "/api/v1/cluster/alerts/settings/test");
+        assert.ok(selectedTest, "selected-user SMTP test request");
+        assert.deepEqual(JSON.parse(selectedTest.body), {username: "guest"});
+        await click("#alert-settings-save");
+        await waitFor("!$('#alert-settings-modal').hasClass('show')");
+        console.log("PASS cluster email sending settings and selected-user test delivery");
+
+        // Guest self-service is a separate receiving-email setting in the
+        // account menu and never exposes the shared SMTP configuration.
+        await send("Page.navigate", {url: new URL("/guest/#/dashboard", url).href}, sessionId);
+        await waitFor("$('hyper').attr('role') === 'guest' && $('#dashboard-body').length === 1 && $('#polarstar-email-alerts').length === 1");
+        await click("#polarstar-user");
+        await waitFor("$('#polarstar-account-menu').is(':visible')");
+        await click("#polarstar-email-alerts");
+        await waitFor(`$('#polarstar-email-alerts-modal').hasClass('show') &&
+            !($('#polarstar-email-alerts-modal').data('bs.modal') || {})._isTransitioning &&
+            $('#polarstar-alert-email').val() === 'guest-admin@example.test'`);
+        await evaluate(`(() => {
+            $('#polarstar-alert-email').val('guest-new@example.test');
+            $('#alert-event-user-deploy-fail').prop('checked', true);
+            $('#alert-event-user-deploy-up').prop('checked', false);
+            $('#alert-event-user-automation').prop('checked', true);
+        })()`);
+        await click('#polarstar-email-alerts-modal [data-test]');
+        await waitRequests((list) => list.filter((item) => item.method === "PUT" &&
+            item.path === "/api/v1/cluster/alerts/subscription").length === 1 &&
+            list.filter((item) => item.method === "POST" &&
+                item.path === "/api/v1/cluster/alerts/subscription/test").length === 1,
+            "guest personal email test");
+        await waitFor(`$('#polarstar-email-alerts-modal [data-message]').text() === 'Test email sent.'`);
+        const guestRequests = await evaluate("fetch('/__requests').then((r) => r.json())");
+        const guestSaved = [...guestRequests].reverse().find((item) => item.method === "PUT" &&
+            item.path === "/api/v1/cluster/alerts/subscription");
+        assert.ok(guestSaved, "guest alert subscription PUT");
+        assert.deepEqual(JSON.parse(guestSaved.body), {
+            email: "guest-new@example.test", enabled: true,
+            events: ["deployment.failed", "automation.failed"],
+        });
+        await click('#polarstar-email-alerts-modal [data-save]');
+        await waitFor("!$('#polarstar-email-alerts-modal').hasClass('show')");
+        console.log("PASS guest personal alert email settings and test delivery");
+        assert.equal(browserErrors, 0, "alert email browser exceptions");
+        break checks;
+    }
     if (process.argv.includes("--env-menu")) {
         await check("Cluster follows Datastores at the end of the sidebar", `
             $('#polarstar-tabs [data-tab]').map((_, el) => el.dataset.tab).get().join(',') ===
@@ -8067,15 +8254,34 @@ checks: try {
         $('#tokenGroup-instance-read, #tokenGroup-node-service, #tokenGroup-catalog-read').length === 0`);
     // An administrator-owned token keeps every manager preset, including the
     // cluster write preset the API reserves for administrator owners.
-    await check("admin token owner offers all four manager presets including cluster write", `
+    await check("admin token owner can choose scoped access or full administration", `
         $('#tokenOwner').val() === 'admin' &&
-        $('#createDialogModal input[name="scopes"]').map((_, el) => el.value).get().join(',') ===
-            'cluster-read,cluster-write,env-automation,owner-admin' &&
-        ['cluster-read', 'cluster-write', 'env-automation', 'owner-admin'].every((group) =>
+        $('#createDialogModal input[data-token-choice][value!=""]').map((_, el) => el.value).get().join(',') ===
+            'cluster-read,cluster-write,env-automation,owner-admin,admin' &&
+        ['cluster-read', 'cluster-write', 'env-automation', 'owner-admin', 'admin'].every((group) =>
             !$('[data-token-group-row="' + group + '"]').hasClass('d-none') &&
             $('#tokenGroup-' + group).prop('disabled') === false) &&
         $('#tokenGroup-cluster-write').prop('checked') === false &&
         $('[data-token-guest-hint]').hasClass('d-none')`);
+    await check("empty selection does not issue a default token", `
+        $('#createDialogModal [name=finish-btn]').prop('disabled') &&
+        !$('#tokenGroup-admin').prop('checked')`);
+    await evaluate("$('#tokenGroup-cluster-read').click(); $('#tokenGroup-cluster-write').click()");
+    await check("cluster read/write replaces read only", `
+        !$('#tokenGroup-cluster-read').is(':checked') && $('#tokenGroup-cluster-write').is(':checked')`);
+    await evaluate("$('#tokenGroup-cluster-read').click(); $('#tokenGroup-env-automation').click()");
+    await check("cluster read and automation combine", `
+        !$('#tokenGroup-cluster-write').is(':checked') && $('#tokenGroup-cluster-read').is(':checked') &&
+        $('#tokenGroup-env-automation').is(':checked')`);
+    await evaluate("$('#tokenGroup-admin').click()");
+    await check("full administration clears and disables other grants", `
+        $('#tokenGroup-admin').is(':checked') && !$('#tokenGroup-env-automation').is(':checked') &&
+        $('#tokenGroup-cluster-read').is(':disabled') && $('#tokenGroup-cluster-read').is(':not(:checked)')`);
+    await evaluate("$('#tokenOwner').val('bob').trigger('change')");
+    await check("guest cannot inherit full administration", `
+        $('[data-token-group-row="admin"]').hasClass('d-none') && !$('#tokenGroup-admin').is(':checked') &&
+        $('#createDialogModal [name=finish-btn]').prop('disabled')`);
+    await evaluate("$('#tokenOwner').val('admin').trigger('change')");
     // Checking cluster write and then switching to the guest owner clears the
     // box and hides the row, while the three allowed presets stay available.
     await evaluate("$('#tokenGroup-cluster-write').prop('checked', true); " +
@@ -8091,7 +8297,7 @@ checks: try {
         $('[data-token-guest-hint]').text().includes('Environment automation') &&
         $('[data-token-guest-hint]').text().includes('Owner resources · read/write') &&
         $('[data-token-guest-hint]').text().includes('Cluster · read only') &&
-        $('[data-token-guest-hint]').text().includes('Cluster · read/write requires an administrator')`);
+        $('[data-token-guest-hint]').text().includes('Guests can use')`);
     // Switching back to the administrator restores the preset; the cleared box
     // stays unchecked until it is selected again.
     await evaluate("$('#tokenOwner').val('admin').trigger('change')");
@@ -8112,6 +8318,17 @@ checks: try {
         "!($('#tokenRevealModal').data('bs.modal') || {})._isTransitioning");
     await click("#tokenRevealModal [name=cancel-btn]");
     await waitFor("!$('#tokenRevealModal').hasClass('show') && $('.modal-backdrop').length === 0");
+
+    await click("#users-content #create");
+    await waitFor("$('#createDialogModal').hasClass('show') && !$('#createDialogModal').data('bs.modal')._isTransitioning");
+    await evaluate("$('#tokenName').val('admin-test'); $('#tokenGroup-cluster-write').click(); $('#tokenGroup-admin').click()");
+    await click("#createDialogModal [name=finish-btn]");
+    await waitFor("$('#tokenRevealModal').hasClass('show') && !$('#tokenRevealModal').data('bs.modal')._isTransitioning");
+    const adminPost = requests.findLast(item => item.method === "POST" && item.path === "/api/v1/token");
+    assert.deepEqual(JSON.parse(adminPost.body).scopes, ["admin"]);
+    await click("#tokenRevealModal [name=cancel-btn]");
+    await waitFor("!$('#tokenRevealModal').hasClass('show') && $('.modal-backdrop').length === 0");
+    await check("admin scope appears in token list", `$('#users-content [data-token-group="admin"]').length === 1`);
 
     // Create a guest-owned token: cluster write selected while the owner is
     // still admin must be cleared by the switch to bob and stay out of the
@@ -8167,7 +8384,7 @@ checks: try {
         $('#tokenGroup-cluster-write').prop('checked') === false &&
         $('#tokenGroup-cluster-read, #tokenGroup-env-automation, #tokenGroup-owner-admin').length === 3 &&
         !$('[data-token-guest-hint]').hasClass('d-none') &&
-        $('#createDialogModal').text().includes('Cluster · read/write requires an administrator')`);
+        $('#createDialogModal').text().includes('Guests can use')`);
     await click("#createDialogModal [name=cancel-btn]");
     await waitFor("!$('#createDialogModal').hasClass('show') && $('.modal-backdrop').length === 0");
     console.log("PASS PolarStar users and access tokens pages");
@@ -8597,7 +8814,7 @@ checks: try {
     await waitFor("$('#polarstar-about').hasClass('show') && location.hash === '#/catalog?tab=auth'");
     await click("#polarstar-about .close");
 
-    await evaluate("location.hash = '#/environments/env-guest'");
+    await evaluate("location.hash = '#/deployments/shared/env-guest'");
     await waitFor("$('#env-body [data-environment-bundles]').length === 1");
     await click("#env-body [data-environment-bundles]");
     await waitFor("$('#env-bundles-modal [data-bundle-state]').text().includes('No evidence bundles')");
@@ -9025,7 +9242,7 @@ checks: try {
         $('#tokenGroup-cluster-read').length === 1 &&
         $('#tokenGroup-env-automation').length === 1 &&
         $('#tokenGroup-owner-admin').length === 1 &&
-        $('#tokenGroup-cluster-write, #tokenGroup-instance-read, #tokenGroup-node-service, #tokenGroup-catalog-read').length === 0 &&
+        $('#tokenGroup-admin, #tokenGroup-cluster-write, #tokenGroup-instance-read, #tokenGroup-node-service, #tokenGroup-catalog-read').length === 0 &&
         $('#tokenGroup-env-automation').prop('checked') === true &&
         $('[data-token-self-hint]').hasClass('d-none') === false &&
         $('[data-token-guest-hint]').hasClass('d-none') === true`);
@@ -9076,7 +9293,7 @@ checks: try {
         "!($('#createDialogModal').data('bs.modal') || {})._isTransitioning");
     await check("owner-admin guest token can only mint its own preset", `
         $('#tokenGroup-owner-admin').length === 1 &&
-        $('#tokenGroup-cluster-read, #tokenGroup-env-automation, #tokenGroup-cluster-write, #tokenGroup-instance-read').length === 0 &&
+        $('#tokenGroup-cluster-read, #tokenGroup-env-automation, #tokenGroup-admin, #tokenGroup-cluster-write, #tokenGroup-instance-read').length === 0 &&
         $('#tokenGroup-owner-admin').prop('checked') === true &&
         $('[data-token-self-hint]').hasClass('d-none') === false`);
     await click("#createDialogModal [name=cancel-btn]");
@@ -9093,7 +9310,7 @@ checks: try {
         "!($('#createDialogModal').data('bs.modal') || {})._isTransitioning && " +
         "$('#createDialogModal [data-token-self-empty]').hasClass('d-none') === false");
     await check("mixed fine-scope guest token cannot mint a preset outside its literal scopes", `
-        $('#createDialogModal input[name=scopes]').length === 0 &&
+        $('#createDialogModal input[data-token-choice]').length === 0 &&
         $('[data-token-self-empty]').hasClass('d-none') === false &&
         $('[data-token-self-hint]').hasClass('d-none') === false &&
         $('#createDialogModal [name=finish-btn]').prop('disabled') === true`);

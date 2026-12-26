@@ -5,6 +5,13 @@ import {FormModalWid} from "../form/formmodal.js";
 import {Location} from "../../lib/location.js";
 import {TokenApi} from "../../api/automationapi.js";
 
+// Each family uses one radio group. Independent capabilities remain combinable.
+const accessLevels = [
+    {key: "cluster", label: "cluster"},
+    {key: "instance", label: "guest instances"},
+    {key: "catalog", label: "token catalog and keys"},
+];
+
 // Create dialog shared by the standalone Automation Center page (kept as a
 // compatibility shim) and the user manager's embedded Access Tokens tab.
 // The owner select is only rendered when the caller supplies a user list; an
@@ -24,7 +31,7 @@ class TokenCreateWid extends FormModalWid {
 
     loading() {
         super.loading();
-        // The selected owner decides whether the cluster write preset applies.
+        this.view.on("change", "[data-token-choice]", () => this.syncChoices());
         this.view.off("change.tokenowner").on("change.tokenowner", "select[name='user']",
             () => this.applyOwnerGroups());
     }
@@ -96,7 +103,7 @@ class TokenCreateWid extends FormModalWid {
 
     // Account types are admin or guest. A named owner whose role is unknown
     // (the account list has not loaded yet, failed to load, or lists a type
-    // other than admin) fails closed as a guest so Cluster · read/write is not
+    // other than admin) fails closed as a guest so privileged access is not
     // offered; an empty owner means the signed-in administrator.
     ownerType() {
         const name = this.ownerName();
@@ -108,25 +115,38 @@ class TokenCreateWid extends FormModalWid {
         return type === "admin" ? "admin" : "guest";
     }
 
-    // Guests may not hold Cluster · read/write: hide the preset row, clear a
-    // previously checked box so it cannot be submitted, and explain the limit.
     applyOwnerGroups() {
         const self = this.selfService;
         const guest = !self && Permission.isGuestTokenOwner(this.ownerType());
-        const row = this.view.find('[data-token-group-row="cluster-write"]');
-        row.toggleClass("d-none", guest || self);
-        if (guest || self) {
-            row.find("input[name='scopes'][value='cluster-write']").prop("checked", false);
+        const allowed = self ? this.groups : Permission.tokenGroupsForOwner(this.ownerType());
+        for (const group of this.groups) {
+            const hidden = !allowed.includes(group);
+            const row = this.view.find(`[data-token-group-row="${group}"]`);
+            row.toggleClass("d-none", hidden);
+            if (hidden) {
+                row.find("input").prop("checked", false);
+            }
         }
         this.view.find("[data-token-guest-hint]").toggleClass("d-none", !guest);
         this.view.find("[data-token-self-hint]").toggleClass("d-none", !self);
         this.view.find("[data-token-self-empty]").toggleClass("d-none", !(self && !this.groups.length));
-        if (self) {
-            // A fine-scope token with no fully held preset cannot clone its
-            // scopes through this group-based dialog; it would send an empty
-            // scope list, which the server defaults to cluster:r and rejects.
-            this.view.find("[name=finish-btn]").prop("disabled", this.groups.length === 0);
+        this.syncChoices();
+    }
+
+    syncChoices() {
+        const admin = this.view.find("#tokenGroup-admin").is(":checked");
+        const others = this.view.find("[data-token-choice]").not("#tokenGroup-admin");
+        others.prop("disabled", admin);
+        if (admin) {
+            others.prop("checked", false);
         }
+        this.view.find("[data-token-family]").each(function () {
+            if (!$(this).find("input:checked").length) {
+                $(this).find('input[value=""]').prop("checked", true);
+            }
+        });
+        // An empty list would silently grant the server's default scope.
+        this.view.find("[name=finish-btn]").prop("disabled", !this.data().scopes.length);
     }
 
     defaultOwner(names) {
@@ -147,26 +167,24 @@ class TokenCreateWid extends FormModalWid {
             form.reset();
         }
         if (this.selfService) {
-            this.view.find("input[name='scopes']").prop("checked", false);
+            this.view.find("[data-token-choice]").prop("checked", false);
             // Default to the usual runner preset when this token may mint it,
             // otherwise to the first available preset.
             const preferred = this.groups.indexOf("env-automation") >= 0
                 ? "env-automation" : (this.groups[0] || "");
             if (preferred) {
-                this.view.find(`input[name='scopes'][value='${preferred}']`).prop("checked", true);
+                this.view.find(`input[data-token-choice][value='${preferred}']`).prop("checked", true);
             }
         } else {
             // instance-write covers creating and operating guests, the usual CI preset.
-            this.view.find("input[name='scopes'][value='instance-write']").prop("checked", true);
+            this.view.find("input[data-token-choice][value='instance-write']").prop("checked", true);
         }
         this.populateOwners();
     }
 
     data() {
-        const scopes = [];
-        this.view.find("input[name='scopes']:checked").each(function () {
-            scopes.push($(this).val());
-        });
+        const scopes = this.view.find("[data-token-choice]:checked:not(:disabled)")
+            .map((_, input) => input.value).get();
         // Defense in depth: a hidden preset must never travel in the create
         // body even if a box was checked before the owner changed.
         const allowed = this.selfService
@@ -180,23 +198,55 @@ class TokenCreateWid extends FormModalWid {
         };
     }
 
-    template() {
-        let groupInputs = "";
-        for (const group of this.groups) {
-            const scopes = Permission.groupScopes(group).join(", ");
-            groupInputs += `
-            <div class="form-group col-12 col-md-6" data-token-group-row="${group}">
+    groupInputs() {
+        const remaining = new Set(this.groups);
+        let html = "";
+        for (const {key, label} of accessLevels) {
+            const choices = ["read", "write"].filter(level => remaining.has(key + "-" + level));
+            if (!choices.length) {
+                continue;
+            }
+            const options = choices.map(level => {
+                const group = key + "-" + level;
+                remaining.delete(group);
+                return `
+                    <label class="mr-3 mb-1" data-token-group-row="${group}"
+                           title="${Permission.groupDescription(group)}">
+                        <input type="radio" name="access-${key}" data-token-choice
+                               id="tokenGroup-${group}" value="${group}">
+                        ${I18N.i(level === "read" ? "read only" : "read/write")}
+                    </label>`;
+            }).join("");
+            html += `
+                <fieldset class="form-group col-12 mb-2" data-token-family="${key}">
+                    <legend class="col-form-label-sm mb-0">${I18N.i(label)}</legend>
+                    <label class="mr-3 mb-1">
+                        <input type="radio" name="access-${key}" data-token-choice value="" checked>
+                        ${I18N.i("token no access")}
+                    </label>${options}
+                </fieldset>`;
+        }
+        for (const group of remaining) {
+            const admin = group === "admin";
+            html += `
+            <div class="form-group ${admin ? "col-12 border-top pt-2" : "col-12 col-md-6"}"
+                 data-token-group-row="${group}">
                 <label class="d-flex align-items-start mb-0" for="tokenGroup-${group}"
                        title="${Permission.groupDescription(group)}">
-                    <input type="checkbox" class="mr-2 mt-1" name="scopes"
+                    <input type="checkbox" class="mr-2 mt-1" data-token-choice
                            id="tokenGroup-${group}" value="${group}">
                     <span>
                         <span class="d-block">${Permission.groupLabel(group)}</span>
-                        <small class="form-text text-muted mt-0">${scopes}</small>
+                        <small class="form-text text-muted mt-0">${admin ? Permission.groupDescription(group)
+                            : Permission.groupScopes(group).join(", ")}</small>
                     </span>
                 </label>
             </div>`;
         }
+        return html;
+    }
+
+    template() {
         return this.compile(`
         <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
         <div class="modal-content">
@@ -227,7 +277,7 @@ class TokenCreateWid extends FormModalWid {
                     </div>
                     <div class="form-group col-12">
                         <label class="col-form-label-sm">{{'permission groups' | i}}</label>
-                        <div class="form-row">${groupInputs}</div>
+                        <div class="form-row">${this.groupInputs()}</div>
                         <small class="form-text text-muted">{{'permission group hint' | i}}</small>
                         <small class="form-text text-warning d-none" data-token-guest-hint
                                role="note">{{'token guest group hint' | i}}</small>
@@ -360,6 +410,9 @@ export class TokensPage extends AutomationPage {
         this.createWid.setOwners(this.users, this.selfService ? this.owner : this.user);
         this.createWid.onsubmit(() => {
             const data = this.createWid.data();
+            if (!data.scopes.length) {
+                return false;
+            }
             if (!data.name) {
                 this.fail(null, I18N.i("token name required"));
                 return;
@@ -413,10 +466,13 @@ export class TokensPage extends AutomationPage {
         if (!item) {
             return [];
         }
-        if (Array.isArray(item.groups) && item.groups.length) {
-            return item.groups.slice();
+        const groups = item.groups?.length ? item.groups.slice() : Permission.deriveGroups(item.scopes);
+        // The API reports admin only in scopes, including for mixed tokens.
+        if (item.scopes?.includes("admin") && !groups.includes("admin")) {
+            groups.push("admin");
         }
-        return Permission.deriveGroups(item.scopes || []);
+        // cluster-write includes cluster:r, so the API also reports cluster-read.
+        return groups.includes("cluster-write") ? groups.filter(group => group !== "cluster-read") : groups;
     }
 
     groupBadges(item) {
@@ -471,7 +527,7 @@ export class TokensPage extends AutomationPage {
         const token = (created && created.token) || "";
         const groups = this.tokenGroups(created);
         const groupText = groups.map((group) =>
-            `${Permission.groupShortLabel(group)} (${group})`).join(", ");
+            group === "admin" ? group : `${Permission.groupShortLabel(group)} (${group})`).join(", ");
         this.q("#tokenReveal").html(`
             <div class="alert alert-warning">${I18N.i("token only shown once")}</div>
             <p class="mb-2">${I18N.i("name")}: <b>${(created && created.name) || ""}</b>

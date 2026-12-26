@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/alert"
 	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/network"
 	"github.com/danieldin95/lightstar/pkg/schema"
@@ -265,6 +266,13 @@ func OpenLANEnabled() bool {
 }
 
 func (Cluster) Router(router *mux.Router) {
+	router.HandleFunc("/api/v1/cluster/alerts/settings", ClusterAlerts{}.Settings).Methods("GET", "PUT")
+	router.HandleFunc("/api/v1/cluster/alerts/settings/test", ClusterAlerts{}.Test).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/alerts/subscription", ClusterAlerts{}.Subscription).Methods("GET", "PUT")
+	router.HandleFunc("/api/v1/cluster/alerts/subscription/test", ClusterAlerts{}.TestSubscription).Methods("POST")
+	router.HandleFunc("/api/v1/cluster/alerts/users", ClusterAlerts{}.Users).Methods("GET")
+	router.HandleFunc("/api/v1/cluster/alerts/users/{username}", ClusterAlerts{}.User).Methods("PUT")
+	router.HandleFunc("/api/v1/cluster/alerts", ClusterAlerts{}.History).Methods("GET")
 	if OpenLANConfigurable() {
 		router.HandleFunc("/api/v1/cluster/openlan", Cluster{}.OpenLAN).Methods("GET", "PUT")
 		router.HandleFunc("/api/v1/cluster/openlan/plan", Cluster{}.OpenLAN).Methods("POST")
@@ -1295,6 +1303,7 @@ func logProbeTransition(name string, previous, current schema.NodeStatus) {
 	default:
 		libstar.Warn("cluster probe %s is %s: %s", name, current.State, current.Message)
 	}
+	alert.NotifyNodeState(name, previous.State, current.State, current.Message)
 }
 
 func fetchNodeFacts(node schema.ClusterNode) (schema.NodeFacts, error) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/danieldin95/lightstar/pkg/alert"
 	"github.com/danieldin95/lightstar/pkg/autostart"
 	"github.com/danieldin95/lightstar/pkg/compute"
 	"github.com/danieldin95/lightstar/pkg/evidence"
@@ -160,6 +161,9 @@ func main() {
 	// Start
 	go h.Start()
 	if cfg.ClusterListen != "" {
+		if err := alert.Init(service.SERVICE.Cluster.Dir + "/alerts"); err != nil {
+			libstar.Warn("alert email notifications disabled: %v", err)
+		}
 		if err := api.StartBootstrapSchedules(service.Manager.Path); err != nil {
 			libstar.Warn("bootstrap schedules disabled: %v", err)
 		}

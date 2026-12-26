@@ -267,6 +267,7 @@ Alice 和目标 UUID，再用各目标节点的 Admin Token 执行。节点审�
 | [部署密钥](../pkg/service/secret.go) | 节点 `secrets.json` 按名称保存公钥元信息及可选的加密私钥，依赖 `secret.key`。项目和自动化仓库通过 `auth.secretRef` 引用 |
 | [Agent 认证](../pkg/service/catalog_auth.go) | `catalog.json` 与 `catalog.key` 成对管理。管理面按部署所有者取默认认证快照，通过节点创建请求下发，空快照也明确传递，避免回退到其他账号的凭据 |
 | [审计](../pkg/service/history.go) | `history.json` 保存操作记录，内存列表最多 20,000 条。管理面和远端节点各记录本端观察到的调用 |
+| [邮件告警](../pkg/alert/manager.go) | 管理面 `cluster/alerts/settings.json` 保存 SMTP 发送配置，`history.json` 保存投递历史，`users.json` 按用户名保存个人接收邮箱与订阅事件；SMTP 密码由 `alert.key` 以 AES-GCM 加密。全局配置与个人接收配置分离 |
 
 部署密钥、客户机 SSH 公钥及 Agent 认证是客户机初始化的输入，只用于相应的
 工作负载。它们不授予 PolarStar 或 LightStar API 权限。

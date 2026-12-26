@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/danieldin95/lightstar/pkg/alert"
 	"github.com/danieldin95/lightstar/pkg/libstar"
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
@@ -210,6 +211,11 @@ func (u User) Delete(w http.ResponseWriter, r *http.Request) {
 	if auths := RequestService(r).CatalogAuths; auths != nil {
 		if err := auths.DeleteOwner(name); err != nil {
 			libstar.Warn("User.Delete catalog auth for %s: %s", name, err)
+		}
+	}
+	if u.Manager {
+		if err := alert.DeleteUserSettings(name); err != nil {
+			libstar.Warn("User.Delete alert settings for %s: %s", name, err)
 		}
 	}
 	ResponseMsg(w, 0, "success")

@@ -39,6 +39,43 @@ export class ClusterApi extends V1Api {
         this.getJSON("/cluster/dashboard/history?" + query, done, fail);
     }
 
+    alertSettings(done, fail) {
+        this.getJSON("/cluster/alerts/settings", done, fail);
+    }
+
+    updateAlertSettings(body, done, fail) {
+        this.putJSON("/cluster/alerts/settings", body, done, fail);
+    }
+
+    testAlertSettings(username, done, fail) {
+        const body = username ? {username} : {};
+        this.postJSON("/cluster/alerts/settings/test", body, done, fail);
+    }
+
+    alertHistory(limit, done, fail) {
+        this.getJSON(`/cluster/alerts?limit=${encodeURIComponent(limit || 30)}`, done, fail);
+    }
+
+    alertUsers(done, fail) {
+        this.getJSON("/cluster/alerts/users", done, fail);
+    }
+
+    updateAlertUser(username, body, done, fail) {
+        this.putJSON(`/cluster/alerts/users/${encodeURIComponent(username)}`, body, done, fail);
+    }
+
+    alertSubscription(done, fail) {
+        this.getJSON("/cluster/alerts/subscription", done, fail);
+    }
+
+    updateAlertSubscription(body, done, fail) {
+        this.putJSON("/cluster/alerts/subscription", body, done, fail);
+    }
+
+    testAlertSubscription(done, fail) {
+        this.postJSON("/cluster/alerts/subscription/test", {}, done, fail);
+    }
+
     // Registered nodes plus the built-in localhost node.
     nodes(done, fail) {
         this.getJSON("/nodes", done, fail);

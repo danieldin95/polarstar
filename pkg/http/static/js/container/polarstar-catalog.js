@@ -1602,35 +1602,17 @@ export class Catalog extends Container {
         $(this.id("#catalog-remove-submit"))
             .removeClass("d-none").prop("disabled", false).text(I18N.i("remove"));
         this.setForceRequired(this.detailItemFor(node, name)?.protected);
-        this.showRemoveModal(node, name);
+        this.showCatalogModal(this.id("#catalog-remove-modal"), () => this.openRemove(node, name));
     }
 
-    // Bootstrap ignores show() while the same dialog's hide transition is
-    // still running; queue the open behind the pending hidden event so a
-    // dialog reopened right after a create/close still appears. reopen is the
-    // entry method, which re-applies the dialog state before showing.
+    // Bootstrap 4 resets _isTransitioning before the backdrop finishes
+    // fading out. Reopening during that gap lets the previous hide remove
+    // the new backdrop. Reapply the dialog state after hidden.bs.modal.
     showCatalogModal(selector, reopen) {
         const modal = $(selector);
         const instance = modal.data("bs.modal");
-        if (instance && instance._isTransitioning) {
-            if (!instance._isShown) {
-                modal.one("hidden.bs.modal.polarstar-open", reopen);
-            }
-            return;
-        }
-        modal.modal("show");
-    }
-
-    // Bootstrap ignores show() while a previous hide transition is still
-    // running; queue the open behind the pending hidden event so a second row
-    // action right after a successful delete still gets its dialog.
-    showRemoveModal(node, name) {
-        const modal = $(this.id("#catalog-remove-modal"));
-        const instance = modal.data("bs.modal");
-        if (instance && instance._isTransitioning) {
-            if (!instance._isShown) {
-                modal.one("hidden.bs.modal.polarstar-open", () => this.openRemove(node, name));
-            }
+        if (instance && !instance._isShown && (instance._isTransitioning || instance._backdrop)) {
+            modal.off("hidden.bs.modal.polarstar-open").one("hidden.bs.modal.polarstar-open", reopen);
             return;
         }
         modal.modal("show");
@@ -1725,6 +1707,15 @@ export class Catalog extends Container {
     // state when one detail is opened right after another was closed (the
     // pending hide of the old element cannot hide the new one).
     openDetail(node, key) {
+        // Keep Bootstrap's backdrop transition handler alive until it emits
+        // hidden. Removing the backdrop early strands the delete dialog.
+        const remove = $(this.id("#catalog-remove-modal"));
+        const instance = remove.data("bs.modal");
+        if (instance && !instance._isShown && (instance._isTransitioning || instance._backdrop)) {
+            remove.off("hidden.bs.modal.polarstar-detail")
+                .one("hidden.bs.modal.polarstar-detail", () => this.openDetail(node, key));
+            return;
+        }
         if (!this.detailable() || !node || !key) {
             return;
         }

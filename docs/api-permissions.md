@@ -40,7 +40,7 @@
 4. **legacy `/api/*` 的 token 授权已统一（2026-12-18）**：token 不再继承 owner 的 admin 角色放行 legacy，而是按统一 scope 映射判定（见 §4.2/§4.7/§10.1）；manager `/api/user*` 对 token 要求 admin 角色 + `admin` scope；
 5. 代理在管理面审计用户操作，节点按本地调用凭据审计。请求 ID 用于关联两端记录。
 6. manager 的 Codex/DeepSeek 认证**按账号隔离（2026-12-19）**：admin 和每个 guest 各有自己的独立认证记录；每个账号默认管理自己的记录，管理员身份可用 `?user=<账号>` 代管其他账号。manager 上 guest 密码会话与具有 `env:rw`（环境自动化）或 `catalog:rw`（所属资源 · 读写）的 guest token 都可保存/清除/测试/下载自己的认证；只读 scope 只能读取自己的状态；节点 listener 的密码 guest 会话仍被拒绝。环境创建与重新引导使用环境 owner 自己的认证；owner 未配置时不注入、不回退到管理员或节点 catalog。旧单账号 `catalog.json` 加载为 admin 的记录；
-7. **PolarStar 管理面 guest-owned token 的权限上限（2026-12-19）**：管理面 guest 账号名下的 token 只能拥有 `env-automation`（`catalog:r`、`env:rw`）、`owner-admin`（`catalog:rw`、`image:rw`、`guest:rw`、`network:rw`）和 `cluster-read`（`cluster:r`）这三组及其细粒度子集；`cluster:rw` 与 `admin` scope 只允许 admin 账号名下的 token。两个签发入口对 guest owner 返回 422，已存在的违规 guest token 在认证时被拒绝，Dashboard 在所属账号为 guest 时隐藏 **Cluster · read/write** 组。节点 listener 上 guest 名下的节点侧 scope（`instance:*`、`template:*`、`secret:*`、`node:*`）不受这三组限制，但 guest token 两端都不得携带 `admin` scope。
+7. **PolarStar 管理面 guest-owned token 的权限上限（2026-12-19）**：管理面 guest 账号名下的 token 只能拥有 `env-automation`（`catalog:r`、`env:rw`）、`owner-admin`（`catalog:rw`、`image:rw`、`guest:rw`、`network:rw`）和 `cluster-read`（`cluster:r`）这三组及其细粒度子集；`cluster:rw` 与 `admin` scope 只允许 admin 账号名下的 token。两个签发入口对 guest owner 返回 422，已存在的违规 guest token 在认证时被拒绝，Dashboard 在所属账号为 guest 时隐藏并清除集群读写和管理员全部权限。管理员选择全部权限时直接签发 `admin` scope。节点 listener 上 guest 名下的节点侧 scope（`instance:*`、`template:*`、`secret:*`、`node:*`）不受这三组限制，但 guest token 两端都不得携带 `admin` scope。
 
 ## 1. 控制面边界
 
@@ -416,6 +416,7 @@ token 在 legacy `/api/*` 上不再靠 owner 角色 `admin` 放行（§10.1 已�
 | UI | `/ui`、`/ui/console` | PolarStar Dashboard、控制台 | `/ui` 按身份和权限显示页面，控制台授权见 §5.6 |
 | 节点注册/生命周期 | `/api/v1/nodes*` | 注册、编辑、删除、probe、disable/enable、drain、maintenance、quarantine、facts、token 自检 | `clusterAccessAllowed`（guest 会话只读） |
 | 聚合读/typed 写 | `/api/v1/cluster/*` | 实例、网络、存储、模板、镜像、环境、任务、健康 | 集群权限或对应资源权限（见 §5.2） |
+| 邮件发送/接收设置 | `/api/v1/cluster/alerts*` | SMTP 发送配置、全局测试、用户邮箱接收订阅与投递记录 | 全局发送设置/投递记录：`cluster:r` 读取、`cluster:rw` 修改/测试；用户邮箱清单与指定用户测试需 `cluster:rw`；`/subscription` 允许任一已认证账号修改自己的接收设置，manager guest 密码会话仅能写/测试自己的订阅 |
 | Manager 用户/token | `/api/user`、`/api/v1/token` | PolarStar 自己的用户与 token | 管理员会话；token 访问 `/api/user*` 还须 admin owner 角色 + `admin` scope；`/api/v1/token` 另外允许 guest 密码会话/guest token 自助管理自己的 token（§3.3.1）；`/api/me` 任意 token |
 | Manager 审计 | `/api/audit`、`/api/audit/meta`、`/api/audit/export` | 管理面自己的写操作审计（含归属到节点的转发写） | admin 会话/具备集群读取权限的管理员令牌；manager guest 密码会话仅自己的记录（见 §5.7） |
 | 通用代理 | `/api/v1/nodes/{node}/proxy/api/...`、`.../proxy/ext/...` | 鉴权后通过节点凭据调用目标 API | admin 会话或资源/cluster token（token 只能代理自己可见/有权限的资源项，集合 GET/HEAD 一律 403）；manager guest 密码会话仅限 catalog 资源、环境预检、自己客户机的实例路径（export/diagnostics/logs/diff/bundle 等）与归属自己的证据包条目，且只操作自己的资源（§3.3.3）；私钥材料对非管理员一律 403（§5.5） |
@@ -483,6 +484,7 @@ token 且有 env:rw                      -> 本账号托管环境读写、引导
 | 集群环境 | `GET/POST /api/v1/cluster/environments`、`GET/DELETE .../environments/{name}`、`POST .../clone`、`POST .../{name}/retry`（重试失败创建）、`POST .../{name}/renew`（续期） |
 | 集群任务 | `GET /api/v1/cluster/tasks`、`GET/DELETE /api/v1/cluster/tasks/{id}`（DELETE 仅删除已完成/失败记录） |
 | Catalog 分发 | `POST /api/v1/cluster/catalog/copy`（202 + `ct-` 任务，op `cluster.catalog.copy`） |
+| 邮件发送/接收设置 | `GET/PUT /api/v1/cluster/alerts/settings`（发送配置）、`POST .../settings/test`（请求体可选 `{"username":"alice"}` 测试该用户接收邮箱）、`GET .../alerts/users`（账号及当前接收设置）、`PUT .../alerts/users/{username}`（管理员设置 guest 接收邮箱）、`GET/PUT .../alerts/subscription`（当前账号接收设置）、`POST .../subscription/test`、`GET /api/v1/cluster/alerts?limit=100` |
 | 健康 | `GET /api/v1/cluster/health` |
 
 独立 PolarStar 的管理员可在首次接入前使用下方的 [OpenLAN 连接设置](openlan.md)接口。

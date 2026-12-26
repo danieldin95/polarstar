@@ -73,20 +73,22 @@ never targets a node other than `POLARSTAR_NODE` (default `node-250`). Manager
 auth is the same as the node-manager script: `POLARSTAR_COOKIE` (session cookie
 value), `POLARSTAR_TOKEN` (admin-scope bearer) or `POLARSTAR_USER`/
 `POLARSTAR_PASSWORD`. Set `POLARSTAR_TEST_IMAGE` to a public image or let the
-suite select a public image on the target node. Set
+suite select a public image on the target node. Set `POLARSTAR_TEST_BRIDGE`
+to an existing bridge if the node lacks the default `virbr0`. Set
 `POLARSTAR_SKIP_INSTANCE=1` to skip the disposable guest cases.
 
 ```bash
 POLARSTAR_URL=https://127.0.0.1:10011 \
 POLARSTAR_COOKIE=<admin session cookie> \
 POLARSTAR_NODE=node-250 \
+POLARSTAR_TEST_BRIDGE=virbr1 \
 POLARSTAR_TEST_IMAGE=jammy \
   python3 tests/polarstar-permission.py
 ```
 
 The checks encode the 2026-12-18 fixes: an admin-owned cluster-read token
-cannot use legacy `/api/user` or mint tokens, node service-token metadata
-follows node visibility, proxy collection GET (even with `?name=`) is rejected,
+cannot use legacy `/api/user` or mint tokens, guest sessions cannot read node credentials or their metadata even on visible
+nodes, proxy collection GET (even with `?name=`) is rejected,
 public guests are read-only for non-owners and guest-owned `catalog:rw` tokens
 cannot write resources they do not own. Per-account Codex auth (2026-12-19) is
 covered in the manager area: a fresh guest has no Codex auth of its own (no

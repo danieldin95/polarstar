@@ -377,18 +377,20 @@ cookie）或 `POLARSTAR_USER`/`POLARSTAR_PASSWORD`。成功后自动删除测试
 指定（默认 `node-250`）。管理面认证同节点管理脚本：`POLARSTAR_COOKIE`（会话
 cookie）、`POLARSTAR_TOKEN`（admin scope bearer）或 `POLARSTAR_USER`/
 `POLARSTAR_PASSWORD`。可用 `POLARSTAR_TEST_IMAGE` 指定公共镜像，默认从目标节点自动选择公共镜像。
+如果节点没有默认网桥 `virbr0`，可用 `POLARSTAR_TEST_BRIDGE` 指定已有网桥。
 设置 `POLARSTAR_SKIP_INSTANCE=1` 可跳过一次性客户机用例。
 
 ```bash
 POLARSTAR_URL=https://127.0.0.1:10011 \
 POLARSTAR_COOKIE=<管理员会话 cookie> \
 POLARSTAR_NODE=node-250 \
+POLARSTAR_TEST_BRIDGE=virbr1 \
 POLARSTAR_TEST_IMAGE=jammy \
   python3 tests/polarstar-permission.py
 ```
 
 用例已编码 2026-12-18 的修复：admin owner 的 cluster-read token 不能走 legacy
-`/api/user` 或签发 token；节点被隐藏时其 service token 元数据不可读；代理集合
+`/api/user` 或签发 token；guest 会话即使能看到节点也不能读取节点令牌元数据；代理集合
 GET（即使带 `?name=`）被拒绝；public 客户机对非 owner 只读；guest 所有的
 `catalog:rw` token 不能写入 owner 不是自己的资源。2026-12-19 的按账号 Codex 认证也在
 manager 区域覆盖：新 guest 没有自己的 Codex 认证（不回退到 admin）；持有 `env:rw`/

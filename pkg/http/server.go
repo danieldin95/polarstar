@@ -419,6 +419,23 @@ func managerGuestTokenSelfService(user schema.User, r *http.Request, clusterOnly
 	}
 }
 
+// managerGuestAlertSubscriptionSelfService lets a guest password session edit
+// and test only its own email alert subscription. The handler derives the
+// username from the authenticated identity, never from the request body.
+func managerGuestAlertSubscriptionSelfService(user schema.User, r *http.Request, clusterOnly bool) bool {
+	if !clusterOnly || user.Token != "" || user.Type != "guest" {
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/v1/cluster/alerts/subscription":
+		return r.Method == http.MethodPut
+	case "/api/v1/cluster/alerts/subscription/test":
+		return r.Method == http.MethodPost
+	default:
+		return false
+	}
+}
+
 func (h *Server) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.clusterOnly {
@@ -495,6 +512,7 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 			// token self-service above) on the manager; the handlers enforce
 			// own-account access and the admin/cluster:rw exclusion.
 			catalogAuthSelf := managerGuestCatalogAuthSelfService(user, r, h.clusterOnly)
+			alertSubscriptionSelf := managerGuestAlertSubscriptionSelfService(user, r, h.clusterOnly)
 			// A guest password session may also manage its own environments and
 			// catalog resources (and their preflight/owner/copy paths) on the
 			// manager; handlers and the node proxy enforce object ownership.
@@ -505,7 +523,7 @@ func (h *Server) Middleware(next http.Handler) http.Handler {
 			// keeps its existing role/cluster-read allow list after the legacy
 			// token write gate.
 			if (user.Type == "admin" && !(legacyToken && !h.clusterOnly)) ||
-				legacyTokenOK || clusterRead || tokenV1 || tokenMeta || public || legacyGuest || tokenSelf || passwordSelf || catalogAuthSelf || ownerSelf {
+				legacyTokenOK || clusterRead || tokenV1 || tokenMeta || public || legacyGuest || tokenSelf || passwordSelf || catalogAuthSelf || alertSubscriptionSelf || ownerSelf {
 				api.UpdateCookie(w, r, user)
 				if r.Method != http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/") {
 					// A write can change what any cached GET should return.

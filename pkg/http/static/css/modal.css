@@ -1089,3 +1089,178 @@
         row-gap: .5rem;
     }
 }
+
+/* Email alert dialogs: keep settings and history in explicit cards and use
+   the PolarStar theme tokens for both checkbox variants. */
+.modal .alert-settings-card {
+    margin: 0 0 .75rem;
+    overflow: hidden;
+    border: 1px solid var(--card-border) !important;
+    border-radius: var(--card-radius) !important;
+    background: linear-gradient(180deg, var(--card-bg-top), var(--card-bg-bottom));
+    box-shadow: var(--card-inset);
+}
+.modal .alert-settings-card:last-child {
+    margin-bottom: 0;
+}
+.modal .alert-settings-card > .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    margin: 0;
+    padding: .62rem .9rem;
+    border: 0 !important;
+    border-bottom: 1px solid var(--card-border) !important;
+    border-radius: 0 !important;
+    background: var(--card-head-bg);
+    color: var(--ps-heading);
+    font-size: .78rem;
+    font-weight: 600;
+}
+.modal .alert-settings-card > .card-header > .bi,
+.modal .alert-settings-card .alert-card-title > .bi {
+    color: var(--ps-link);
+}
+.alert-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+}
+.modal .alert-settings-card > .card-body {
+    padding: .9rem 1rem;
+}
+.modal .alert-history-card > .card-body {
+    padding: 0;
+}
+.modal .alert-history-card .table {
+    color: var(--ps-text);
+}
+.modal .alert-history-card .table thead th {
+    border-bottom-color: var(--card-border);
+    background: var(--card-head-bg);
+    color: var(--ps-muted);
+    font-size: .68rem;
+    font-weight: 600;
+}
+.modal .alert-history-card .table :is(td, th) {
+    border-color: var(--card-border);
+}
+.alert-user-email-editor {
+    margin-bottom: 1rem;
+    padding: .75rem;
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    background: var(--ps-row);
+}
+.alert-user-email-editor > label {
+    display: block;
+    margin-bottom: .45rem;
+    color: var(--ps-heading);
+    font-weight: 600;
+}
+.alert-user-email-editor .form-group {
+    margin-bottom: .35rem;
+}
+.alert-user-email-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .5rem;
+    min-height: 2rem;
+}
+[data-theme="light"] .alert-user-email-editor {
+    background: var(--ps-panel);
+}
+
+.alert-check {
+    display: inline-flex;
+    align-items: center;
+    gap: .55rem;
+    min-height: 1.5rem;
+    margin: 0;
+    color: var(--ps-text);
+    font-weight: 400;
+    cursor: pointer;
+}
+.alert-check > span:last-child {
+    line-height: 1.35;
+}
+.alert-checkbox input[type="checkbox"] {
+    position: static;
+    flex: 0 0 auto;
+    margin: 0;
+}
+.modal .alert-settings-card .alert-checkbox input[type="checkbox"]:not(:checked) {
+    border-color: var(--ps-button-border);
+    background-color: var(--ps-panel);
+    box-shadow: none;
+}
+.modal .alert-settings-card .alert-checkbox input[type="checkbox"]:checked {
+    border-color: var(--ps-link);
+    background-color: var(--ps-primary);
+}
+[data-theme="light"] .modal .alert-settings-card .alert-checkbox input[type="checkbox"]:checked {
+    border-color: var(--ps-primary);
+}
+.modal .alert-settings-card .alert-checkbox input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--ps-link);
+    outline-offset: 2px;
+}
+.modal .alert-settings-card .alert-checkbox input[type="checkbox"]:disabled {
+    border-color: var(--ps-button-border);
+    background-color: var(--ps-disabled);
+    opacity: .7;
+}
+
+.alert-switch {
+    position: relative;
+}
+.alert-switch input[type="checkbox"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
+.alert-switch-control {
+    position: relative;
+    flex: 0 0 auto;
+    width: 2.15rem;
+    height: 1.2rem;
+    border: 1px solid var(--ps-button-border);
+    border-radius: 999px;
+    background: var(--ps-track);
+    transition: background-color .15s ease, border-color .15s ease;
+}
+.alert-switch-control::after {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: calc(1.2rem - 6px);
+    height: calc(1.2rem - 6px);
+    border-radius: 50%;
+    background: var(--ps-muted);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .32);
+    content: "";
+    transition: transform .15s ease, background-color .15s ease;
+}
+.alert-switch input[type="checkbox"]:checked + .alert-switch-control {
+    border-color: var(--ps-link);
+    background: var(--ps-primary);
+}
+.alert-switch input[type="checkbox"]:checked + .alert-switch-control::after {
+    transform: translateX(.95rem);
+    background: #fff;
+}
+.alert-switch input[type="checkbox"]:focus-visible + .alert-switch-control {
+    outline: 2px solid var(--ps-link);
+    outline-offset: 2px;
+}
+.alert-switch input[type="checkbox"]:disabled ~ span {
+    color: var(--ps-disabled-text);
+    cursor: not-allowed;
+}
