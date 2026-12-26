@@ -5,8 +5,9 @@ import {DeploymentActions} from "../widget/automation/deploymentlogs.js";
 import {visibilityText as formatVisibility, bindVisibility, readVisibility} from "../widget/common/visibility.js";
 import {embeddedSSH} from "../widget/instance/polarstarssh.js";
 import {DEFAULT_DEPLOYMENT_DAYS, DEFAULT_DEPLOYMENT_TTL, EnvironmentDeployWid} from "../widget/automation/environmentdeploy.js";
-import {bindResourceNodes, environmentSources, isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
-    readInstanceLabels, sourceLabel, visibilitySelect} from "../widget/automation/environmentfields.js";
+import {bindResourceNodes, environmentKeys, fillKeySelect, formatInstanceLabels, isSSHRepository,
+    fillLibraryImages, libraryDefault, libraryImages, selectedImage,
+    readInstanceLabels, visibilitySelect} from "../widget/automation/environmentfields.js";
 import {readDataDisks, renderDataDisks} from "../widget/automation/environmentdisks.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {ClusterApi, ClusterGuestFactsApi} from "../api/clusterapi.js";
@@ -178,7 +179,7 @@ function parameterDetails(item) {
         return {
             name: member.name || I18N.i("deployment name"),
             template,
-            source: template || (image ? sourceLabel(IMAGE_PREFIX + image) :
+            source: template ? I18N.i("template") + " · " + template : (image ||
                 I18N.i(item.source ? "from git manifest" : "select at deployment")),
             clone: !clone && item.source ? fromGit : I18N.i(clone === "full" ? "full clone" : "linked clone"),
             labels: formatInstanceLabels(labels),
@@ -548,7 +549,7 @@ const PARAMETERS_OVERVIEW = `
 const PARAMETERS_INSTANCES = `
     <div class="card-body card-body-tbl" id="env-parameter-instances">
         <table class="table table-striped">
-            <thead><tr><th>{{'name' | i}}</th><th>{{'template or image' | i}}</th><th>{{'resources' | i}}</th>
+            <thead><tr><th>{{'name' | i}}</th><th>{{'image library' | i}}</th><th>{{'resources' | i}}</th>
                 <th>{{'clone mode' | i}}</th><th>{{'data disks' | i}}</th><th>{{'networks' | i}}</th></tr></thead>
             <tbody>
             {{each parameters.rows row}}
@@ -657,7 +658,7 @@ const DEPLOYMENT_MEMBERS = `
                 {{/if}}
                 <th>{{'instance' | i}}</th><th>{{'state' | i}}</th><th>{{'node' | i}}</th>
                 <th>{{'ip address' | i}}</th><th>{{'networks' | i}}</th>
-                <th>{{'template or image' | i}}</th><th>{{'actions' | i}}</th>
+                <th>{{'image library' | i}}</th><th>{{'actions' | i}}</th>
             </tr></thead>
             <tbody>
             {{each members member index}}
@@ -688,7 +689,7 @@ const DEPLOYMENT_MEMBERS = `
                 <td class="cell-node-name text-nowrap"><span class="node-name">{{member.node}}</span></td>
                 <td class="res-code">{{member.ip || '—'}}</td>
                 <td>{{member.networksText || '—'}}</td>
-                <td>{{member.template || member.image}}
+                <td>{{if member.template}}{{'template' | i}} · {{member.template}}{{else}}{{member.image}}{{/if}}
                     {{if member.clone}}<div class="small text-muted">{{'clone mode' | i}} · {{member.clone}}</div>{{/if}}
                     {{if member.dataDisksText}}<div class="small text-muted">{{'data disk' | i}} · {{member.dataDisksText}}</div>{{/if}}
                 </td>
@@ -1380,7 +1381,7 @@ export class Environments extends EnvironmentPage {
         this.secretSeq = 0;
         this.sshKeyPicker = null;
         this.createStep = 0;
-        this.createTemplates = [];
+        this.createImages = [];
         this.preflightSeq = {project: 0, auto: 0};
         this.pendingClone = null;
         this.cloneResources = null;
@@ -1482,7 +1483,7 @@ export class Environments extends EnvironmentPage {
                             <th>{{'owner' | i}}</th>
                             <th>{{'visibility' | i}}</th>
                             <th>{{'instances' | i}}</th>
-                            <th>{{'template or image' | i}}</th>
+                            <th>{{'image library' | i}}</th>
                             <th>{{'project' | i}}</th>
                             <th>{{'updated at' | i}}</th>`;
     }
@@ -1742,7 +1743,7 @@ export class Environments extends EnvironmentPage {
             {label: "state", value: item.stateLabel, state: item.state, stateClass: item.stateClass},
             {label: "owner", value: item.owner},
             {label: "template", value: item.template},
-            {label: "image", value: item.image},
+            {label: "image library", value: item.image},
             {label: "clone mode", value: item.clone},
             {label: "project url", value: item.projectURL, href: item.projectHref, external: true},
             {label: "git ref", value: item.projectRef},
@@ -1942,7 +1943,7 @@ export class Environments extends EnvironmentPage {
                                     <small class="form-text text-muted mb-2 mt-0" id="env-ttl-hint">{{'environment ttl hint' | i}}</small>
                                     <div class="form-row">
                                         <div class="form-group col-md-5 mb-0">
-                                            <label for="create-env-template" class="col-form-label-sm">{{'template or image' | i}}</label>
+                                            <label for="create-env-template" class="col-form-label-sm">{{'image library' | i}}</label>
                                             <select id="create-env-template" name="template"
                                                     class="form-control form-control-sm" required></select>
                                         </div>
@@ -2256,25 +2257,10 @@ export class Environments extends EnvironmentPage {
         box.toggleClass("d-none", !message).text(message || "");
     }
 
-    fillMemberTemplates() {
-        const names = this.createTemplates.map(item => item.name);
-        const modal = this.formModal("#create-modal");
-        modal.find("[data-env-member-row]").each((i, el) => {
-            const row = $(el);
-            const select = row.find("[name=memberTemplate]");
-            const current = select.val();
-            select.empty();
-            for (const {name, label} of this.createTemplates) {
-                select.append(new Option(label, name));
-            }
-            if (names.includes(current)) {
-                select.val(current);
-            } else if (!names.length) {
-                select.append(new Option(I18N.i("no available templates"), ""));
-            }
-            select.prop("disabled", !names.length);
-            bindResourceNodes(select, this.createTemplates, null, row.find(".env-member-row"));
-        });
+    fillMemberImages(row, wanted) {
+        const select = row.find("[name=memberTemplate]");
+        fillLibraryImages(select, this.createImages, wanted);
+        bindResourceNodes(select, this.createImages, null, row.find(".env-member-row"));
     }
 
     // ensureOption keeps a copied value selectable even when the node catalog
@@ -2387,7 +2373,7 @@ export class Environments extends EnvironmentPage {
         const rows = modal.find("#create-env-members");
         const seq = rows.children().length + 2;
         // One member per full-width row. The old half-width input-group let
-        // the template/clone selects squeeze the name input to a few
+        // the image/clone selects squeeze the name input to a few
         // pixels; the flex row keeps the name readable and wraps on narrow
         // dialogs.
         const row = $(`<div class="col-12 mb-2" data-env-member-row>
@@ -2395,8 +2381,8 @@ export class Environments extends EnvironmentPage {
                     <input type="text" class="form-control form-control-sm env-member-name"
                            name="memberName" autocomplete="off"
                            placeholder="vm${seq}" aria-label="${I18N.i("instance name")}">
-                    <select class="form-control form-control-sm env-member-template" name="memberTemplate"
-                            aria-label="${I18N.i("template or image")}"></select>
+                    <select class="form-control form-control-sm env-member-template" name="memberTemplate" required
+                            aria-label="${I18N.i("image library")}"></select>
                     <select class="form-control form-control-sm env-member-clone" name="memberClone"
                             aria-label="${I18N.i("clone mode")}">
                         <option value="linked" selected>${I18N.i("linked clone")}</option>
@@ -2427,14 +2413,7 @@ export class Environments extends EnvironmentPage {
             }
         }
         rows.append(row);
-        this.fillMemberTemplates();
-        const select = row.find("select[name=memberTemplate]");
-        const wanted = member && (member.template || member.image)
-            ? member.template || IMAGE_PREFIX + member.image
-            : String(modal.find("select[name=template]").val() || "");
-        if (wanted && (member || select.find("option").toArray().some((option) => option.value === wanted))) {
-            this.ensureOption(select, wanted);
-        }
+        this.fillMemberImages(row, member ? libraryDefault(member, this.pendingClone) : modal.find("[name=template]").val());
         this.updateCreateHostnames();
         if (!member) {
             row.find("input[name=memberName]").trigger("focus");
@@ -2456,14 +2435,14 @@ export class Environments extends EnvironmentPage {
         const modal = this.formModal("#create-modal");
         const members = [{
             name: modal.find("[name=firstMemberName]").val().trim() || name,
-            ...environmentSource(modal.find("[name=template]").val() || ""),
+            image: selectedImage(modal.find("[name=template]"), this.createImages),
             clone: modal.find("[name=clone]").val() || "linked",
         }];
         modal.find("#create-env-members [data-env-member-row]").each((i, el) => {
             const row = $(el);
             const member = {
                 name: String(row.find("input[name=memberName]").val() || "").trim(),
-                ...environmentSource(String(row.find("select[name=memberTemplate]").val() || "").trim()),
+                image: selectedImage(row.find("select[name=memberTemplate]"), this.createImages),
                 clone: String(row.find("select[name=memberClone]").val() || "linked"),
             };
             const resources = row.data("resources");
@@ -2521,8 +2500,8 @@ export class Environments extends EnvironmentPage {
                 return I18N.i("duplicate instance name");
             }
             seen.add(member.name);
-            if (!member.template && !member.image) {
-                return I18N.i("template required");
+            if (!member.image) {
+                return I18N.i("image required");
             }
         }
         return "";
@@ -2537,8 +2516,7 @@ export class Environments extends EnvironmentPage {
                 modal.find("[name=name]").focus();
                 return false;
             }
-            const error = value("template") !== ""
-                ? this.createMemberError(this.readCreateMembers(value("name"))) : "";
+            const error = this.createMemberError(this.readCreateMembers(value("name")));
             if (error) {
                 this.showCreateError(error);
                 return false;
@@ -2572,7 +2550,7 @@ export class Environments extends EnvironmentPage {
         modal.find("#create-env-shared-to").val("");
         modal.find("#create-env-visibility").val("private").trigger("change");
         modal.find("[data-environment-error]").addClass("d-none").text("");
-        this.createTemplates = [];
+        this.createImages = [];
         modal.find(".env-resource-nodes").remove();
         modal.find("#create-env-members").empty();
         modal.find("#create-env-networks").empty();
@@ -2584,9 +2562,6 @@ export class Environments extends EnvironmentPage {
             postCollapse.removeClass("show");
         }
         modal.find("[data-target='#create-env-post-collapse']").attr("aria-expanded", "false");
-        this.fillMemberTemplates();
-        modal.find("[name=template]").prop("disabled", true).empty()
-            .append(new Option(I18N.i("select template"), ""));
         this.showCreateStep(0);
         modal.find("select[name=secretRef]").empty()
             .append(new Option(I18N.i("public repository no key"), ""));
@@ -2612,12 +2587,12 @@ export class Environments extends EnvironmentPage {
             this.applyCloneSecrets();
         }
         this.updateCreateHostnames();
-        this.loadCreateTemplates();
+        this.loadCreateImages();
         this.loadCreateSecrets();
         this.loadPreflightNodes(modal);
     }
 
-    // Text fields and repository URLs can be placed immediately. Template,
+    // Text fields and repository URLs can be placed immediately. Images,
     // members and deploy keys are filled as their async option lists arrive.
     applyCloneFields(modal) {
         const source = this.pendingClone;
@@ -2648,14 +2623,6 @@ export class Environments extends EnvironmentPage {
             return;
         }
         this.cloneSelectionApplied = true;
-        const template = modal.find("[name=template]");
-        if (source.template && source.template !== "—") {
-            const first = (source.members || [])[0];
-            const value = first?.image && !first.template ? IMAGE_PREFIX + first.image : first?.template || source.template;
-            this.ensureOption(template, value);
-            template.prop("disabled", false);
-        }
-        this.fillMemberTemplates();
         for (const member of (source.members || []).slice(1)) {
             this.addCreateMember(member);
         }
@@ -2723,44 +2690,22 @@ export class Environments extends EnvironmentPage {
         this.applyCloneSecrets();
     }
 
-    // Sources are shared by name across the node catalogs. Placement is deferred.
-    loadCreateTemplates() {
+    loadCreateImages() {
         const modal = this.formModal("#create-modal");
         const select = modal.find("[name=template]");
         const seq = ++this.templateSeq;
-        select.prop("disabled", true).empty()
-            .append(new Option(I18N.i("loading templates"), ""));
-        const renderSources = (resp, images) => {
-            if (!this.alive || seq !== this.templateSeq) {
-                return;
-            }
-            const templates = environmentSources(resp).sort((a, b) => a.name.localeCompare(b.name));
-            this.createTemplates = templates.concat(environmentSources(images, IMAGE_PREFIX));
-            select.empty();
-            for (const {name, label} of this.createTemplates) {
-                select.append(new Option(label, name));
-            }
-            if (!this.createTemplates.length) {
-                select.append(new Option(I18N.i("no available templates"), ""));
-            }
-            select.prop("disabled", !this.createTemplates.length);
-            bindResourceNodes(select, this.createTemplates);
-            this.fillMemberTemplates();
+        fillLibraryImages(select, [], "", "loading");
+        const render = (resp, empty) => {
+            if (!this.alive || seq !== this.templateSeq) return;
+            this.createImages = libraryImages(resp);
+            const wanted = libraryDefault(this.pendingClone?.members?.[0], this.pendingClone);
+            fillLibraryImages(select, this.createImages, wanted, empty);
+            bindResourceNodes(select, this.createImages);
+            modal.find("[data-env-member-row]").each((_, el) => this.fillMemberImages($(el)));
             this.applyCloneSelection(modal);
             this.applyCloneSecrets();
         };
-        this.api.catalogRows("templates", (resp) => {
-            if (!this.alive || seq !== this.templateSeq) return;
-            this.api.catalogRows("images", (images) => renderSources(resp, images), () => renderSources(resp, null));
-        }, (err) => {
-            if (!this.alive || seq !== this.templateSeq) {
-                return;
-            }
-            this.createTemplates = [];
-            select.empty().append(new Option(I18N.i("failed to load templates"), ""));
-            this.fillMemberTemplates();
-            this.alertFailure(err);
-        });
+        this.api.catalogRows("images", resp => render(resp), () => render(null, "load images failed"));
     }
 
     resetCreateBranches(name, ref = "") {
@@ -2894,7 +2839,6 @@ export class Environments extends EnvironmentPage {
         }
         const modal = this.formModal("#create-modal");
         const name = String(modal.find("[name=name]").val() || "").trim();
-        const template = String(modal.find("[name=template]").val() || "");
         const projectURL = Utils.repositoryURL(modal.find("[name=projectUrl]").val());
         if (name === "") {
             this.showCreateStep(0);
@@ -2902,7 +2846,7 @@ export class Environments extends EnvironmentPage {
             return;
         }
         const members = this.readCreateMembers(name);
-        const error = template !== "" ? this.createMemberError(members) : "";
+        const error = this.createMemberError(members);
         if (error) {
             this.showCreateStep(0);
             this.showCreateError(error);
@@ -2957,8 +2901,7 @@ export class Environments extends EnvironmentPage {
             .map((key) => key.trim())
             .filter(Boolean);
         const cloneMode = String(modal.find("[name=clone]").val() || "linked");
-        const body = {clone: cloneMode};
-        if (template !== "") Object.assign(body, environmentSource(template));
+        const body = {clone: cloneMode, image: members[0].image};
         if (projectURL !== "") body.project = project;
         const days = Number(modal.find("#create-env-ttl").val());
         if (days !== DEFAULT_DEPLOYMENT_DAYS) {

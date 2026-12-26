@@ -4,8 +4,9 @@ import {I18N} from "../../lib/i18n.js";
 import {Utils} from "../../lib/utils.js";
 import {SavedSSHKeysWid} from "./savedsshkeys.js";
 import {readDataDisks, renderDataDisks} from "./environmentdisks.js";
-import {bindResourceNodes, environmentSources, isSSHRepository, environmentKeys, environmentSource, fillKeySelect, formatInstanceLabels, IMAGE_PREFIX,
-    readInstanceLabels, sourceLabel, visibilitySelect} from "./environmentfields.js";
+import {bindResourceNodes, environmentKeys, fillKeySelect, formatInstanceLabels, isSSHRepository,
+    fillLibraryImages, libraryDefault, libraryImages, selectedImage,
+    readInstanceLabels, visibilitySelect} from "./environmentfields.js";
 
 export const DEFAULT_DEPLOYMENT_DAYS = 3;
 export const DEFAULT_DEPLOYMENT_TTL = `${DEFAULT_DEPLOYMENT_DAYS}d`;
@@ -21,10 +22,6 @@ function requirementMark(required) {
     const label = I18N.i(required ? "required" : "optional");
     const icon = required ? "bi-asterisk is-required" : "bi-circle";
     return `<i class="bi ${icon} env-step-status" role="img" aria-label="${label}" title="${label}"></i>`;
-}
-
-function sourceValue(item) {
-    return item.image ? IMAGE_PREFIX + item.image : "";
 }
 
 function repositoryFields(auto) {
@@ -190,33 +187,28 @@ export class EnvironmentDeployWid extends Widget {
         this.instances = find("[data-deploy-instance]").get().map((element, i) => {
             const row = $(element);
             const member = base.members?.[i] || base;
-            const value = sourceValue(member) || sourceValue(base);
+            const value = libraryDefault(member, base);
             const clone = member.clone || base.clone || "linked";
             const labels = formatInstanceLabels(member.labels, true);
             const disks = member.dataDisks ?? base.dataDisks ?? [];
-            row.find("[data-deploy-source]").append(new Option(value ? sourceLabel(value) : I18N.i("image required"), value));
+            fillLibraryImages(row.find("[data-deploy-source]"), [], "", "loading");
             row.find("[data-deploy-clone]").val(clone);
             row.find("[data-deploy-labels]").val(labels);
             renderDataDisks(row.find("[data-env-disks]"), disks);
             return {row, member, value, clone, labels, disks};
         });
-        const sources = find("[data-deploy-source]");
-        const resources = [];
-        const addSources = (response, prefix) => {
-            const entries = environmentSources(response, prefix, choices.nodes);
-            resources.push(...entries);
-            sources.each((_, select) => {
-                // A cloned default may be present before the catalog arrives.
-                const options = new Map(Array.from(select.options, o => [o.value, o]));
-                for (const {name, label} of entries) {
-                    if (options.has(name)) options.get(name).text = label;
-                    else select.add(new Option(label, name));
-                }
-                const row = $(select).closest("[data-deploy-instance]");
-                bindResourceNodes($(select), resources, row.find("[data-deploy-member]"));
-            });
+        this.images = [];
+        const rows = this.instances;
+        const populateImages = (response, empty) => {
+            if (this.instances !== rows) return;
+            this.images = libraryImages(response, choices.nodes);
+            for (const {row, value} of rows) {
+                const select = row.find("[data-deploy-source]");
+                fillLibraryImages(select, this.images, value, empty);
+                bindResourceNodes(select, this.images, row.find("[data-deploy-member]"));
+            }
         };
-        api.catalogRows("images", resp => addSources(resp, IMAGE_PREFIX), () => {});
+        api.catalogRows("images", resp => populateImages(resp), () => populateImages(null, "load images failed"));
         const input = find("#deploy-ssh-keys").val((base.sshKeys || []).join("\n"));
         const picker = new SavedSSHKeysWid({parent: input.parent(), input, items: []});
         find("#deploy-post").val(project.postCreate || "");
@@ -333,18 +325,16 @@ export class EnvironmentDeployWid extends Widget {
             parameters.ttl = lifetime || DEFAULT_DEPLOYMENT_TTL;
         }
         const memberNodes = Object.create(null);
-        this.instances.forEach(({row, member, labels, disks, value, clone}, i) => {
+        this.instances.forEach(({row, member, labels, disks, clone}, i) => {
             const target = parameters.members?.[i] || parameters;
             const node = row.find("[data-deploy-member]").val();
             if (node && member.name) memberNodes[member.name.trim()] = node;
             else if (node) body.node = node;
-            const selected = row.find("[data-deploy-source]").val();
-            if (!selected) this.invalid("basics", "image required", row.find("[data-deploy-source]"));
-            if (selected !== value) {
-                delete target.template;
-                delete target.image;
-                Object.assign(target, environmentSource(selected));
-            }
+            const select = row.find("[data-deploy-source]");
+            const image = selectedImage(select, this.images);
+            if (!image) this.invalid("basics", "image required", select);
+            delete target.template;
+            target.image = image;
             const mode = row.find("[data-deploy-clone]").val();
             if (mode !== clone) target.clone = mode;
             const field = row.find("[data-deploy-labels]");
@@ -356,14 +346,9 @@ export class EnvironmentDeployWid extends Widget {
             if (!edited) this.invalid("basics", "environment disks hint", row.find("[data-disk-row] input:invalid").first());
             if (JSON.stringify(edited) !== JSON.stringify(disks)) target.dataDisks = edited;
         });
-        if (parameters.template) {
+        if (parameters.members?.length) {
             delete parameters.template;
-            if (parameters.members?.length) {
-                const first = String(find("[data-deploy-source]").first().val() || "");
-                if (first.startsWith(IMAGE_PREFIX)) {
-                    parameters.image = first.slice(IMAGE_PREFIX.length);
-                }
-            }
+            parameters.image = parameters.members[0].image;
         }
         if (Object.keys(memberNodes).length) body.memberNodes = memberNodes;
         find("[data-deploy-network]").each((i, el) => {

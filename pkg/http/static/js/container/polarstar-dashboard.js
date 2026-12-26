@@ -303,6 +303,8 @@ export class Dashboard extends Container {
             };
         };
 
+        const catalogMeta = summary => summary && I18N.i("dashboard catalog coverage")
+            .replace("{names}", summary.names).replace("{nodes}", summary.nodes);
         const cards = [
             {
                 label: "nodes", icon: "bi-hdd-rack", href: "#/cluster",
@@ -334,11 +336,13 @@ export class Dashboard extends Container {
                 section: "templates", label: "guest templates", icon: "bi-file-earmark-code",
                 href: "#/catalog?tab=templates",
                 value: String(data.templates), suffix: "",
+                meta: catalogMeta(data.templateSummary),
             },
             {
                 section: "images", label: "registered images", icon: "bi-disc",
                 href: "#/catalog?tab=images",
                 value: String(data.images), suffix: "",
+                meta: catalogMeta(data.imageSummary),
             },
         ];
 

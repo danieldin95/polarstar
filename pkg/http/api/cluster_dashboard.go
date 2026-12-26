@@ -96,18 +96,42 @@ func deploymentWarning(deadline string, now time.Time) (time.Time, string) {
 	}
 }
 
+// Count names and node coverage only after applying the caller's visibility.
+// Same-name entries need not have identical content on different nodes.
+type dashboardCatalogSummary struct {
+	Names int `json:"names"`
+	Nodes int `json:"nodes"`
+}
+
+func (summary *dashboardCatalogSummary) addNode(names []string, seen map[string]bool, visible func(string) bool) int {
+	count := 0
+	for _, name := range names {
+		if name != "" && visible(name) {
+			count++
+			seen[name] = true
+		}
+	}
+	if count > 0 {
+		summary.Nodes++
+		summary.Names = len(seen)
+	}
+	return count
+}
+
 type dashboardView struct {
-	Metadata            dashboardMeta    `json:"metadata"`
-	Nodes               []dashboardNode  `json:"nodes"`
-	Instances           []dashboardGuest `json:"instances"`
-	Datastores          []dashboardStore `json:"datastores"`
-	Networks            int              `json:"networks"`
-	ActiveNetworks      int              `json:"activeNetworks"`
-	Templates           int              `json:"templates"`
-	Images              int              `json:"images"`
-	Environments        int              `json:"environments"`
-	AttachedDeployments int              `json:"attachedDeployments"`
-	Deployments         map[string]int   `json:"deployments"`
+	Metadata            dashboardMeta           `json:"metadata"`
+	Nodes               []dashboardNode         `json:"nodes"`
+	Instances           []dashboardGuest        `json:"instances"`
+	Datastores          []dashboardStore        `json:"datastores"`
+	Networks            int                     `json:"networks"`
+	ActiveNetworks      int                     `json:"activeNetworks"`
+	Templates           int                     `json:"templates"`
+	Images              int                     `json:"images"`
+	TemplateSummary     dashboardCatalogSummary `json:"templateSummary"`
+	ImageSummary        dashboardCatalogSummary `json:"imageSummary"`
+	Environments        int                     `json:"environments"`
+	AttachedDeployments int                     `json:"attachedDeployments"`
+	Deployments         map[string]int          `json:"deployments"`
 
 	ExpiryWarnings     []dashboardExpiry `json:"expiryWarnings,omitempty"`
 	AutomationFailures []dashboardRun    `json:"automationFailures,omitempty"`
@@ -171,6 +195,7 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 	deployments := cluster || HasScope(user, service.ScopeEnvRW)
 	catalog := cluster || HasScope(user, service.ScopeCatalogR)
 	images := catalog || HasScope(user, service.ScopeImageR)
+	templateNames, imageNames := make(map[string]bool), make(map[string]bool)
 	inventory := make(map[string][]schema.Instance)
 	results := make(map[dashboardMember]automationResult)
 	for _, node := range nodes {
@@ -239,18 +264,14 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if catalog {
-			for _, name := range facts.Catalog.Templates {
-				if dashboardVisible(user, clusterResourceTemplate, node.Name, name) {
-					view.Templates++
-				}
-			}
+			view.Templates += view.TemplateSummary.addNode(facts.Catalog.Templates, templateNames, func(name string) bool {
+				return dashboardVisible(user, clusterResourceTemplate, node.Name, name)
+			})
 		}
 		if images {
-			for _, name := range facts.Catalog.Images {
-				if dashboardVisible(user, clusterResourceImage, node.Name, name) {
-					view.Images++
-				}
-			}
+			view.Images += view.ImageSummary.addNode(facts.Catalog.Images, imageNames, func(name string) bool {
+				return dashboardVisible(user, clusterResourceImage, node.Name, name)
+			})
 		}
 	}
 	if networks && service.SERVICE.ClusterNetworks != nil {

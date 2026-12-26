@@ -1092,7 +1092,8 @@ const serve = async (req, res) => {
                 defaults:{template:"ubuntu", clone:"linked", ttl:"4h", sshKeys:["ssh-ed25519 AAAABASE"],
                     project:{url:"https://example.org/app.git", ref:"main", path:"/srv/app", postCreate:"./start",
                         auto:{url:"https://example.org/auto.git",dir:".star/auto"}},
-                    members:members.map(name => ({name,labels:{role:name},dataDisks:[]})),
+                    members:members.map(name => ({name,labels:{role:name},dataDisks:[],
+                        ...(process.argv.includes("--deployment-images") && name === "web" ? {image:"removed-image"} : {})})),
                     networks:[{name:"lab",prefix:"10.16.0.0/24",mtu:1400}]}});
 
         }
@@ -1473,13 +1474,14 @@ const serve = async (req, res) => {
         return reply(res, {
             automationFailures, automationRunning, expiryWarnings,
             metadata: {capturedAt: new Date().toISOString(), refreshing: dashboardRefreshing,
-                stale: dashboardRefreshing, partial: capacityUnavailable ? {facts: true, datastores: true} : {}},
+                stale: dashboardRefreshing, partial: capacityUnavailable ? {facts: true, datastores: true, templates: true, images: true} : {}},
             nodes: ["node-a", "node-b"].map(name => ({
                 name, status: {state: name === "node-a" ? "ready" : nodeBState}, ...nodeFacts(name),
             })),
             instances: guests.map(g => ({...g, usage: g.uuid === "g-3" ? guestSample() : undefined})),
             datastores, networks: networks.length, activeNetworks: networks.filter(n => n.state === "active").length,
-            templates: 3, images: 1, environments: 2, attachedDeployments: 2, deployments: {running: 1, creating: 1, failed: 1},
+            templates: 3, templateSummary: {names: 2, nodes: 2}, images: 1, imageSummary: {names: 1, nodes: 1},
+            environments: 2, attachedDeployments: 2, deployments: {running: 1, creating: 1, failed: 1},
         });
     case "/api/v1/cluster/instances":
         reply(res, {
@@ -2265,6 +2267,9 @@ checks: try {
             return matches;
         })()`);
         await checkDashboard();
+        await check("catalog cards show distinct names and node coverage", `
+            $('.dash-kpi[href="#/catalog?tab=templates"] .dash-kpi-meta').text() === 'Unique names 2 · Nodes 2' &&
+            $('.dash-kpi[href="#/catalog?tab=images"] .dash-kpi-meta').text() === 'Unique names 1 · Nodes 1'`);
         await check("the rail shows the same counts as the dashboard", `
             $('[data-tab-count=guests]').text() === '1/3' && $('[data-tab-count=networks]').text() === '1/2' &&
             $('[data-tab-count=datastores]').text() === '2' && $('[data-tab-count=catalog]').text() === '4'`);
@@ -2300,6 +2305,7 @@ checks: try {
         await waitFor("$('[data-capacity=vcpu]').attr('title') === 'Statistics unavailable'");
         await waitForBorders("panel-border", "panel-border", "panel-border");
         await check("missing facts hide percentages and partial totals", `
+            $('.dash-kpi[href^="#/catalog?"] .dash-kpi-meta').text() === 'Partial dataPartial data' &&
             $('#dashboard-updated').text().includes('Partial data') &&
             $('[data-tab-count=datastores]').text() === '—' &&
             $('[data-capacity] .dash-kpi-value').text() === '——' &&
@@ -3030,8 +3036,9 @@ checks: try {
         await waitFor("$('#create-env-secret option[value=limited]').length && $('#create-env-template option').length === 4");
         await check("create uses node counts and omits long lists", `
             $('#create-env-secret option[value=limited]').text() === 'limited · 10 nodes' &&
-            $('#create-env-template option[value=ubuntu]').text() === 'ubuntu · x86_64 · All nodes' &&
+            $('#create-env-template option[value="image:everywhere"]').text() === 'everywhere · x86_64 · All nodes' &&
             $('#create-env-template option[value="image:image-v1"]').text().endsWith('10 nodes')`);
+        await evaluate(`$('#create-env-template').val('image:everywhere').trigger('change')`);
         await click("#create-env-add-member");
         await check("extra members have their own node disclosure",
             "$('#create-env-members .env-resource-nodes summary').length === 1");
@@ -4922,6 +4929,7 @@ checks: try {
         await waitFor("$('#environment-deploy-modal.show #deploy-template-0 option[value=\"image:ubuntu\"]').length");
         await check("create deployment offers only Image Library sources", `
             $('label[for=deploy-template-0]').text().trim() === 'Image Library' &&
+            !$('#deploy-template-1').val() && !$('#deploy-template-1 option[value="image:removed-image"]').length &&
             $('#deploy-template-0').val() === '' &&
             $('#deploy-template-0 option:selected').text() === 'Select an image' &&
             $('[data-deploy-source] option').toArray().every(o => !o.value || o.value.startsWith('image:'))`);
@@ -5343,6 +5351,10 @@ checks: try {
         nodeBURL = "https://127.0.0.1:10010";
         await click("#create");
         await waitFor("$('#create-modal.show #create-env-template:enabled option').length > 0");
+        await check("parameter wizard lists only registered Image Library images", `
+            $('label[for=create-env-template]').text().trim() === 'Image Library' &&
+            $('#create-env-template option').toArray().map(o => o.value).join('|') === '|image:ubuntu'`);
+        await evaluate("$('#create-env-template').val('image:ubuntu').trigger('change')");
         await click("#create-env-add-member");
         await check("saving parameters does not ask for placement", `
             $('#create-modal [data-env-member-row]').length === 1 &&
@@ -5354,6 +5366,15 @@ checks: try {
             $('#create-env-name').val('auto-lab').trigger('input');
             $('#create-modal [name=memberName]').val('worker').trigger('input')`);
         await check("the parameter wizard explains public access", "$('#create-env-visibility-hint').is(':visible')");
+        await check("new members inherit the library selection", `
+            $('#create-env-members [name=memberTemplate]').attr('aria-label') === 'Image Library' &&
+            $('#create-env-members [name=memberTemplate]').val() === 'image:ubuntu'`);
+        await evaluate(`$('#create-env-members [name=memberTemplate]')
+            .append(new Option('unregistered', 'image:unregistered')).val('image:unregistered')`);
+        await click("#env-wizard-next");
+        await check("parameters reject an image absent from the library", `
+            $('#create-modal [data-environment-error]:visible').text().includes('Select an image')`);
+        await evaluate("$('#create-env-members [name=memberTemplate]').val('image:ubuntu').trigger('change')");
         await click("#env-wizard-next");
         await waitFor("$('#create-env-project').is(':visible')");
         await check("Create Environment starts the repository step with Project URL and has no manifest fields", `
@@ -5417,6 +5438,7 @@ checks: try {
             auto: {url: "https://review.example.org/team/auto"},
         });
         assert.equal(saved.parameters.members.length, 2);
+        assert.ok([saved.parameters, ...saved.parameters.members].every(p => p.image === "ubuntu" && !("template" in p)));
         assert.ok(!("node" in saved.parameters) && saved.parameters.members.every(member => !("node" in member)));
         await waitFor(`$('#table-body a[href="#/environments/shared"]').length === 1`);
         await click('#table-body a[href="#/environments/shared"]');
@@ -5911,7 +5933,11 @@ checks: try {
         await click("#environment-deploy-modal .modal-footer [data-dismiss=modal]");
         await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");
         await click("#env-actions [data-action=clone]");
-        await waitFor("$('#create-modal.show #create-env-template:enabled').val() === 'ubuntu-24.04'");
+        await waitFor("$('#create-modal.show #create-env-template:enabled option[value=\"image:ubuntu\"]').length");
+        await check("legacy template clones require a library selection for each instance", `
+            $('#create-env-template, #create-env-members [name=memberTemplate]').toArray().every(s =>
+                !s.value && Array.from(s.options).every(o => !o.value || o.value === 'image:ubuntu'))`);
+        await evaluate("$('#create-env-template, #create-env-members [name=memberTemplate]').val('image:ubuntu').trigger('change')");
         await check("cloning public parameters opens a private copy for the guest", `
             $('#create-env-name').val() === 'shared-copy' && $('#create-env-visibility').val() === 'private' &&
             !$('#create-env-shared-to').val() && $('#create-env-project').val() === 'git@example.org:app.git'`);

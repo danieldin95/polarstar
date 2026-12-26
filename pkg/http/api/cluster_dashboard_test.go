@@ -15,6 +15,18 @@ import (
 	"github.com/danieldin95/lightstar/pkg/testrun"
 )
 
+func TestDashboardCatalogSummary(t *testing.T) {
+	var summary dashboardCatalogSummary
+	seen := make(map[string]bool)
+	visible := func(name string) bool { return name != "private" }
+	total := summary.addNode([]string{"a", "b", "private"}, seen, visible)
+	total += summary.addNode([]string{"b"}, seen, visible)
+	total += summary.addNode([]string{"private"}, seen, visible)
+	if total != 3 || summary.Names != 2 || summary.Nodes != 2 {
+		t.Fatalf("visible registrations=%d, summary=%+v", total, summary)
+	}
+}
+
 func TestClusterDashboard(t *testing.T) {
 	password := v1Fixture(t)
 	cluster := clusterApiFixture(t)
@@ -129,6 +141,9 @@ func TestClusterDashboard(t *testing.T) {
 	}
 	release <- struct{}{}
 	view := wait()
+	if view.TemplateSummary != (dashboardCatalogSummary{Names: 1, Nodes: 1}) || view.ImageSummary != view.TemplateSummary {
+		t.Fatalf("incorrect catalog summaries: %+v %+v", view.TemplateSummary, view.ImageSummary)
+	}
 	if len(view.Metadata.Partial) != 0 || view.Metadata.CapturedAt == "" || len(view.Nodes) != 2 || view.Nodes[0].CPU.Cores != 8 ||
 		len(view.Instances) != 1001 || view.Instances[0].Usage != nil || view.Images != 1 || view.Templates != 1 ||
 		view.ActiveNetworks != 1 || len(view.Datastores) != 1 || view.Deployments["running"] != 1 {
@@ -142,6 +157,9 @@ func TestClusterDashboard(t *testing.T) {
 	}
 	bob := func() dashboardView { return read(basicRequest("GET", path, "bob", "bob-secret", "")) }
 	own := bob()
+	if own.TemplateSummary != (dashboardCatalogSummary{}) || own.ImageSummary != (dashboardCatalogSummary{}) {
+		t.Fatal("private catalog counts exposed to guest")
+	}
 	if len(own.Instances) != 1 || own.Instances[0].Usage == nil || own.Instances[0].Usage.CPU != 23.5 || own.Instances[0].Usage.At != 123 ||
 		own.Images+own.Templates+own.Networks+len(own.Datastores) != 0 {
 		t.Fatalf("incorrect filtered snapshot: %d guests, %d networks", len(own.Instances), own.Networks)

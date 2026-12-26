@@ -34,11 +34,11 @@ function groupResources(response, identity, placementNodes) {
     });
 }
 
-export function environmentSources(response, prefix = "", placementNodes) {
-    return groupResources(response, item => prefix + item.name, placementNodes).map(group => {
+export function libraryImages(response, placementNodes) {
+    return groupResources(response, item => IMAGE_PREFIX + item.name, placementNodes).map(group => {
         const {name, nodes, items, summary, partial} = group;
         const arch = [...new Set(items.map(item => item.arch).filter(Boolean))].sort().join(" / ");
-        const label = [sourceLabel(name), arch, summary].filter(Boolean).join(" · ");
+        const label = [items[0].name, arch, summary].filter(Boolean).join(" · ");
         return {name, label, nodes, partial};
     });
 }
@@ -124,14 +124,24 @@ export function readInstanceLabels(text) {
     return Object.fromEntries(entries);
 }
 
-export const IMAGE_PREFIX = "image:";
+const IMAGE_PREFIX = "image:";
 
-export function environmentSource(value) {
-    return value.startsWith(IMAGE_PREFIX) ? {image: value.slice(IMAGE_PREFIX.length)} : {template: value};
+export function libraryDefault(member, base) {
+    const image = member?.template ? "" : member?.image || base?.image;
+    return image ? IMAGE_PREFIX + image : "";
 }
 
-export function sourceLabel(value) {
-    return value.startsWith(IMAGE_PREFIX) ? I18N.i("image") + " · " + value.slice(IMAGE_PREFIX.length) : value;
+// Only a currently listed registration can be selected. A historical
+// template or missing default must not silently select a different image.
+export function fillLibraryImages(select, entries, wanted = "", empty = "no library images") {
+    select.empty().append(new Option(I18N.i(entries.length ? "image required" : empty), ""));
+    for (const {name, label} of entries) select.append(new Option(label, name));
+    select.prop("disabled", !entries.length).val(entries.some(entry => entry.name === wanted) ? wanted : "");
+}
+
+export function selectedImage(select, entries) {
+    const value = select.val();
+    return entries.some(entry => entry.name === value) ? value.slice(IMAGE_PREFIX.length) : "";
 }
 
 export function fillKeySelect(select, placeholder, keys, placement) {

@@ -775,7 +775,10 @@ Eight KPI cards show ready nodes over the registered total,
 running guests over the aggregate, vCPU and memory assigned to running guests
 over the corresponding node totals, datastore allocation over capacity,
 active networks over the total, and the guest-template / registered-image
-counts. Each card links to its management page. The vCPU, memory and datastore cards
+counts. The template and image cards show visible registrations, distinct names
+and the number of nodes with at least one visible entry. An image registered
+under the same name on two nodes counts as two registrations and one name.
+Each card links to its management page. The vCPU, memory and datastore cards
 show the percentage above the allocated and total amounts. Running vCPU and
 memory allocations can exceed 100% and exclude disabled and legacy nodes. Missing readings hide the affected total
 and percentage. The node health table shows live utilization.
@@ -1223,10 +1226,10 @@ or choose **Set visibility** on the detail page. Search either list for **Public
 or **Private**. Guests and tokens with `env:rw` can select public parameters in
 **Add Deployment** or click **Clone environment** or **Deploy** on the parameter
 detail page. Copies and new deployments belong to the caller and default to
-private. Edits in the deployment wizard apply only to this run. The deployment
-wizard lists only **Image Library** images as instance sources; when an
-environment parameter set was created from a template, the wizard does not
-inherit that template and requires an image selection. Templates, images and
+private. Edits in the deployment wizard apply only to this run. Both the deployment
+and environment parameter wizards offer only **Image Library** entries visible
+to the caller. When cloning parameters or deploying, choose a new image for
+each instance that used a template or an unavailable image. Images and
 deploy keys require the caller's own access. A private **Shared to**
 grant only allows viewing the parameters.
 **Project Deployments** shows only runs the viewer can access. A public
@@ -1251,10 +1254,10 @@ required field or step, and a circle marks an optional one. **Deploy** appears
 on the last step. Choose **Reset** to restore the opening values. Submitting uses this copy
 without fetching the manifest again. Changes apply only to this deployment.
 
-Template, image and key selectors list up to two node names. For larger sets they
+Image and key selectors list up to two node names. For larger sets they
 show a count or **All nodes**. Select **View nodes** for the full list. When you
-choose a deployment node, the wizard checks its catalog for the selected template,
-image and deploy keys. Login public keys are copied into the VM, so their source
+choose a deployment node, the wizard checks its catalog for the selected image
+and deploy keys. Login public keys are copied into the VM, so their source
 nodes do not restrict placement.
 
 In **Environment Parameters**, select one or more rows and choose **Export parameters**.
@@ -1335,7 +1338,7 @@ stage, progress and error.
 
 Use **Add data disk** below each instance's labels to add blank disks. Each
 starts at 8 GiB. Edit the sizes or remove disks before creation. Each instance
-supports up to eight data disks of 1–16384 whole GiB each. The template or image
+supports up to eight data disks of 1–16384 whole GiB each. The selected image
 still supplies the system disk. Cloning creates fresh blank disks of the same
 sizes. Deleting a VM removes its disks. Upgrade the manager and ensure target
 nodes advertise `environment-data-disks` before requesting disks.
@@ -1354,7 +1357,7 @@ previews the hostnames. Clones keep a custom first name and use the new
 environment name for a default first name. A single VM with a default name
 keeps the original flat request.
 
-**Add instance** adds another VM. Each instance can use its own template or image and clone mode.
+**Add instance** adds another VM. Each instance can use its own library image and clone mode.
 Instance names must be unique within the environment. All instances share the
 project, deploy key, automation repository, post-create commands and SSH keys.
 The manager creates instances sequentially in one `ct-` task, cleans up earlier
