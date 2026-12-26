@@ -1281,6 +1281,7 @@
   "partial cluster": "Some nodes are unreachable",
   "partial cluster hint": "Data from the following nodes is missing from this page.",
   "stale cluster data": "Data may be stale",
+  "host uptime": "Host Uptime",
   "last seen": "Last Seen",
   "node state ready": "Ready",
   "node state degraded": "Degraded",

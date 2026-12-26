@@ -316,8 +316,15 @@ func TestNodeFactsFreshBypassHTTP(t *testing.T) {
 	if facts := get("/api/v1/node/facts"); facts.Node != "cached-sentinel" {
 		t.Fatalf("cached read = %q, want the seeded snapshot", facts.Node)
 	}
-	if facts := get("/api/v1/node/facts?fresh=true"); facts.Node != schema.LocalNodeName {
+	before := readHostUptime(procUptimePath)
+	facts := get("/api/v1/node/facts?fresh=true")
+	if facts.Node != schema.LocalNodeName {
 		t.Fatalf("fresh read = %q, want a real collection", facts.Node)
+	}
+	if after := readHostUptime(procUptimePath); before != nil && after != nil {
+		if facts.UptimeSeconds == nil || *facts.UptimeSeconds < *before || *facts.UptimeSeconds > *after {
+			t.Errorf("fresh facts must report host uptime between %d and %d", *before, *after)
+		}
 	}
 }
 
@@ -339,6 +346,23 @@ func TestLocalFactsProcReaders(t *testing.T) {
 	}
 	if model, threads := readCPUInfo(missing); model != "" || threads != 0 {
 		t.Fatalf("missing cpuinfo = %q / %d", model, threads)
+	}
+
+	for _, tc := range []struct {
+		data string
+		want uint64
+	}{{"10030592.68 106279471.88\n", 10030592}, {"0.01 0.00", 0}} {
+		if got := readHostUptime(write("uptime", tc.data)); got == nil || *got != tc.want {
+			t.Errorf("uptime %q: want %d seconds", tc.data, tc.want)
+		}
+	}
+	for _, data := range []string{"", "-1.20", "bad 20", "NaN", "Inf"} {
+		if readHostUptime(write("uptime", data)) != nil {
+			t.Errorf("expected unavailable uptime for %q", data)
+		}
+	}
+	if readHostUptime(missing) != nil {
+		t.Error("missing uptime should be omitted")
 	}
 
 	loadAvg := write("loadavg", "3.20 2.80 2.10 4/512 12345\n")

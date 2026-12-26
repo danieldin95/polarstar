@@ -148,24 +148,25 @@ type NodeIdentity struct {
 type NodeFacts struct {
 	HistoryInterval int64 `json:"historyInterval,omitempty"`
 
-	Node         string            `json:"node"`
-	NodeID       string            `json:"nodeId,omitempty"`
-	Schema       string            `json:"schema"`
-	CollectedAt  string            `json:"collectedAt"`
-	FetchedAt    string            `json:"fetchedAt,omitempty"` // manager-side fetch time
-	AgeMs        int64             `json:"ageMs,omitempty"`     // manager-side cache age
-	Transport    string            `json:"transport,omitempty"` // local | http
-	Version      Version           `json:"version"`
-	Capabilities []string          `json:"capabilities"`
-	CPU          NodeCPU           `json:"cpu"`
-	Memory       NodeMemory        `json:"memory"`
-	Storage      []NodeStorage     `json:"storage,omitempty"`
-	Network      *NodeNetwork      `json:"network,omitempty"`
-	Instances    NodeInstanceStats `json:"instances"`
-	Status       NodeStatus        `json:"status"`
-	Labels       map[string]string `json:"labels,omitempty"`
-	Catalog      *NodeCatalog      `json:"catalog,omitempty"`
-	Secrets      []string          `json:"secrets,omitempty"` // names only
+	Node          string            `json:"node"`
+	NodeID        string            `json:"nodeId,omitempty"`
+	Schema        string            `json:"schema"`
+	CollectedAt   string            `json:"collectedAt"`
+	UptimeSeconds *uint64           `json:"uptimeSeconds,omitempty"` // host uptime at collection
+	FetchedAt     string            `json:"fetchedAt,omitempty"`     // manager-side fetch time
+	AgeMs         int64             `json:"ageMs,omitempty"`         // manager-side cache age
+	Transport     string            `json:"transport,omitempty"`     // local | http
+	Version       Version           `json:"version"`
+	Capabilities  []string          `json:"capabilities"`
+	CPU           NodeCPU           `json:"cpu"`
+	Memory        NodeMemory        `json:"memory"`
+	Storage       []NodeStorage     `json:"storage,omitempty"`
+	Network       *NodeNetwork      `json:"network,omitempty"`
+	Instances     NodeInstanceStats `json:"instances"`
+	Status        NodeStatus        `json:"status"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	Catalog       *NodeCatalog      `json:"catalog,omitempty"`
+	Secrets       []string          `json:"secrets,omitempty"` // names only
 }
 
 // NodeNetwork is the optional network block of node facts.

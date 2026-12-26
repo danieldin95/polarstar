@@ -328,7 +328,7 @@ const mime = {".js": "text/javascript", ".css": "text/css", ".json": "applicatio
 let nodeHistoryInterval = 10;
 function nodeFacts(name) {
     if (name === "node-a") {
-        return {node: "node-a", historyInterval:nodeHistoryInterval, cpu: {
+        return {node: "node-a", historyInterval:nodeHistoryInterval, uptimeSeconds: 183600, cpu: {
             arch: "aarch64", cores: 8, threads: 16, utilPercent: 28.7, utilSampledAt: new Date().toISOString()},
             memory: {totalMiB: 16384, availableMiB: 6144, usedPercent: 62.5},
             storage: [
@@ -1911,9 +1911,16 @@ checks: try {
         await waitFor("$('#table-body .js-row').length === 3");
     }
     async function checkNodeInfo() {
+        await waitFor("$('#node-body tr[data-name=node-a] .node-arch').length");
+        await check("cluster lists host uptime separately from last seen and marks missing samples", `
+            $('#cluster-nodes thead th').toArray().some(th => th.textContent.trim() === 'Host Uptime') &&
+            $('#node-body tr[data-name=node-a] .cell-uptime').text() === '2d3h' &&
+            $('#node-body tr[data-name=node-b] .cell-uptime').text() === '—' &&
+            $('#node-body tr[data-name=node-a] .cell-uptime').next().find('span[title]').length === 1`);
         await click('#node-body tr[data-name=node-a] .js-node-detail');
         await waitFor("location.hash === '#/cluster/node-a' && $('#node-page-body .node-storage').length");
         await check("node tabs sit directly inside the page body without a nested card", `
+            $('#node-overview-pane .detail-summary-meta').text().includes('2d3h') &&
             document.title.includes('node-a') && $('#node-page-title').text() === 'node-a' &&
             $('#node-page-body > .card-tab .node-summary').length === 1 &&
             !$('#node-page-body .card, #node-detail-modal').length && $('#node-page-state').text() === 'Ready' &&
@@ -6414,7 +6421,7 @@ checks: try {
         $('#node-body tr[data-name=node-a] .cell-node-name .node-arch').text() === 'aarch64' &&
         $('#node-body tr[data-name=node-b] .node-arch').length === 0`);
     await check("Cluster nodes show CPU, memory and disk capacity from facts", `
-        $('#cluster-nodes thead th').length === 11 &&
+        $('#cluster-nodes thead th').length === 12 &&
         $('#node-body tr[data-name=node-a]').text().includes('4 / 8') &&
         $('#node-body tr[data-name=node-a]').text().includes('4 / 16 GiB') &&
         $('#node-body tr[data-name=node-a]').text().includes('360 / 800 GiB') &&
@@ -8991,7 +8998,7 @@ checks: try {
     await check("guest cluster page hides node writes", `
         $('#add-node').length === 0 &&
         $('#node-body .table-row-more').length === 0 &&
-        $('#cluster-nodes thead th').length === 10 && !$('#node-batch-buttons [data-batch-action]').length`);
+        $('#cluster-nodes thead th').length === 11 && !$('#node-batch-buttons [data-batch-action]').length`);
     await check("guest cluster page still renders the nodes and capacity", `
         $('#node-body .js-node-row').length === 2 &&
         $('#node-body').text().includes('node-a') &&

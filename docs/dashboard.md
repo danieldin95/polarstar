@@ -889,6 +889,7 @@ Service-token metadata stays private.
 | Version | The node version, with commit and date in the tooltip |
 | Instances | Running / total guests on that node |
 | Capacity | Allocated / total vCPU, memory and disk from the node's facts (disk sums every datastore) |
+| Host Uptime | Time since the host booted, as of the latest facts sample. Unavailable values appear as `—`. |
 | Last seen | Last successful probe, in browser local time with the UTC offset |
 | Actions | Per-node menu (write access only) |
 

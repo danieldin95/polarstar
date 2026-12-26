@@ -1281,6 +1281,7 @@
   "partial cluster": "部分节点不可达",
   "partial cluster hint": "下列节点的数据未包含在本页中。",
   "stale cluster data": "数据可能已过期",
+  "host uptime": "在线时间",
   "last seen": "最后在线",
   "node state ready": "就绪",
   "node state degraded": "降级",

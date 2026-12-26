@@ -28,6 +28,11 @@ export function nodeStateClass(state) {
     return NODE_STATE_CLASS[state] || NODE_STATE_CLASS.unknown;
 }
 
+function nodeUptime(facts) {
+    const seconds = facts.uptimeSeconds;
+    return Number.isSafeInteger(seconds) && seconds >= 0 ? template.defaults.imports.prettyTime(seconds) : "—";
+}
+
 // Manager-side lifecycle actions confirm before they run; power-style actions
 // (disable/enable) keep their one-click behaviour.
 const NODE_LIFECYCLE_ACTIONS = {
@@ -178,8 +183,8 @@ export class Cluster extends Container {
     // The actions column only exists for a cluster writer; a read-only shell
     // renders the same registry without the per-node action menu.
     columnCount() {
-        // select + node/labels/auth/id/state/version/instances/capacity/last seen + actions
-        return 9 + Number(this.selectable) + Number(this.writer);
+        // select + node/labels/auth/id/state/version/instances/capacity/uptime/last seen + actions
+        return 10 + Number(this.selectable) + Number(this.writer);
     }
 
     loading() {
@@ -694,6 +699,7 @@ export class Cluster extends Container {
         }
         return {
             arch: cpu.arch || "",
+            uptime: nodeUptime(facts),
             capacityCpu: cores ? `${allocCpu} / ${cores}` : "—",
             capacityMem: memTotal ? `${this.formatGiB(allocMem)} / ${this.formatGiB(memTotal)} GiB` : "—",
             capacityDisk: diskTotal ? `${this.formatGiB(diskTotal - diskFree)} / ${this.formatGiB(diskTotal)} GiB` : "—",
@@ -981,6 +987,7 @@ export class Cluster extends Container {
                     <span class="capacity-line"><i class="bi bi-memory" aria-hidden="true"></i><span class="capacity-value">{{v.capacityMem}}</span></span>
                     <span class="capacity-line"><i class="bi bi-hdd" aria-hidden="true"></i><span class="capacity-value">{{v.capacityDisk}}</span></span>
                 </td>
+                <td class="cell-uptime text-nowrap">{{v.uptime}}</td>
                 <td>
                     <span title="{{v.lastSeenRaw}}">{{v.lastSeen}}</span>
                 </td>
@@ -1198,6 +1205,7 @@ export class Cluster extends Container {
         addRow("tenant", node.tenant);
         addRow("version", node.version);
         addRow("commit", node.versionDetail);
+        addRow("host uptime", nodeUptime(facts));
         addRow("last seen", node.lastSeen);
         addRow("labels", labelItems.join(", "));
         addRow("capabilities", capabilityItems.join(", "));
@@ -1633,6 +1641,7 @@ export class Cluster extends Container {
                             <th>{{'version' | i}}</th>
                             <th>{{'instances' | i}}</th>
                             <th>{{'capacity' | i}}</th>
+                            <th>{{'host uptime' | i}}</th>
                             <th>{{'last seen' | i}}</th>
                             ${this.writer ? `<th>{{'actions' | i}}</th>` : ""}
                         </tr>
@@ -2124,6 +2133,7 @@ const NODE_OVERVIEW = `
         <dl class="res-facts detail-summary-meta">
             {{if owner}}<div class="res-fact"><dt>{{'owner' | i}}</dt><dd>{{owner}}</dd></div>{{/if}}
             <div class="res-fact"><dt>{{'visibility' | i}}</dt><dd><span class="badge {{visibilityClass}}">{{visibilityText}}</span></dd></div>
+            <div class="res-fact"><dt>{{'host uptime' | i}}</dt><dd>{{uptime}}</dd></div>
             <div class="res-fact"><dt>{{'last seen' | i}}</dt><dd title="{{lastSeenRaw}}">{{lastSeen}}</dd></div>
             {{if version}}<div class="res-fact"><dt>{{'version' | i}}</dt><dd>{{version}}</dd></div>{{/if}}
         </dl>
@@ -2328,6 +2338,7 @@ export class NodeDetail extends Container {
         }
         const labelItems = Object.entries(node.labels).sort().map(([key, value]) => `${key}=${value}`);
         const view = Object.assign({}, node, {
+            uptime: nodeUptime(this.facts),
             running: alloc.running ?? node.running,
             total: alloc.total ?? node.total,
             cpuValue: formatPercent(cpu.utilPercent),

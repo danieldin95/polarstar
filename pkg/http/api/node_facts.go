@@ -47,6 +47,7 @@ const (
 
 	procCPUInfoPath = "/proc/cpuinfo"
 	procLoadAvgPath = "/proc/loadavg"
+	procUptimePath  = "/proc/uptime"
 	procMemInfoPath = "/proc/meminfo"
 )
 
@@ -323,6 +324,24 @@ func readCPUInfo(path string) (model string, threads int) {
 		}
 	}
 	return model, threads
+}
+
+// The first field is elapsed time since host boot, independent of LightStar restarts.
+func readHostUptime(path string) *uint64 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return nil
+	}
+	seconds, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || !(seconds >= 0 && seconds < 1<<64) {
+		return nil
+	}
+	whole := uint64(seconds)
+	return &whole
 }
 
 // readLoadAverage parses the one and five minute load averages from

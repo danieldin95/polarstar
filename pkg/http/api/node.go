@@ -242,12 +242,13 @@ func collectLocalFactsUncached() schema.NodeFacts {
 	freeMiB := hyper.MemFree / (1024 * 1024)
 	availableMiB := collectAvailableMemoryMiB(freeMiB)
 	facts := schema.NodeFacts{
-		Node:         schema.LocalNodeName,
-		NodeID:       service.SERVICE.Cluster.NodeID(),
-		Schema:       "lightstar.node-facts/1",
-		CollectedAt:  time.Now().Format(time.RFC3339),
-		Version:      schema.NewVersion(),
-		Capabilities: nodeCapabilities,
+		Node:          schema.LocalNodeName,
+		NodeID:        service.SERVICE.Cluster.NodeID(),
+		Schema:        "lightstar.node-facts/1",
+		CollectedAt:   time.Now().Format(time.RFC3339),
+		UptimeSeconds: readHostUptime(procUptimePath),
+		Version:       schema.NewVersion(),
+		Capabilities:  nodeCapabilities,
 		CPU: schema.NodeCPU{
 			Arch:    nodeCPUArch(hyper),
 			Model:   cpuModel,
