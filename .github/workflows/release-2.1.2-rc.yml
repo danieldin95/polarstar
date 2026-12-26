@@ -61,6 +61,13 @@ jobs:
           test -f "$wheel"
           test -f build/polarstar-env.zip
           cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ## 2.1.2-rc 本次更新
+
+          - 集群节点列表和详情页新增「在线时间」，显示宿主机自开机以来的运行时长。重启 LightStar 不会清零。「最后在线」仍显示最近一次探测成功的时间。
+          - 修复长引导脚本触发命令长度限制后误报 `guest_exec_disabled` 的问题。节点会压缩大脚本并通过客户机代理的标准输入传输。运行记录会区分请求过大、解压失败、启动确认超时和执行被禁用。
+
+          已安装早期 2.1.2-rc 的用户请重新下载镜像和校验文件，更新管理面和节点。运行大脚本的客户机需要安装 `gzip`。
+
           ## 相对上一测试版的变化
 
           - 集群邮件告警支持按用户订阅。来宾可接收本人资源的部署失败、部署恢复和自动化失败通知，管理员可以发送测试邮件并查看投递历史。
@@ -109,7 +116,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" \
               --title "PolarStar, LightStar, SDK & Skill 2.1.2-rc" \
-              --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false
+              --notes-file "$RUNNER_TEMP/notes.md"
           else
             gh release create "$tag" "$archive" SHA256SUMS \
               "$wheel" build/polarstar-env.zip build/polar-SHA256SUMS \
