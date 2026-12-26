@@ -1,9 +1,12 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/danieldin95/lightstar/pkg/bootstrap"
@@ -25,8 +28,14 @@ func launchBootstrap(w http.ResponseWriter, dom *compute.Domain, cmd string) boo
 			ErrorJson(w, 409, "flock_missing", "guest requires flock")
 		case rc == 75:
 			ErrorJson(w, 409, "bootstrap_busy", "another bootstrap is running")
-		case err != nil && strings.Contains(strings.ToLower(err.Error()), "guest-exec"):
-			ErrorJson(w, 409, "guest_exec_disabled", "guest-exec is unavailable")
+		case errors.Is(err, compute.ErrGuestExecUnpack):
+			ErrorJson(w, 409, "guest_exec_unpack_failed", "cannot unpack bootstrap script, check gzip in the guest")
+		case errors.Is(err, syscall.E2BIG):
+			ErrorJson(w, 413, "guest_exec_too_large", "bootstrap request exceeds the guest agent command size limit")
+		case errors.Is(err, context.DeadlineExceeded):
+			ErrorJson(w, 504, "guest_exec_timeout", "timed out waiting for the guest agent to confirm launch")
+		case errors.Is(err, compute.ErrGuestExecDisabled):
+			ErrorJson(w, 409, "guest_exec_disabled", "guest-exec is disabled by the guest agent")
 		default:
 			ErrorJson(w, 409, "rerun_bootstrap", "guest could not launch bootstrap")
 		}

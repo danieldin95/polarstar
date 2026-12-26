@@ -19,10 +19,16 @@ func Run(uri string, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {
+		// Agent requests may contain deployment keys and entire scripts.
+		// Only the diagnostic from virsh is relevant to the caller.
+		if len(args) >= 3 && args[0] == "qemu-agent-command" {
+			cmdArgs = args[:2]
+			text = strings.ReplaceAll(text, args[2], "[redacted]")
+		}
 		if text == "" {
 			return "", fmt.Errorf("virsh %s: %w", strings.Join(cmdArgs, " "), err)
 		}
-		return "", fmt.Errorf("virsh %s: %v: %s", strings.Join(cmdArgs, " "), err, text)
+		return "", fmt.Errorf("virsh %s: %w: %s", strings.Join(cmdArgs, " "), err, text)
 	}
 	return string(out), nil
 }

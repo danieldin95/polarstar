@@ -3744,6 +3744,7 @@ checks: try {
         assert.equal(await evaluate("window.copiedRunText"), workCommand);
         await click("#bootstrapSchedule [data-log-close]");
         second.state = "error";
+        second.reason = "guest_exec_too_large";
         delete second.exit;
         await click("#bootstrapSchedule [data-refresh]");
         await waitFor("$('#bootstrapSchedule tbody').text().includes('Execution error')");
@@ -3754,7 +3755,12 @@ checks: try {
             $('#scheduleLog [data-log-ssh]:visible:enabled').attr('title') === 'ssh -p 2222 ubuntu@192.168.236.141'`;
         await waitFor(directSSH);
         await check("dispatch errors offer direct SSH without a workspace", directSSH);
+        await check("oversized launches show the length limit and original reason code", `
+            $('#bootstrapSchedule tbody [title=guest_exec_too_large]').text().includes('command length limit') &&
+            $('#scheduleLog [data-log-reason]:visible').text().includes('command length limit') &&
+            $('#scheduleLog [data-log-reason]').text().includes('guest_exec_too_large')`);
         await click("#bootstrapSchedule [data-log-close]");
+        delete second.reason;
         second.exit = 9;
         delete second.files;
         await click("#bootstrapSchedule [data-refresh]");

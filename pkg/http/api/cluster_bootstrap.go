@@ -666,7 +666,8 @@ func dispatchTest(r *testrun.Run, path string) (string, bool) {
 	if err != nil {
 		p := asProbeError(err)
 		switch p.nodeCode {
-		case "bootstrap_busy", "flock_missing", "invalid_project", "rerun_bootstrap", "guest_exec_disabled", "project_unreachable":
+		case "bootstrap_busy", "flock_missing", "invalid_project", "rerun_bootstrap", "project_unreachable",
+			"guest_exec_disabled", "guest_exec_too_large", "guest_exec_timeout", "guest_exec_unpack_failed":
 			return p.nodeCode, false
 		}
 		if p.status == 404 || p.status == 405 {

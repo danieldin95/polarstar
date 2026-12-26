@@ -471,8 +471,12 @@ export function mountBootstrapSchedule(page, view, root, initialRun, focusHistor
         }, unavailable);
     }
     function showReason(run) {
-        const text = run.state === "unknown" ?
-            [tr("unknown"), resultDetails(run), run.reason].filter(Boolean).join(" · ") : "";
+        let text = "";
+        if (run.state === "unknown") {
+            text = [tr("unknown"), resultDetails(run), run.reason].filter(Boolean).join(" · ");
+        } else if (run.state === "error" && run.reason) {
+            text = [...new Set([runReason(run), run.reason])].join(" · ");
+        }
         find("[data-log-reason]").toggleClass("d-none", !text).text(text);
     }
     function pollLog() {

@@ -3,12 +3,15 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -150,6 +153,36 @@ func TestScheduledBootstrap(t *testing.T) {
 	}
 	if w = request("DELETE", path, ""); w.Code != 200 || !strings.Contains(w.Body.String(), r.ID) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	// Check the node response as well as the reason forwarded to the manager.
+	for _, tc := range []struct {
+		rc     int
+		err    error
+		status int
+		reason string
+	}{
+		{0, syscall.E2BIG, 413, "guest_exec_too_large"},
+		{0, context.DeadlineExceeded, 504, "guest_exec_timeout"},
+		{0, compute.ErrGuestExecDisabled, 409, "guest_exec_disabled"},
+		{0, errors.New("guest-exec reply: private-marker"), 409, "rerun_bootstrap"},
+		{0, compute.ErrGuestExecUnpack, 409, "guest_exec_unpack_failed"},
+		{74, nil, 409, "rerun_bootstrap"},
+		{69, nil, 409, "flock_missing"},
+		{75, nil, 409, "bootstrap_busy"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			prev := runAgent
+			defer func() { runAgent = prev }()
+			runAgent = func(*compute.Domain, string) (string, int, error) { return "", tc.rc, tc.err }
+			out := httptest.NewRecorder()
+			if launchBootstrap(out, nil, "private-marker") || out.Code != tc.status || strings.Contains(out.Body.String(), "private-marker") {
+				t.Fatalf("launch returned %d %s", out.Code, out.Body.String())
+			}
+			reason, pause := dispatchTest(&r, "/api/v1/instance/"+r.UUID+"/bootstrap/runs/"+r.ID)
+			if reason != tc.reason || pause {
+				t.Fatalf("dispatch returned %q, pause=%t", reason, pause)
+			}
+		})
 	}
 	if err = records.Update("lab", func(x *schema.ClusterEnvironmentRecord) { x.Owner = "admin"; x.Public = true }); err != nil {
 		t.Fatal(err)

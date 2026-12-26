@@ -593,6 +593,13 @@ The **Diagnostics** action opens the environment-facts dialog with five tabs:
   qemu-guest-agent `guest-exec`, the action does not fall back to SSH: the
   server returns `409 guest_exec_disabled` and the Diagnostics dialog shows the
   reason in the verdict pane and its status line.
+  For manual runs, scheduled runs and reruns, the node compresses the script
+  when the JSON request reaches 128 KiB and sends it through guest agent
+  standard input. The guest needs `gzip` for these scripts. An unpacking error
+  stops execution with `409 guest_exec_unpack_failed`. Requests that still
+  exceed the limit return `413 guest_exec_too_large`. A response of
+  `504 guest_exec_timeout` means launch confirmation timed out. Check whether
+  the run started before retrying.
 - **Logs** lists the serial and bootstrap transcripts with size, SHA-256 and
   update time. View them inline or download them. The viewer displays guest
   output as text, preserves line breaks and lets you scroll long lines horizontally.
