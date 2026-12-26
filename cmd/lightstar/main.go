@@ -102,6 +102,9 @@ func main() {
 	if err := metrics.HOST.LoadSampling(cfg.ConfDir); err != nil {
 		libstar.Warn("host history configuration: %v, using default interval", err)
 	}
+	if err := metrics.LoadHistory(cfg.ConfDir); err != nil {
+		libstar.Warn("load monitoring history: %v", err)
+	}
 	metrics.Start()
 	// Initialize storage
 	if err := service.SERVICE.Load(cfg.ConfDir); err != nil {
@@ -179,4 +182,7 @@ func main() {
 	libstar.SdNotify()
 
 	libstar.Wait()
+	if err := metrics.SaveHistory(cfg.ConfDir); err != nil {
+		libstar.Error("save monitoring history: %v", err)
+	}
 }

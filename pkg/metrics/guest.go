@@ -70,11 +70,8 @@ type GuestPoint struct {
 // guestPoint is one per-guest history entry. CPU is relative to the guest's
 // own vCPUs, so vcpu keeps the weight used when aggregating several guests.
 type guestPoint struct {
-	at    int64
-	cpu   float64
-	read  float64
-	write float64
-	vcpu  uint
+	GuestPoint
+	VCPU uint `json:"vcpu"`
 }
 
 // guestReadStats reads the raw counters of every guest. It is a variable so
@@ -124,13 +121,14 @@ func readDomainUUIDs() (map[string]string, error) {
 // monotonically growing counters, so a percentage needs the previous reading;
 // only the newest snapshot is kept.
 type GuestSampler struct {
-	mu      sync.RWMutex
-	usage   map[string]GuestUsage
-	last    map[string]guestSnapshot
-	history map[string][]guestPoint
-	lastAt  time.Time
-	at      int64
-	lastErr string
+	mu          sync.RWMutex
+	usage       map[string]GuestUsage
+	last        map[string]guestSnapshot
+	history     map[string][]guestPoint
+	historyUUID map[string]string
+	lastAt      time.Time
+	at          int64
+	lastErr     string
 }
 
 // GUESTS is the process-wide guest sampler, started by Start.
@@ -170,6 +168,9 @@ func (s *GuestSampler) sample(now time.Time) {
 	if s.history == nil {
 		s.history = make(map[string][]guestPoint)
 	}
+	if s.historyUUID == nil {
+		s.historyUUID = make(map[string]string)
+	}
 	seconds := now.Sub(s.lastAt).Seconds()
 	usage := make(map[string]GuestUsage, len(snapshots))
 	last := make(map[string]guestSnapshot, len(snapshots))
@@ -183,17 +184,20 @@ func (s *GuestSampler) sample(now time.Time) {
 			MemTotal: cur.memTotal,
 			At:       now.Unix(),
 		}
-		if prev, ok := s.last[cur.name]; ok {
+		// A name can be reused by another domain while LightStar is stopped.
+		if id, known := s.historyUUID[cur.name]; known && id != cur.uuid {
+			delete(s.history, cur.name)
+			delete(s.historyUUID, cur.name)
+		}
+		if prev, ok := s.last[cur.name]; ok && prev.uuid == cur.uuid {
 			item.CPU = guestCPUUsage(prev, cur, seconds)
 			item.DiskRead, item.DiskWrite = guestDiskRates(prev, cur, seconds)
 			// The first reading only primes the counters; recording it would
 			// plot a fake idle point before the first real interval.
+			s.historyUUID[cur.name] = cur.uuid
 			s.history[cur.name] = append(s.history[cur.name], guestPoint{
-				at:    now.Unix(),
-				cpu:   item.CPU,
-				read:  item.DiskRead,
-				write: item.DiskWrite,
-				vcpu:  cur.vcpu,
+				GuestPoint: GuestPoint{Time: now.Unix(), CPU: item.CPU, Read: item.DiskRead, Write: item.DiskWrite},
+				VCPU:       cur.vcpu,
 			})
 		}
 		usage[cur.name] = item
@@ -210,7 +214,7 @@ func (s *GuestSampler) trimHistory(now time.Time) {
 	cutoff := now.Add(-GuestHistoryWindow).Unix()
 	for name, series := range s.history {
 		trim := 0
-		for trim < len(series) && series[trim].at < cutoff {
+		for trim < len(series) && series[trim].Time < cutoff {
 			trim++
 		}
 		if trim == 0 {
@@ -218,6 +222,7 @@ func (s *GuestSampler) trimHistory(now time.Time) {
 		}
 		if trim == len(series) {
 			delete(s.history, name)
+			delete(s.historyUUID, name)
 			continue
 		}
 		s.history[name] = append([]guestPoint(nil), series[trim:]...)
@@ -316,15 +321,10 @@ func (s *GuestSampler) Series(since int64, keep func(name string) bool) []GuestS
 			Points: []GuestPoint{},
 		}
 		for _, p := range s.history[name] {
-			if p.at < since {
+			if p.Time < since {
 				continue
 			}
-			series.Points = append(series.Points, GuestPoint{
-				Time:  p.at,
-				CPU:   p.cpu,
-				Read:  p.read,
-				Write: p.write,
-			})
+			series.Points = append(series.Points, p.GuestPoint)
 		}
 		out = append(out, series)
 	}

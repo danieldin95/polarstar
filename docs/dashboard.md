@@ -801,8 +801,13 @@ LightStar samples every 10 seconds by default and retains 48 hours in node memor
 (up to 34,560 points at the fastest interval). Administrators can choose 5, 10, 15,
 30 or 60 seconds in a node's **Configuration** tab; the choice is saved on the node
 and applies immediately after restart as well. Closing the page or restarting a
-separate manager leaves these samples intact. Restarting the node service starts a
-new history. Charts refresh at the selected sampling interval while the page is
+separate manager leaves these samples intact. On orderly shutdown, LightStar
+atomically saves chart history to `metrics-history.json` (mode `0600`) in the
+node configuration directory. Startup restores up to 48 hours of host aggregates,
+24 hours of CPU, interface, bridge and datastore trends, and one hour of guest
+trends. Sampling starts with fresh counters and leaves gaps during downtime.
+After a forced stop or power loss, only the last successful save is available.
+Charts refresh at the selected sampling interval while the page is
 visible. The headings show current readings. Hover for timestamps
 and values. Dense charts show each metric's peak per time bucket and display the
 bucket duration. Upgrade both PolarStar and
