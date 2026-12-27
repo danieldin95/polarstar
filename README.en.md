@@ -64,14 +64,18 @@ In PolarStar, open **Cluster** and add the node. Enter a name such as `node-a`, 
 
 **Environment Parameters** store reusable settings. Each **Project Deployment** creates VMs from a copy of those settings. For example, deploy your main branch and a pull request side by side using the same VM specifications.
 
-1. **Prepare an image.** In **Catalog**, register a cloud-init image or use an existing template. Check that each target node has the required images, templates and keys.
-2. **Save the parameters.** Open **Environments → Environment Parameters → Create Environment**. Enter a name and Git URL. For Git over SSH, select a deploy key. Add your VM login public key separately in the guest settings. Add instances and up to three private VXLAN networks as needed. You can also use **Import** to open local JSON files or load `env.json` or `env.<project>.json` from the repository root.
+1. **Prepare an instance template.** In **Catalog**, choose an existing template or register a cloud-init image and create a template from it. Check that each target node has the template, its backing image and any required deploy keys.
+2. **Save the parameters.** Open **Environments → Environment Parameters → Create Environment**. Enter a name and Git URL. For Git over SSH, select a deploy key. Add your VM login public key separately in the guest settings. When creating or copying parameters, select an **Instance Template** for each VM. Deployment preserves the template’s network interfaces. You can add up to three private VXLAN networks. You can also use **Import** to open local JSON files or load `env.json` or `env.<project>.json` from the repository root.
 3. **Deploy the instances.** Open **Project Deployments → Add Deployment**, select the parameters and click **Next**. Enter a deployment name and review the branch and instance settings. Keep automatic placement or choose a node for each VM. Click **Deploy** to create the VMs.
 4. **Check the deployment.** Open the deployment and check the host, IP address and state of each VM under **Deployed instances**. Select **Bootstrap logs** to inspect console output, Git checkout and setup.
 
-![Example deployment with api-test and build-runner on different nodes sharing test-net, with per-instance controls for logs and SSH](misc/images/polarstar-deployment.en-US.png)
+**Existing image-only parameters** can still use an image from the image library. The default interface needs an active `private` network with a bridge on the target node.
 
-**Reuse with a team.** Set environment parameters to **Public** so teammates with deployment permission can create their own private deployments. For read-only access by one account, choose **Private → Shared to**. Parameters and deployments have separate [visibility settings (Chinese)](docs/visibility.md).
+![Example deployment with api-test and build-runner on different nodes sharing test-net, with bootstrap logs for each instance](misc/images/polarstar-deployment.en-US.png)
+
+**Team access.** Make parameters **Public** so teammates with deployment permission can create private deployments. Choose **Private → Shared to** to give one teammate read-only access. Parameters and deployments have separate [visibility settings (Chinese)](docs/visibility.md).
+
+Sharing parameters also shares the templates, images (including backing images) and SSH login public keys they reference, provided the parameter owner owns those resources. **Project and automation repository deploy keys require separate authorization** on each target node. See the [dashboard guide](docs/dashboard.md).
 
 **Expiration.** The deployment wizard fills in **3 days** if the parameters omit a lifetime. Check the expiry time in the deployment details. You can renew up to 365 days from the renewal date. **At expiry, PolarStar shuts down the VMs and keeps the deployment, VMs, disks and networks.** Start the VMs manually after renewal.
 
@@ -85,7 +89,7 @@ For example, use every instance in the deployment to test the `main` branch ever
 
 The list shows the latest results. Click a deployment name to edit its schedule or the run count to see its history. Select multiple schedules to delete them together. This keeps the run history and logs.
 
-![Daily test schedule and three sample runs showing commits, test results, logs and AI review reports](misc/images/polarstar-schedule.en-US.png)
+![Daily test schedule and three sample runs showing commits, test results and controls to preview or download logs](misc/images/polarstar-schedule.en-US.png)
 
 Each run checks out fresh code. Filter **Run history** by instance or commit. While the run is in progress, select **Preview** to follow checkout and setup in `bootstrap.log` or test output in `star-auto.log`. The preview refreshes every 5 seconds. After archiving, select **Download** to get a ZIP of that instance’s logs and any AI report for the run. A schedule cannot start a stopped VM or renew a deployment. See [scheduling, retention and API details (Chinese)](docs/bootstrap-schedule.md).
 
