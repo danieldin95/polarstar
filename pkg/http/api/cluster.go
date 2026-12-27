@@ -587,6 +587,15 @@ func clusterResourceAllowed(w http.ResponseWriter, r *http.Request, kind, node, 
 	// The generic guest proxy includes console and diagnostic endpoints.
 	// Only the typed guest read handlers may honour a direct share.
 	grant := public || (kind != clusterResourceInstance && sharedWith(user, sharedTo))
+	if read && !grant && !clusterResourceVisible(user, owner) && (kind == clusterResourceTemplate || kind == clusterResourceImage) {
+		grants := sharedParameterCatalog(user)
+		grant = grants.reads(owner, kind, id)
+		if !grant && kind == clusterResourceImage {
+			if target, exists := service.SERVICE.Cluster.Get(node); exists {
+				grant = grants.nodeImages(r.Context(), target)[id] == owner
+			}
+		}
+	}
 	if !clusterResourceVisible(user, owner) && !(read && grant) {
 		ErrorJson(w, http.StatusNotFound, "resource_not_found", "resource not found")
 		return schema.User{}, false
@@ -3004,9 +3013,11 @@ func writeClusterEnvironments(w http.ResponseWriter, r *http.Request, q clusterQ
 
 // Templates aggregates the template catalog across nodes.
 func (Cluster) Templates(w http.ResponseWriter, r *http.Request) {
-	if _, ok := authorizeCluster(w, r, service.ScopeCatalogR, service.ScopeCatalogRW); !ok {
+	user, ok := authorizeCluster(w, r, service.ScopeCatalogR, service.ScopeCatalogRW)
+	if !ok {
 		return
 	}
+	grants := sharedParameterCatalog(user)
 	q := parseClusterQuery(r)
 	items := make([]schema.ClusterTemplate, 0, 32)
 	var itemsLock sync.Mutex
@@ -3038,14 +3049,16 @@ func (Cluster) Templates(w http.ResponseWriter, r *http.Request) {
 		writeNodesUnavailable(w, errs)
 		return
 	}
-	user, _ := GetUser(r)
+
 	owned := items[:0]
 	for i := range items {
 		item := &items[i]
 		item.Owner, item.Public, item.SharedTo, item.AccessVersion = resourceAccessSnapshot(clusterResourceTemplate, item.Node, item.Name, "", false)
 		item.Template.Owner = item.Owner
 		item.Template.Public = item.Public
-		if clusterResourceReadable(user, item.Owner, item.Public, item.SharedTo) {
+		readable := clusterResourceReadable(user, item.Owner, item.Public, item.SharedTo)
+		item.ViaParameters = !readable && grants.reads(item.Owner, clusterResourceTemplate, item.Name)
+		if readable || item.ViaParameters {
 			owned = append(owned, *item)
 		}
 	}
@@ -3065,17 +3078,22 @@ func (Cluster) Templates(w http.ResponseWriter, r *http.Request) {
 
 // Images aggregates the image catalog across nodes.
 func (Cluster) Images(w http.ResponseWriter, r *http.Request) {
-	if _, ok := authorizeCluster(w, r, service.ScopeCatalogR, service.ScopeCatalogRW,
-		service.ScopeImageR, service.ScopeImageRW); !ok {
+	user, ok := authorizeCluster(w, r, service.ScopeCatalogR, service.ScopeCatalogRW,
+		service.ScopeImageR, service.ScopeImageRW)
+	if !ok {
 		return
 	}
+	grants := sharedParameterCatalog(user)
 	q := parseClusterQuery(r)
 	items := make([]schema.ClusterImage, 0, 32)
 	var itemsLock sync.Mutex
+	backing := make(map[string]map[string]string)
 	results, errs := aggregateNodeRead(r, q,
 		func() (int, error) {
 			list := localCatalogImages()
+			sources := grants.nodeImages(r.Context(), schema.ClusterNode{Name: schema.LocalNodeName})
 			itemsLock.Lock()
+			backing[schema.LocalNodeName] = sources
 			for _, item := range list.Items {
 				items = append(items, schema.ClusterImage{Node: schema.LocalNodeName, Image: item})
 			}
@@ -3089,7 +3107,9 @@ func (Cluster) Images(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return clusterNodeRead{}, err
 			}
+			sources := grants.nodeImages(ctx, node)
 			itemsLock.Lock()
+			backing[node.Name] = sources
 			for _, item := range list.Items {
 				items = append(items, schema.ClusterImage{Node: node.Name, Image: item})
 			}
@@ -3100,14 +3120,16 @@ func (Cluster) Images(w http.ResponseWriter, r *http.Request) {
 		writeNodesUnavailable(w, errs)
 		return
 	}
-	user, _ := GetUser(r)
+
 	owned := items[:0]
 	for i := range items {
 		item := &items[i]
 		item.Owner, item.Public, item.SharedTo, item.AccessVersion = resourceAccessSnapshot(clusterResourceImage, item.Node, item.Name, "", false)
 		item.Image.Owner = item.Owner
 		item.Image.Public = item.Public
-		if clusterResourceReadable(user, item.Owner, item.Public, item.SharedTo) {
+		readable := clusterResourceReadable(user, item.Owner, item.Public, item.SharedTo)
+		item.ViaParameters = !readable && (grants.reads(item.Owner, clusterResourceImage, item.Name) || backing[item.Node][item.Name] == item.Owner)
+		if readable || item.ViaParameters {
 			owned = append(owned, *item)
 		}
 	}
@@ -3129,9 +3151,11 @@ func (Cluster) Images(w http.ResponseWriter, r *http.Request) {
 // public metadata the node API already returns; creating or deleting a key
 // still targets the owning node.
 func (Cluster) Secrets(w http.ResponseWriter, r *http.Request) {
-	if _, ok := authorizeCluster(w, r, service.ScopeCatalogR, service.ScopeCatalogRW); !ok {
+	user, ok := authorizeCluster(w, r, service.ScopeCatalogR, service.ScopeCatalogRW)
+	if !ok {
 		return
 	}
+	grants := sharedParameterCatalog(user)
 	q := parseClusterQuery(r)
 	items := make([]schema.ClusterSecret, 0, 32)
 	var itemsLock sync.Mutex
@@ -3164,14 +3188,16 @@ func (Cluster) Secrets(w http.ResponseWriter, r *http.Request) {
 		writeNodesUnavailable(w, errs)
 		return
 	}
-	user, _ := GetUser(r)
+
 	owned := items[:0]
 	for i := range items {
 		item := &items[i]
 		item.Owner, item.Public, item.SharedTo, item.AccessVersion = resourceAccessSnapshot(clusterResourceSecret, item.Node, item.Name, "", false)
 		item.Secret.Owner = item.Owner
 		item.Secret.Public = item.Public
-		if clusterResourceReadable(user, item.Owner, item.Public, item.SharedTo) {
+		readable := clusterResourceReadable(user, item.Owner, item.Public, item.SharedTo)
+		item.ViaParameters = !readable && item.Type == "ssh_public_key" && grants.reads(item.Owner, "ssh_public_key", item.PublicKey)
+		if readable || item.ViaParameters {
 			owned = append(owned, *item)
 		}
 	}

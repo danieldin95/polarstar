@@ -193,10 +193,11 @@ type NodeBridge struct {
 
 // NodeCatalog keeps the original name lists for older managers.
 type NodeCatalog struct {
-	Images       []string          `json:"images,omitempty"`
-	Templates    []string          `json:"templates,omitempty"`
-	ImageArch    map[string]string `json:"imageArch,omitempty"`
-	TemplateArch map[string]string `json:"templateArch,omitempty"`
+	Images         []string          `json:"images,omitempty"`
+	Templates      []string          `json:"templates,omitempty"`
+	ImageArch      map[string]string `json:"imageArch,omitempty"`
+	TemplateArch   map[string]string `json:"templateArch,omitempty"`
+	TemplateImages map[string]string `json:"templateImages,omitempty"`
 }
 
 // ClusterInstance is one instance in the aggregated cluster view. The embedded
@@ -358,6 +359,7 @@ type ListClusterEnvironment struct {
 
 // ClusterTemplate is one template in the aggregated catalog view.
 type ClusterTemplate struct {
+	ViaParameters bool   `json:"viaParameters,omitempty"`
 	Node          string `json:"node"`
 	Owner         string `json:"owner,omitempty"`
 	Public        bool   `json:"public,omitempty"`
@@ -375,6 +377,7 @@ type ListClusterTemplate struct {
 
 // ClusterImage is one image in the aggregated catalog view.
 type ClusterImage struct {
+	ViaParameters bool   `json:"viaParameters,omitempty"`
 	Node          string `json:"node"`
 	Owner         string `json:"owner,omitempty"`
 	Public        bool   `json:"public,omitempty"`
@@ -392,6 +395,7 @@ type ListClusterImage struct {
 
 // ClusterSecret is one deploy key in the aggregated catalog view.
 type ClusterSecret struct {
+	ViaParameters bool   `json:"viaParameters,omitempty"`
 	Node          string `json:"node"`
 	Owner         string `json:"owner,omitempty"`
 	Public        bool   `json:"public,omitempty"`

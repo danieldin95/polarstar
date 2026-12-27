@@ -5,7 +5,7 @@ import {Utils} from "../../lib/utils.js";
 import {SavedSSHKeysWid} from "./savedsshkeys.js";
 import {readDataDisks, renderDataDisks} from "./environmentdisks.js";
 import {bindResourceNodes, environmentKeys, fillKeySelect, formatInstanceLabels, isSSHRepository,
-    fillLibraryImages, libraryDefault, libraryImages, selectedImage,
+    environmentSources, fillSources, instanceSource, selectedSource,
     readInstanceLabels, visibilitySelect} from "./environmentfields.js";
 
 export const DEFAULT_DEPLOYMENT_DAYS = 3;
@@ -65,7 +65,9 @@ export class EnvironmentDeployWid extends Widget {
         const {api, name, choices} = this.props;
         const base = this.defaults;
         const project = base.project || {};
-        const instances = choices.members.length ? choices.members : [""];
+        const instances = (choices.members.length ? choices.members : [""]).map((name, i) => ({
+            name, ...instanceSource(base.members?.[i], base),
+        }));
         this.host.html(this.compile(`
         <div class="row env-wizard-layout">
           <div class="col-md-3 border-right mb-2 mb-md-0">
@@ -105,9 +107,9 @@ export class EnvironmentDeployWid extends Widget {
               {{each instances member idx}}
               <div class="deploy-instance py-2" data-deploy-instance>
                 <div class="form-row align-items-center">
-                  <label for="deploy-node-{{idx}}" class="col-sm-5 text-break mb-1">{{if member}}{{member}} · {{/if}}{{'node' | i}}</label>
+                  <label for="deploy-node-{{idx}}" class="col-sm-5 text-break mb-1">{{if member.name}}{{member.name}} · {{/if}}{{'node' | i}}</label>
                   <div class="col-sm-7">
-                    <select id="deploy-node-{{idx}}" class="form-control form-control-sm" data-deploy-member="{{member}}">
+                    <select id="deploy-node-{{idx}}" class="form-control form-control-sm" data-deploy-member="{{member.name}}">
                         <option value="">{{'auto select node' | i}}</option>
                         {{each nodes node}}<option value="{{node}}">{{node}}</option>{{/each}}
                     </select>
@@ -115,7 +117,7 @@ export class EnvironmentDeployWid extends Widget {
                 </div>
                 <div class="form-row mt-1">
                   <div class="col-sm-7">
-                    <label for="deploy-template-{{idx}}" class="small mb-1">{{'image library' | i}}</label>
+                    <label for="deploy-template-{{idx}}" class="small mb-1">{{if member.kind === 'template'}}{{'guest template' | i}}{{else}}{{'image library' | i}}{{/if}}</label>
                     <select id="deploy-template-{{idx}}" data-deploy-source required class="form-control form-control-sm"></select>
                   </div>
                   <div class="col-sm-5">
@@ -187,28 +189,32 @@ export class EnvironmentDeployWid extends Widget {
         this.instances = find("[data-deploy-instance]").get().map((element, i) => {
             const row = $(element);
             const member = base.members?.[i] || base;
-            const value = libraryDefault(member, base);
+            const {kind, value} = instances[i];
             const clone = member.clone || base.clone || "linked";
             const labels = formatInstanceLabels(member.labels, true);
             const disks = member.dataDisks ?? base.dataDisks ?? [];
-            fillLibraryImages(row.find("[data-deploy-source]"), [], "", "loading");
+            fillSources(row.find("[data-deploy-source]"), [], kind, "", "loading");
             row.find("[data-deploy-clone]").val(clone);
             row.find("[data-deploy-labels]").val(labels);
             renderDataDisks(row.find("[data-env-disks]"), disks);
-            return {row, member, value, clone, labels, disks};
+            return {row, member, kind, value, clone, labels, disks, entries: []};
         });
-        this.images = [];
         const rows = this.instances;
-        const populateImages = (response, empty) => {
-            if (this.instances !== rows) return;
-            this.images = libraryImages(response, choices.nodes);
-            for (const {row, value} of rows) {
-                const select = row.find("[data-deploy-source]");
-                fillLibraryImages(select, this.images, value, empty);
-                bindResourceNodes(select, this.images, row.find("[data-deploy-member]"));
-            }
-        };
-        api.catalogRows("images", resp => populateImages(resp), () => populateImages(null, "load images failed"));
+        for (const kind of new Set(rows.map(item => item.kind))) {
+            const populateSources = (response, empty) => {
+                if (this.instances !== rows) return;
+                const entries = environmentSources(response, kind, choices.nodes);
+                for (const item of rows) {
+                    if (item.kind !== kind) continue;
+                    item.entries = entries;
+                    const select = item.row.find("[data-deploy-source]");
+                    fillSources(select, entries, kind, item.value, empty);
+                    bindResourceNodes(select, entries, item.row.find("[data-deploy-member]"));
+                }
+            };
+            const catalog = kind === "template" ? "templates" : "images";
+            api.catalogRows(catalog, resp => populateSources(resp), () => populateSources(null, "load " + catalog + " failed"));
+        }
         const input = find("#deploy-ssh-keys").val((base.sshKeys || []).join("\n"));
         const picker = new SavedSSHKeysWid({parent: input.parent(), input, items: []});
         find("#deploy-post").val(project.postCreate || "");
@@ -222,16 +228,15 @@ export class EnvironmentDeployWid extends Widget {
                     find(`#deploy-${id}-ref`).val(ref);
                 }
             });
-            const key = repo.auth?.secretRef;
-            if (key) find(`#deploy-${id}-key`).append(new Option(key, key));
         }
         const keys = find("#deploy-project-key");
         const autoKeys = find("#deploy-auto-key");
         const populate = response => {
             const {projectKeys, savedKeys} = environmentKeys(response, choices.nodes);
             picker.setItems(savedKeys);
-            fillKeySelect(keys, I18N.i("public repository no key"), projectKeys, placement);
-            fillKeySelect(autoKeys, I18N.i("inherit project deploy key"), projectKeys, placement);
+            fillKeySelect(keys, I18N.i("public repository no key"), projectKeys, placement, project.auth?.secretRef || "");
+            fillKeySelect(autoKeys, I18N.i("inherit project deploy key"), projectKeys, placement, project.auto?.auth?.secretRef || "");
+            updateKeyRequirements();
         };
         // The automation repository can inherit the project's deploy key.
         const mark = field => {
@@ -252,7 +257,6 @@ export class EnvironmentDeployWid extends Widget {
         };
         find("#deploy-project-url, #deploy-auto-url, #deploy-project-key").on("input change", updateKeyRequirements);
         populate(null);
-        updateKeyRequirements();
         api.catalogRows("secrets", populate, () => {
             if (input[0].isConnected) find("[data-deploy-keys-error]").text(I18N.i("load public keys failed"));
         });
@@ -325,16 +329,17 @@ export class EnvironmentDeployWid extends Widget {
             parameters.ttl = lifetime || DEFAULT_DEPLOYMENT_TTL;
         }
         const memberNodes = Object.create(null);
-        this.instances.forEach(({row, member, labels, disks, clone}, i) => {
+        this.instances.forEach(({row, member, kind, entries, labels, disks, clone}, i) => {
             const target = parameters.members?.[i] || parameters;
             const node = row.find("[data-deploy-member]").val();
             if (node && member.name) memberNodes[member.name.trim()] = node;
             else if (node) body.node = node;
             const select = row.find("[data-deploy-source]");
-            const image = selectedImage(select, this.images);
-            if (!image) this.invalid("basics", "image required", select);
+            const source = selectedSource(select, entries);
+            if (!source) this.invalid("basics", kind + " required", select);
+            delete target.image;
             delete target.template;
-            target.image = image;
+            target[kind] = source;
             const mode = row.find("[data-deploy-clone]").val();
             if (mode !== clone) target.clone = mode;
             const field = row.find("[data-deploy-labels]");
@@ -347,8 +352,10 @@ export class EnvironmentDeployWid extends Widget {
             if (JSON.stringify(edited) !== JSON.stringify(disks)) target.dataDisks = edited;
         });
         if (parameters.members?.length) {
+            const kind = this.instances[0].kind;
+            delete parameters.image;
             delete parameters.template;
-            parameters.image = parameters.members[0].image;
+            parameters[kind] = parameters.members[0][kind];
         }
         if (Object.keys(memberNodes).length) body.memberNodes = memberNodes;
         find("[data-deploy-network]").each((i, el) => {

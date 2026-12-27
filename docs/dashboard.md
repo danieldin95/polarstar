@@ -1226,12 +1226,22 @@ or choose **Set visibility** on the detail page. Search either list for **Public
 or **Private**. Guests and tokens with `env:rw` can select public parameters in
 **Add Deployment** or click **Clone environment** or **Deploy** on the parameter
 detail page. Copies and new deployments belong to the caller and default to
-private. Edits in the deployment wizard apply only to this run. Both the deployment
-and environment parameter wizards offer only **Image Library** entries visible
-to the caller. When cloning parameters or deploying, choose a new image for
-each instance that used a template or an unavailable image. Images and
-deploy keys require the caller's own access. A private **Shared to**
-grant only allows viewing the parameters.
+private. Edits in the deployment wizard apply only to this run.
+When you share parameters, recipients can also see your referenced guest
+templates, images (including template backing images) and SSH login public
+keys. **Shared to** grants read access only. Public parameters let users with
+deployment permission deploy the referenced templates or directly named
+images. PolarStar checks resource ownership on each node. Changing references,
+revoking access or deleting parameters preserves independent grants.
+Project and automation deploy keys require separate authorization. References
+introduced by Git manifests or deployment overrides do not grant access.
+
+Select a **Guest Template** for each instance when creating or cloning
+parameters. Deployment preserves the template's network interfaces. Existing
+image-only configurations still use the **Image Library**. LightStar attaches
+a default NIC to the target node's active `private` network using its actual
+bridge. Creation fails if the network or bridge is unavailable. Additional
+VXLAN interfaces are preserved.
 **Project Deployments** shows only runs the viewer can access. A public
 deployment shows its configuration snapshot. The source parameters,
 guests and logs retain their own permissions. Check repository URLs and startup
@@ -1254,9 +1264,9 @@ required field or step, and a circle marks an optional one. **Deploy** appears
 on the last step. Choose **Reset** to restore the opening values. Submitting uses this copy
 without fetching the manifest again. Changes apply only to this deployment.
 
-Image and key selectors list up to two node names. For larger sets they
+Template, image and key selectors list up to two node names. For larger sets they
 show a count or **All nodes**. Select **View nodes** for the full list. When you
-choose a deployment node, the wizard checks its catalog for the selected image
+choose a deployment node, the wizard checks its catalog for the selected template or image
 and deploy keys. Login public keys are copied into the VM, so their source
 nodes do not restrict placement.
 
@@ -1357,7 +1367,7 @@ previews the hostnames. Clones keep a custom first name and use the new
 environment name for a default first name. A single VM with a default name
 keeps the original flat request.
 
-**Add instance** adds another VM. Each instance can use its own library image and clone mode.
+**Add instance** adds another VM. Each instance can use its own guest template and clone mode.
 Instance names must be unique within the environment. All instances share the
 project, deploy key, automation repository, post-create commands and SSH keys.
 The manager creates instances sequentially in one `ct-` task, cleans up earlier

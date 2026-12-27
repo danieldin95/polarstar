@@ -195,6 +195,7 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 	deployments := cluster || HasScope(user, service.ScopeEnvRW)
 	catalog := cluster || HasScope(user, service.ScopeCatalogR)
 	images := catalog || HasScope(user, service.ScopeImageR)
+	grants := sharedParameterCatalog(user)
 	templateNames, imageNames := make(map[string]bool), make(map[string]bool)
 	inventory := make(map[string][]schema.Instance)
 	results := make(map[dashboardMember]automationResult)
@@ -265,12 +266,15 @@ func (Cluster) Dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		if catalog {
 			view.Templates += view.TemplateSummary.addNode(facts.Catalog.Templates, templateNames, func(name string) bool {
-				return dashboardVisible(user, clusterResourceTemplate, node.Name, name)
+				owner, public, shared := clusterResourceAccess(clusterResourceTemplate, node.Name, name, "", false)
+				return clusterResourceReadable(user, owner, public, shared) || grants.reads(owner, clusterResourceTemplate, name)
 			})
 		}
 		if images {
+			backing := grants.backingImages(node.Name, facts.Catalog.TemplateImages)
 			view.Images += view.ImageSummary.addNode(facts.Catalog.Images, imageNames, func(name string) bool {
-				return dashboardVisible(user, clusterResourceImage, node.Name, name)
+				owner, public, shared := clusterResourceAccess(clusterResourceImage, node.Name, name, "", false)
+				return clusterResourceReadable(user, owner, public, shared) || grants.reads(owner, clusterResourceImage, name) || backing[name] == owner
 			})
 		}
 	}

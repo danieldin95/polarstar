@@ -332,6 +332,20 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		member.InstanceName = ""
 	}
 
+	grants := sharedParameterCatalog(user)
+	// Two nodes may have identically named resources with different owners.
+	// Use the same grants for automatic placement and explicit selection.
+	checkSources := func(node string, members []schema.ClusterEnvironmentMember) error {
+		for _, m := range members {
+			if m.Template != "" && !grants.canDeploy(user, clusterResourceTemplate, node, m.Template) {
+				return fmt.Errorf("template %q not found", m.Template)
+			}
+			if m.Image != "" && !grants.canDeploy(user, clusterResourceImage, node, m.Image) {
+				return fmt.Errorf("image %q not found", m.Image)
+			}
+		}
+		return checkDeploymentKeys(user, node, req.Project)
+	}
 	var unplaced []schema.ClusterEnvironmentMember
 	for i := range members {
 		if members[i].Node == "" {
@@ -349,14 +363,14 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 			if members[i].Node != "" {
 				continue
 			}
-			name, status, code, err := facts.pick(members[i : i+1])
+			name, status, code, err := facts.pick(members[i:i+1], checkSources)
 			if err != nil {
 				return schema.ClusterEnvironmentRecord{}, status, code, fmt.Errorf("instance %q: %w", members[i].Name, err)
 			}
 			members[i].Node = name
 		}
 	} else if len(unplaced) > 0 {
-		name, status, code, err := pickClusterEnvironmentNode(unplaced)
+		name, status, code, err := make(placementFacts).pick(unplaced, checkSources)
 		if err != nil {
 			return schema.ClusterEnvironmentRecord{}, status, code, err
 		}
@@ -370,13 +384,7 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		if _, status, code, err := validateClusterEnvironmentNode(member.Node); err != nil {
 			return schema.ClusterEnvironmentRecord{}, status, code, err
 		}
-		if member.Template != "" && !clusterCatalogAllowed(user, clusterResourceTemplate, member.Node, member.Template) {
-			return schema.ClusterEnvironmentRecord{}, http.StatusNotFound, "not_found", fmt.Errorf("template %q not found", member.Template)
-		}
-		if member.Image != "" && !clusterCatalogAllowed(user, clusterResourceImage, member.Node, member.Image) {
-			return schema.ClusterEnvironmentRecord{}, http.StatusNotFound, "not_found", fmt.Errorf("image %q not found", member.Image)
-		}
-		if err := checkDeploymentKeys(user, member.Node, req.Project); err != nil {
+		if err := checkSources(member.Node, []schema.ClusterEnvironmentMember{member}); err != nil {
 			return schema.ClusterEnvironmentRecord{}, http.StatusNotFound, "not_found", err
 		}
 	}
@@ -516,10 +524,11 @@ const (
 type placementFacts map[string]schema.NodeFacts
 
 func pickClusterEnvironmentNode(members []schema.ClusterEnvironmentMember) (string, int, string, error) {
-	return make(placementFacts).pick(members)
+	return make(placementFacts).pick(members, nil)
 }
 
-func (cache placementFacts) pick(members []schema.ClusterEnvironmentMember) (string, int, string, error) {
+func (cache placementFacts) pick(members []schema.ClusterEnvironmentMember, check func(string, []schema.ClusterEnvironmentMember) error) (string, int, string, error) {
+	var denied error
 	best, rank := "", placementIncompatible
 	for _, node := range service.SERVICE.Cluster.List() {
 		if node.Disabled || node.Status.Drain || node.Status.State == schema.NodeStateDraining || node.Status.Quarantined || node.Status.Maintenance ||
@@ -530,6 +539,12 @@ func (cache placementFacts) pick(members []schema.ClusterEnvironmentMember) (str
 			node.Status.State == schema.NodeStateUnreachable {
 			continue
 		}
+		if check != nil {
+			if err := check(node.Name, members); err != nil {
+				denied = err
+				continue
+			}
+		}
 		if score := cache.rank(node, members); score > rank {
 			best, rank = node.Name, score
 			if rank == placementNative {
@@ -539,6 +554,9 @@ func (cache placementFacts) pick(members []schema.ClusterEnvironmentMember) (str
 	}
 	if best != "" {
 		return best, 0, "", nil
+	}
+	if denied != nil {
+		return "", http.StatusNotFound, "not_found", denied
 	}
 	return "", http.StatusUnprocessableEntity, "unsatisfiable_constraints",
 		fmt.Errorf("no ready node can host the environment")

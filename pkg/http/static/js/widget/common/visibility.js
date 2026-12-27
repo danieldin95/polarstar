@@ -2,6 +2,7 @@ import {I18N} from "../../lib/i18n.js";
 import {Permission} from "../../lib/permission.js";
 
 export function visibilityText(item) {
+    if (item.viaParameters) return I18N.i("shared via parameters");
     if (item.public) return I18N.i("public");
     if (item.sharedTo) return I18N.i("shared to") + " · " + item.sharedTo;
     return I18N.i("private");
@@ -9,7 +10,7 @@ export function visibilityText(item) {
 
 // A resource scope on a token does not grant writes to a shared row.
 export function sharedReadOnly(item) {
-    return !!item?.sharedTo && !Permission.has("admin") &&
+    return (item?.viaParameters || !!item?.sharedTo) && !Permission.has("admin") &&
         item.owner !== $("hyper").attr("user");
 }
 
@@ -46,10 +47,10 @@ export function mountShareField(host, id, owner, initial = "", hintKey = "share 
     });
 }
 
-export function bindVisibility(root, prefix) {
+export function bindVisibility(root, prefix, shareHint) {
     const owner = String($("hyper").attr("user") || "");
     const field = root.find("#" + prefix + "-share");
-    mountShareField(field, prefix + "-shared-to", owner);
+    mountShareField(field, prefix + "-shared-to", owner, "", shareHint);
     root.find("#" + prefix + "-visibility").on("change", event => {
         const isPublic = event.target.value === "public";
         root.find("#" + prefix + "-visibility-hint").prop("hidden", !isPublic);

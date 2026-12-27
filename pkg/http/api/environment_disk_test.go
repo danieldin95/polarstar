@@ -18,6 +18,7 @@ import (
 )
 
 func TestEnvironmentDataDisks(t *testing.T) {
+	withPrivateNetwork(t)
 	password := automationFixture(t)
 	seedImage(t, "ubuntu-24.04")
 	seedTemplate(t, "ubuntu", "ubuntu-24.04", false)

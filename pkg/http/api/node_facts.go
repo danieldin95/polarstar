@@ -190,7 +190,8 @@ func decorateNodeFacts(facts schema.NodeFacts, include nodeFactsInclude, sources
 // collectCatalogFacts lists the local image and template names.
 func collectCatalogFacts() *schema.NodeCatalog {
 	catalog := &schema.NodeCatalog{
-		ImageArch: make(map[string]string), TemplateArch: make(map[string]string),
+		TemplateImages: make(map[string]string),
+		ImageArch:      make(map[string]string), TemplateArch: make(map[string]string),
 	}
 	for _, image := range localCatalogImages().Items {
 		catalog.Images = append(catalog.Images, image.Name)
@@ -198,6 +199,7 @@ func collectCatalogFacts() *schema.NodeCatalog {
 	}
 	for _, template := range localCatalogTemplates().Items {
 		catalog.Templates = append(catalog.Templates, template.Name)
+		catalog.TemplateImages[template.Name] = template.Image
 		if template.Arch != "" {
 			catalog.TemplateArch[template.Name] = template.Arch
 		}

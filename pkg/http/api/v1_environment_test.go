@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,6 +14,27 @@ import (
 	"github.com/danieldin95/lightstar/pkg/schema"
 	"github.com/danieldin95/lightstar/pkg/service"
 )
+
+func withPrivateNetwork(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_PRIVATE_ACTIVE", "yes")
+	const script = `#!/bin/sh
+if [ "$1" = "--connect" ]; then shift 2; fi
+case "$1" in
+  uri) echo qemu:///system ;;
+  net-name) [ "$2" = "private" ] || exit 1; echo private ;;
+  net-uuid) [ "$2" = "private" ] || exit 1; echo 11111111-2222-3333-4444-555555555555 ;;
+  net-info) echo "Active: $TEST_PRIVATE_ACTIVE" ;;
+  net-dumpxml) echo '<network><name>private</name><bridge name="virbr1"/></network>' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "virsh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func withPreflight(t *testing.T, fn func(string, string, string) (string, error)) {
 	t.Helper()
@@ -165,6 +188,7 @@ func TestEnvironmentValidation(t *testing.T) {
 // reaches the guest disk for both the template and the legacy image path, and
 // that the environment record keeps it for later views.
 func TestEnvironmentCloneMode(t *testing.T) {
+	withPrivateNetwork(t)
 	password := automationFixture(t)
 	seedImage(t, "ubuntu-24.04")
 	seedTemplate(t, "ubuntu", "ubuntu-24.04", false)
@@ -174,6 +198,17 @@ func TestEnvironmentCloneMode(t *testing.T) {
 	t.Cleanup(func() { createEnvironmentGuest = oldCreate })
 	disks := make([]string, 0, 3)
 	createEnvironmentGuest = func(conf *schema.Instance) (*compute.Domain, compute.DomainXML, int, error) {
+		if len(conf.Interfaces) != 1 || conf.Interfaces[0].Model != "virtio" {
+			t.Fatalf("unexpected environment interfaces: %+v", conf.Interfaces)
+		}
+		nic := conf.Interfaces[0]
+		if conf.Name == "env-image" {
+			if nic.Network != "private" || nic.Source != "virbr1" {
+				t.Fatalf("image did not use the node's private bridge: %+v", nic)
+			}
+		} else if nic.Source != "virbr0" {
+			t.Fatalf("template interface was replaced: %+v", nic)
+		}
 		if len(conf.Disks) != 1 {
 			return nil, compute.DomainXML{}, http.StatusInternalServerError, fmt.Errorf("template was not applied")
 		}
@@ -194,6 +229,12 @@ func TestEnvironmentCloneMode(t *testing.T) {
 	}
 	if len(disks) != 3 || disks[0] != "full" || disks[1] != "full" || disks[2] != "linked" {
 		t.Fatalf("guest disk clones = %v", disks)
+	}
+	t.Setenv("TEST_PRIVATE_ACTIVE", "no")
+	w := serveAPI(router, basicRequest("POST", "http://lightstar/api/v1/environment", "admin", password,
+		`{"name":"no-net","image":"ubuntu-24.04","project":{"url":"https://github.com/acme/app.git"}}`))
+	if w.Code != 422 || !strings.Contains(w.Body.String(), "invalid_network") || len(disks) != 3 {
+		t.Fatalf("inactive private network: %d %s", w.Code, w.Body.String())
 	}
 	environment, ok := service.SERVICE.Environments.Get("env-full")
 	if !ok || environment.Clone != "full" {
@@ -261,6 +302,7 @@ func TestEnvironmentPreflightFailure(t *testing.T) {
 // project, template, clone mode, deploy key and SSH keys while creating a fresh
 // guest, and that ownership and name collisions are enforced.
 func TestEnvironmentClone(t *testing.T) {
+	withPrivateNetwork(t)
 	password := automationFixture(t)
 	seedImage(t, "ubuntu-24.04")
 	seedTemplate(t, "ubuntu", "ubuntu-24.04", false)

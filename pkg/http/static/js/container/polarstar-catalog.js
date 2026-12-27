@@ -212,7 +212,7 @@ function templateNetworkIdentity(nic) {
 // A group is a display shortcut. Keep different permissions, specifications
 // and image contents separate even when their names match.
 function catalogIdentity(tab, item) {
-    const fields = [item.name, item.owner, !!item.public, item.sharedTo];
+    const fields = [item.name, item.owner, !!item.public, item.sharedTo, !!item.viaParameters];
     if (tab === "secrets") {
         fields.push(item.type, item.fingerprint || item.publicKey);
     } else {

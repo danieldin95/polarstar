@@ -300,12 +300,16 @@ func TestEnvironmentVisibility(t *testing.T) {
 	call(reader, "POST", env+"/clone", `{"name":"readonly"}`, 403)
 	call(reader, "POST", env+"/placement", "{}", 403)
 	call(reader, "POST", runs, `{"name":"readonly"}`, 403)
-	// Public parameters do not grant access to the parameter owner's template.
-	if body := call(guest, "POST", runs, `{"name":"denied"}`, 404); !strings.Contains(body, "template") {
+	// Public parameters authorize the saved template only. An override
+	// cannot add a private template or a deploy key to the grant.
+	if body := call(guest, "POST", runs, `{"name":"denied","overrides":{"template":"unrelated"}}`, 404); !strings.Contains(body, "template") {
 		t.Fatal(body)
 	}
-	if err := owners.SetResourceVisibility(clusterResourceTemplate, "node-a", "ubuntu", "ubuntu", "admin", true, "admin"); err != nil {
-		t.Fatal(err)
+	if body := call(guest, "POST", runs, `{"name":"denied","overrides":{"project":{"auth":{"type":"ssh_deploy_key","secretRef":"private-key"}}}}`, 404); !strings.Contains(body, "secret") {
+		t.Fatal(body)
+	}
+	if _, ok := owners.GetResource(clusterResourceTemplate, "node-a", "ubuntu"); ok {
+		t.Fatal("sharing modified the template ACL")
 	}
 	for _, tc := range []struct{ actor, name string }{{guest, "guest-run"}, {viewer, "token-run"}} {
 		call(tc.actor, "POST", runs, `{"name":"`+tc.name+`","overrides":{"ttl":"1h"}}`, 202)
@@ -745,4 +749,87 @@ func TestEnvironmentDeploymentIndependentSnapshot(t *testing.T) {
 		def.Revision != 2 || strings.Contains(string(def.Parameters), "topic") {
 		t.Fatal(reads, record, def)
 	}
+}
+
+func TestParameterCatalogSharing(t *testing.T) {
+	v1Fixture(t)
+	cluster := clusterApiFixture(t)
+	owners := clusterOwnersFixture(t)
+	defs := clusterEnvironmentDefinitionFixture(t)
+	server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/node/templates":
+			writeTestJSON(t, w, schema.ListTemplate{Items: []schema.Template{{Name: "base", Image: "ubuntu"}, {Name: "db", Image: "foreign"}, {Name: "other", Image: "hidden"}}})
+		case "/api/v1/node/images":
+			writeTestJSON(t, w, schema.ListImage{Items: []schema.Image{{Name: "ubuntu"}, {Name: "old"}, {Name: "foreign"}, {Name: "hidden"}}})
+		case "/api/v1/secret":
+			writeTestJSON(t, w, schema.ListSecret{Items: []schema.Secret{{Name: "login", Type: "ssh_public_key", PublicKey: "ssh-ed25519 AAAA"}, {Name: "deploy", Type: "ssh_deploy_key", PublicKey: "ssh-ed25519 AAAA"}, {Name: "private", Type: "ssh_public_key", PublicKey: "ssh-ed25519 BBBB"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	injectNode(t, cluster, schema.ClusterNode{Name: "node-a", URL: server.URL, Token: "tok", Status: schema.NodeStatus{State: schema.NodeStateReady}})
+	router := tokenRoleRouter(true)
+	Cluster{}.Router(router)
+	if err := owners.SetResource(clusterResourceImage, "node-a", "foreign", "foreign", "alice", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := defs.Add(schema.ClusterEnvironmentDefinition{Name: "lab", Owner: "admin", SharedTo: "bob", Parameters: json.RawMessage(`{"template":"base","members":[{"name":"web"},{"name":"db","template":"db"},{"name":"legacy","image":"old"}],"sshKeys":["ssh-ed25519 AAAA"],"project":{"auth":{"type":"ssh_deploy_key","secretRef":"deploy"},"auto":{"auth":{"type":"ssh_deploy_key","secretRef":"deploy"}}}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string, want string) {
+		t.Helper()
+		w := serveAPI(router, basicRequest("GET", "http://lightstar/api/v1/cluster/"+path+"?node=node-a", "bob", "bob-secret", ""))
+		var list struct {
+			Items []struct {
+				Name                  string
+				ViaParameters, Public bool
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		var names []string
+		for _, item := range list.Items {
+			if !item.ViaParameters || item.Public {
+				t.Fatalf("unexpected grant: %+v", item)
+			}
+			names = append(names, item.Name)
+		}
+		if strings.Join(names, ",") != want {
+			t.Fatalf("%s: want %s; got %s", path, want, w.Body.String())
+		}
+	}
+	check("templates", "base,db")
+	check("images", "old,ubuntu")
+	check("secrets", "login")
+	bob := schema.User{Name: "bob", Type: "guest"}
+	if sharedParameterCatalog(bob).canDeploy(bob, clusterResourceTemplate, "node-a", "base") || sharedParameterCatalog(schema.User{Name: "alice", Type: "guest"}).reads("admin", clusterResourceTemplate, "base") {
+		t.Fatal("direct share exceeded read-only recipient access")
+	}
+	if err := defs.Add(schema.ClusterEnvironmentDefinition{Name: "also", Owner: "admin", Public: true, Parameters: json.RawMessage(`{"template":"base"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := defs.Get("lab")
+	if err := defs.SetVisibility(current, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	check("templates", "base")
+	check("images", "ubuntu")
+	check("secrets", "")
+	if !sharedParameterCatalog(bob).canDeploy(bob, clusterResourceTemplate, "node-a", "base") {
+		t.Fatal("public deployment unavailable")
+	}
+	current, _ = defs.Get("also")
+	if _, err := defs.Del(current); err != nil {
+		t.Fatal(err)
+	}
+	check("templates", "")
+	check("images", "")
+	if err := defs.Add(schema.ClusterEnvironmentDefinition{Name: "forged", Owner: "alice", Public: true, Parameters: json.RawMessage(`{"template":"base","image":"hidden"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	check("templates", "")
+	check("images", "")
 }

@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import {execFileSync, spawn} from "node:child_process";
 import {createHash, X509Certificate} from "node:crypto";
 import {createServer as createHttpsServer} from "node:https";
-import {existsSync} from "node:fs";
+import {existsSync, statSync} from "node:fs";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {createServer} from "node:http";
 import {tmpdir} from "node:os";
@@ -1089,11 +1089,12 @@ const serve = async (req, res) => {
         if (pathname.endsWith("/placement")) {
             const members = pathname.includes("/shared/") ? ["db","web"] : [];
             return reply(res, {nodes:catalogNodes || ["node-a","node-b"], members, envRevision:3, envId:"saved-id",
-                defaults:{template:"ubuntu", clone:"linked", ttl:"4h", sshKeys:["ssh-ed25519 AAAABASE"],
+                defaults:{...(catalogNodes || process.argv.includes("--deployment-images")
+                    ? {image:"removed-image"} : {template:"ubuntu-24.04", image:""}), clone:"linked", ttl:"4h", sshKeys:["ssh-ed25519 AAAABASE"],
                     project:{url:"https://example.org/app.git", ref:"main", path:"/srv/app", postCreate:"./start",
                         auto:{url:"https://example.org/auto.git",dir:".star/auto"}},
                     members:members.map(name => ({name,labels:{role:name},dataDisks:[],
-                        ...(process.argv.includes("--deployment-images") && name === "web" ? {image:"removed-image"} : {})})),
+                        ...(process.argv.includes("--env-menu") && name === "web" ? {template:"rocky-9"} : {})})),
                     networks:[{name:"lab",prefix:"10.16.0.0/24",mtu:1400}]}});
 
         }
@@ -1780,6 +1781,10 @@ checks: try {
         await waitFor(`$('#environment-deploy-modal.show [data-deploy-source]').length > 0 &&
             $('[data-deploy-source]').toArray().every(s => $(s).find('option[value="image:ubuntu"]').length)`);
         await evaluate("$('[data-deploy-source]').val('image:ubuntu').trigger('change')");
+    };
+    const waitForDeploymentTemplates = async () => {
+        await waitFor(`$('#deploy-template-0').val() === 'ubuntu-24.04' &&
+            (!$('#deploy-template-1').length || $('#deploy-template-1').val() === 'rocky-9')`);
     };
     const waitRequests = async (predicate, label) => {
         const deadline = Date.now() + 10000;
@@ -3033,12 +3038,12 @@ checks: try {
         await evaluate("location.hash = '#/environments'");
         await waitFor("$('#create:visible').length && $('#create-env-name').length");
         await click("#create");
-        await waitFor("$('#create-env-secret option[value=limited]').length && $('#create-env-template option').length === 4");
+        await waitFor("$('#create-env-secret option[value=limited]').length && $('#create-env-template option').length === 2");
         await check("create uses node counts and omits long lists", `
             $('#create-env-secret option[value=limited]').text() === 'limited · 10 nodes' &&
-            $('#create-env-template option[value="image:everywhere"]').text() === 'everywhere · x86_64 · All nodes' &&
-            $('#create-env-template option[value="image:image-v1"]').text().endsWith('10 nodes')`);
-        await evaluate(`$('#create-env-template').val('image:everywhere').trigger('change')`);
+            $('#create-env-template option[value=ubuntu]').text() === 'ubuntu · x86_64 · All nodes' &&
+            !$('#create-env-template option[value^="image:"]').length`);
+        await evaluate(`$('#create-env-template').val('ubuntu').trigger('change')`);
         await click("#create-env-add-member");
         await check("extra members have their own node disclosure",
             "$('#create-env-members .env-resource-nodes summary').length === 1");
@@ -5300,7 +5305,7 @@ checks: try {
             "$('[data-batch-action=export]').text().trim() === 'Export parameters'");
         await click('[data-batch-action="export"]');
         const batchFile = resolve(profile, "downloads", "environments.json");
-        await waitRequests(() => existsSync(batchFile), "environment parameter export");
+        await waitRequests(() => statSync(batchFile, {throwIfNoEntry: false})?.size > 0, "environment parameter export");
         const exported = JSON.parse(await readFile(batchFile, "utf8"));
         const sharedDraft = exported.find(item => item.name === "shared");
         const linkedDraft = exported.find(item => item.name === "other");
@@ -5351,10 +5356,10 @@ checks: try {
         nodeBURL = "https://127.0.0.1:10010";
         await click("#create");
         await waitFor("$('#create-modal.show #create-env-template:enabled option').length > 0");
-        await check("parameter wizard lists only registered Image Library images", `
-            $('label[for=create-env-template]').text().trim() === 'Image Library' &&
-            $('#create-env-template option').toArray().map(o => o.value).join('|') === '|image:ubuntu'`);
-        await evaluate("$('#create-env-template').val('image:ubuntu').trigger('change')");
+        await check("parameter wizard lists only guest templates", `
+            $('label[for=create-env-template]').text().trim() === 'Guest Template' &&
+            $('#create-env-template option').toArray().map(o => o.value).join('|') === '|ubuntu-24.04|rocky-9|ubuntu-24.10'`);
+        await evaluate("$('#create-env-template').val('ubuntu-24.04').trigger('change')");
         await click("#create-env-add-member");
         await check("saving parameters does not ask for placement", `
             $('#create-modal [data-env-member-row]').length === 1 &&
@@ -5365,16 +5370,16 @@ checks: try {
         await evaluate(`$('#create-env-visibility').val('public').trigger('change');
             $('#create-env-name').val('auto-lab').trigger('input');
             $('#create-modal [name=memberName]').val('worker').trigger('input')`);
-        await check("the parameter wizard explains public access", "$('#create-env-visibility-hint').is(':visible')");
-        await check("new members inherit the library selection", `
-            $('#create-env-members [name=memberTemplate]').attr('aria-label') === 'Image Library' &&
-            $('#create-env-members [name=memberTemplate]').val() === 'image:ubuntu'`);
+        await check("the parameter wizard explains public access", "$('#create-env-visibility-hint').is(':visible') && $('#create-env-visibility-hint').text().includes('Deploy keys require separate access')");
+        await check("new members inherit the selected template", `
+            $('#create-env-members [name=memberTemplate]').attr('aria-label') === 'Guest Template' &&
+            $('#create-env-members [name=memberTemplate]').val() === 'ubuntu-24.04'`);
         await evaluate(`$('#create-env-members [name=memberTemplate]')
             .append(new Option('unregistered', 'image:unregistered')).val('image:unregistered')`);
         await click("#env-wizard-next");
-        await check("parameters reject an image absent from the library", `
-            $('#create-modal [data-environment-error]:visible').text().includes('Select an image')`);
-        await evaluate("$('#create-env-members [name=memberTemplate]').val('image:ubuntu').trigger('change')");
+        await check("parameters reject an image in place of a template", `
+            $('#create-modal [data-environment-error]:visible').text().includes('Select a guest template')`);
+        await evaluate("$('#create-env-members [name=memberTemplate]').val('rocky-9').trigger('change')");
         await click("#env-wizard-next");
         await waitFor("$('#create-env-project').is(':visible')");
         await check("Create Environment starts the repository step with Project URL and has no manifest fields", `
@@ -5438,7 +5443,9 @@ checks: try {
             auto: {url: "https://review.example.org/team/auto"},
         });
         assert.equal(saved.parameters.members.length, 2);
-        assert.ok([saved.parameters, ...saved.parameters.members].every(p => p.image === "ubuntu" && !("template" in p)));
+        assert.equal(saved.parameters.template, "ubuntu-24.04");
+        assert.deepEqual(saved.parameters.members.map(m => m.template), ["ubuntu-24.04", "rocky-9"]);
+        assert.ok([saved.parameters, ...saved.parameters.members].every(p => !("image" in p)));
         assert.ok(!("node" in saved.parameters) && saved.parameters.members.every(member => !("node" in member)));
         await waitFor(`$('#table-body a[href="#/environments/shared"]').length === 1`);
         await click('#table-body a[href="#/environments/shared"]');
@@ -5447,7 +5454,7 @@ checks: try {
             "$('#env-actions [data-action=export]').text().trim() === 'Export parameters'");
         await click("#env-actions [data-action=export]");
         const singleFile = resolve(profile, "downloads", "env.shared.json");
-        await waitRequests(() => existsSync(singleFile), "single environment export");
+        await waitRequests(() => statSync(singleFile, {throwIfNoEntry: false})?.size > 0, "single environment export");
         assert.deepEqual(JSON.parse(await readFile(singleFile, "utf8")), sharedDraft);
         assert.equal(count(requests, "GET", "/envs/shared/deployments"), 0);
         await check("public parameters show their own visibility without deployments", `
@@ -5504,9 +5511,10 @@ checks: try {
         await check("automatic placement is the default for every instance", `
             $('[data-deploy-member]').length === 2 &&
             $('[data-deploy-member]').toArray().every(s => s.value === '' && s.options.length === 3)`);
-        await check("deployment opens a copy of all resolved defaults", `
-            $('#deploy-ttl').val() === '4h' && $('#deploy-template-0').val() === '' &&
-            $('#deploy-template-0 option').toArray().every(o => !o.value || o.value.startsWith('image:')) &&
+        await waitForDeploymentTemplates();
+        await check("deployment preserves inherited and per-instance templates", `
+            $('#deploy-ttl').val() === '4h' && $('label[for=deploy-template-0]').text().trim() === 'Guest Template' &&
+            !$('#deploy-template-0 option[value^="image:"]').length &&
             $('#deploy-project-ref').val() === 'main' && $('#deploy-auto-dir').val() === '.star/auto' &&
             $('#deploy-post').val() === './start' && $('#deploy-ssh-keys').val() === 'ssh-ed25519 AAAABASE'`);
         await evaluate("$('#deploy-ttl').val('8h'); $('#deploy-node-1').val('node-a')");
@@ -5516,7 +5524,7 @@ checks: try {
             $('#deploy-node-0').val('node-b'); $('#deploy-node-1').val('node-a');
             $('#deploy-ttl').val('6h'); $('#deploy-clone-0').val('full'); $('#deploy-prefix-0').val('10.17.0.0/24')`);
         await check("the deployment wizard explains public access", "$('#deploy-visibility-hint').is(':visible')");
-        await selectDeploymentImage();
+        await waitForDeploymentTemplates();
         await click("[data-deploy-next]");
         await check("Next opens the repository step without submitting", `
             $('[data-deploy-panel=project]').is(':visible') && $('[data-deploy-prev]').is(':enabled') &&
@@ -5561,10 +5569,9 @@ checks: try {
         assert.equal(firstRun.envId,"saved-id");
         assert.equal(firstRun.envRevision,3);
         assert.equal(firstRun.parameters.ttl,"6h");
-        assert.equal(firstRun.parameters.template, undefined);
-        assert.equal(firstRun.parameters.image, "ubuntu");
-        assert.ok(firstRun.parameters.members.every(member =>
-            member.image === "ubuntu" && member.template === undefined), "deployment uses image library only");
+        assert.equal(firstRun.parameters.template, "ubuntu-24.04");
+        assert.deepEqual(firstRun.parameters.members.map(m => m.template), ["ubuntu-24.04", "rocky-9"]);
+        assert.ok([firstRun.parameters, ...firstRun.parameters.members].every(p => !("image" in p)));
         assert.equal(firstRun.parameters.project.url, projectURL);
         assert.equal(firstRun.parameters.project.ref, patchRef);
         assert.equal(firstRun.parameters.project.auto.ref,"release");
@@ -5580,7 +5587,7 @@ checks: try {
             $('#deploy-ssh-keys').val() === 'ssh-ed25519 AAAABASE' && !$('#deploy-project-key').val()`);
         await evaluate("$('#deploy-node-0').val('node-b')");
         await click("[data-deploy-auto]");
-        await selectDeploymentImage();
+        await waitForDeploymentTemplates();
         await click('[data-deploy-tab="guest"]');
         const nextRun = await deploy();
         assert.equal(nextRun.public, false);
@@ -5607,7 +5614,7 @@ checks: try {
             $('#env-deploy-title').text().includes('shared') && $('#deploy-ttl').val() === '4h' &&
             $('[data-deploy-member]').length === 2 && $('#deploy-project-ref').val() === 'main'`);
         await evaluate("$('#deploy-ttl').val('8h'); $('#environment-deploy-name').val('from-list')");
-        await selectDeploymentImage();
+        await waitForDeploymentTemplates();
         await click('[data-deploy-tab="guest"]');
         assert.equal(count(requests, "POST", "/deployments"), runsBefore);
         await click("#environment-deploy-modal [data-deploy-submit]");
@@ -5620,8 +5627,8 @@ checks: try {
         assert.equal(copy.parameters.ttl, "8h");
         assert.equal(copy.envId, "saved-id");
         assert.equal(copy.envRevision, 3);
-        assert.ok(copy.parameters.members.every(member =>
-            member.image === "ubuntu" && member.template === undefined));
+        assert.deepEqual(copy.parameters.members.map(m => m.template), ["ubuntu-24.04", "rocky-9"]);
+        assert.ok(copy.parameters.members.every(m => !m.image));
         await waitFor("$('#table-body tr[data-environment=shared]').length === 2");
         await check("inactive Guest VM and Catalog logos are muted", `
             $('.polarstar-tab-logo').filter((_, img) => getComputedStyle(img).filter.includes('grayscale')).length === 2`);
@@ -5843,13 +5850,13 @@ checks: try {
                 return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
             })`);
         await evaluate("$('#deploy-node-0').val('node-b')");
-        await selectDeploymentImage();
+        await waitForDeploymentTemplates();
         for (let i = 0; i < 3; i++) await click("[data-deploy-next]");
         const singleRun = await deploy();
         assert.equal(singleRun.name, "other-1");
         assert.equal(singleRun.node, "node-b");
-        assert.equal(singleRun.parameters.template, undefined);
-        assert.equal(singleRun.parameters.image, "ubuntu");
+        assert.equal(singleRun.parameters.template, "ubuntu-24.04");
+        assert.equal(singleRun.parameters.image, undefined);
         await click("[data-tab=catalog]");
         await waitFor("$('[data-tab=catalog]').hasClass('active')");
         await check("Catalog regains color when selected", `
@@ -5933,11 +5940,10 @@ checks: try {
         await click("#environment-deploy-modal .modal-footer [data-dismiss=modal]");
         await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");
         await click("#env-actions [data-action=clone]");
-        await waitFor("$('#create-modal.show #create-env-template:enabled option[value=\"image:ubuntu\"]').length");
-        await check("legacy template clones require a library selection for each instance", `
-            $('#create-env-template, #create-env-members [name=memberTemplate]').toArray().every(s =>
-                !s.value && Array.from(s.options).every(o => !o.value || o.value === 'image:ubuntu'))`);
-        await evaluate("$('#create-env-template, #create-env-members [name=memberTemplate]').val('image:ubuntu').trigger('change')");
+        await waitFor("$('#create-modal.show #create-env-template:enabled').val() === 'ubuntu-24.04'");
+        await check("parameter clones keep the template for every member", `
+            $('#create-env-members [name=memberTemplate]').val() === 'ubuntu-24.04' &&
+            !$('#create-modal option[value^="image:"]').length`);
         await check("cloning public parameters opens a private copy for the guest", `
             $('#create-env-name').val() === 'shared-copy' && $('#create-env-visibility').val() === 'private' &&
             !$('#create-env-shared-to').val() && $('#create-env-project').val() === 'git@example.org:app.git'`);
@@ -5948,6 +5954,7 @@ checks: try {
         assert.equal(guestCopy.name, "shared-copy");
         assert.equal(guestCopy.public, false);
         assert.equal(guestCopy.parameters.members.length, 2);
+        assert.ok(guestCopy.parameters.members.every(m => m.template === "ubuntu-24.04" && !m.image));
         await send("Page.navigate", {url: new URL("/guest#/deployments", url).href}, sessionId);
         await waitFor("$('#add-deployment').is(':visible')");
         await click("#add-deployment");
@@ -5957,7 +5964,7 @@ checks: try {
         await evaluate("$('#deploy-environment').val('shared').trigger('change')");
         await click("#select-parameters-modal [type=submit]");
         await waitFor("$('#environment-deploy-modal.show #deploy-ttl').val() === '4h'");
-        await selectDeploymentImage();
+        await waitForDeploymentTemplates();
         await click('[data-deploy-tab="guest"]');
         await click("#environment-deploy-modal [data-deploy-submit]");
         await waitFor("!$('#environment-deploy-modal,.modal-backdrop').length");

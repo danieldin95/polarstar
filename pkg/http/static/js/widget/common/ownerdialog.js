@@ -161,7 +161,7 @@ export class OwnerDialog {
         modal.find(`[name=owner-visibility][value="${isPublic ? "public" : "private"}"]`)
             .prop("checked", true);
         const field = modal.find("#owner-share");
-        const hint = target.deployKey ? "share deploy key hint" : "share read only hint";
+        const hint = options.shareHint || (target.deployKey ? "share deploy key hint" : "share read only hint");
         mountShareField(field, "owner-shared-to", input.val(), target.sharedTo || "", hint);
         input.off("change.share").on("change.share", () => {
             mountShareField(field, "owner-shared-to", input.val(), "", hint);

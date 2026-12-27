@@ -860,6 +860,25 @@ func runEnvironmentCreation(id, owner, auditUser string, plan environmentPlan) {
 	})
 }
 
+// Image-only environments have no template to supply the management NIC.
+// Resolve the node's actual bridge instead of assuming private uses virbr0.
+func privateEnvironmentNIC() (schema.Interface, error) {
+	net, err := network.LookupNetwork("private")
+	if err != nil {
+		return schema.Interface{}, fmt.Errorf("cannot find network private: %w", err)
+	}
+	defer net.Free()
+	active, err := net.IsActive()
+	if err != nil || !active {
+		return schema.Interface{}, errors.New("network private must be active")
+	}
+	bridge, err := net.GetBridgeName()
+	if err != nil || bridge == "" {
+		return schema.Interface{}, errors.New("network private has no available bridge")
+	}
+	return schema.Interface{Network: "private", Source: bridge, Model: "virtio"}, nil
+}
+
 func createProjectEnvironment(owner string, plan environmentPlan, progress func(string, int)) (environmentCreationResult, int, string, error) {
 	req, template, image, privateKey := plan.Request, plan.Template, plan.Image, plan.PrivateKey
 	clone := strings.TrimSpace(req.Clone)
@@ -901,6 +920,11 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 		loginUser = conf.CloudInit.User
 		req.Image = template.Image
 	} else {
+		nic, err := privateEnvironmentNIC()
+		if err != nil {
+			return environmentCreationResult{}, http.StatusUnprocessableEntity, "invalid_network", err
+		}
+		conf.Interfaces = []schema.Interface{nic}
 		cpu := req.Resources.Cpu
 		if cpu == 0 {
 			cpu = 2

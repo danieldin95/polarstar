@@ -168,9 +168,10 @@ func (c *dashboardCache) collect(node schema.ClusterNode, entry *dashboardEntry)
 			var images schema.ListImage
 			if nodeRequestJSONContext(ctx, node, http.MethodGet, "/api/v1/node/templates", nil, &templates, clusterReadTimeout) == nil &&
 				nodeRequestJSONContext(ctx, node, http.MethodGet, "/api/v1/node/images", nil, &images, clusterReadTimeout) == nil {
-				catalog := &schema.NodeCatalog{}
+				catalog := &schema.NodeCatalog{TemplateImages: make(map[string]string)}
 				for _, item := range templates.Items {
 					catalog.Templates = append(catalog.Templates, item.Name)
+					catalog.TemplateImages[item.Name] = item.Image
 				}
 				for _, item := range images.Items {
 					catalog.Images = append(catalog.Images, item.Name)

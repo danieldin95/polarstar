@@ -34,12 +34,13 @@ function groupResources(response, identity, placementNodes) {
     });
 }
 
-export function libraryImages(response, placementNodes) {
-    return groupResources(response, item => IMAGE_PREFIX + item.name, placementNodes).map(group => {
+export function environmentSources(response, kind, placementNodes) {
+    const prefix = kind === "image" ? "image:" : "";
+    return groupResources(response, item => prefix + item.name, placementNodes).map(group => {
         const {name, nodes, items, summary, partial} = group;
         const arch = [...new Set(items.map(item => item.arch).filter(Boolean))].sort().join(" / ");
         const label = [items[0].name, arch, summary].filter(Boolean).join(" · ");
-        return {name, label, nodes, partial};
+        return {name, resource: items[0].name, label, nodes, partial};
     });
 }
 
@@ -124,36 +125,37 @@ export function readInstanceLabels(text) {
     return Object.fromEntries(entries);
 }
 
-const IMAGE_PREFIX = "image:";
-
-export function libraryDefault(member, base) {
-    const image = member?.template ? "" : member?.image || base?.image;
-    return image ? IMAGE_PREFIX + image : "";
+// Match the manager's per-instance precedence. Never turn a template's
+// backing image into an explicit image override: that loses its NICs.
+export function instanceSource(member, base) {
+    const source = member?.template || member?.image ? member : base;
+    if (source?.template) return {kind: "template", value: source.template};
+    if (source?.image) return {kind: "image", value: "image:" + source.image};
+    return {kind: "template", value: ""};
 }
 
-// Only a currently listed registration can be selected. A historical
-// template or missing default must not silently select a different image.
-export function fillLibraryImages(select, entries, wanted = "", empty = "no library images") {
-    select.empty().append(new Option(I18N.i(entries.length ? "image required" : empty), ""));
+export function fillSources(select, entries, kind, wanted = "", empty) {
+    const prompt = entries.length ? kind + " required" : empty || (kind === "image" ? "no library images" : "no guest templates");
+    select.empty().append(new Option(I18N.i(prompt), ""));
     for (const {name, label} of entries) select.append(new Option(label, name));
     select.prop("disabled", !entries.length).val(entries.some(entry => entry.name === wanted) ? wanted : "");
 }
 
-export function selectedImage(select, entries) {
+export function selectedSource(select, entries) {
     const value = select.val();
-    return entries.some(entry => entry.name === value) ? value.slice(IMAGE_PREFIX.length) : "";
+    return entries.find(entry => entry.name === value)?.resource || "";
 }
 
-export function fillKeySelect(select, placeholder, keys, placement) {
-    const current = String(select.val() || "");
+export function fillKeySelect(select, placeholder, keys, placement, requested) {
+    // A shared parameter may name a deploy key outside the caller's catalog.
+    const current = requested === undefined ? String(select.val() || "")
+        : keys.some(key => key.name === requested) ? requested : "";
     select.empty().append(new Option(placeholder, ""));
     for (const key of keys) {
         select.append(new Option(key.label, key.name));
     }
     if (current !== "") {
-        // Keep a copied or selected key even when the refreshed catalog no
-        // longer lists it (for example while a cloned environment loads or
-        // the node filter narrows). The server still validates the name.
+        // Imports can carry an explicit key name before the catalog loads.
         if (!keys.some((key) => key.name === current)) {
             select.append(new Option(current, current));
         }
