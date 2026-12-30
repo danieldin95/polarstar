@@ -150,6 +150,12 @@ starctl --url "$LS" --token "$TOKEN" environment create app-env \
 自动化仓库会被单独预检并克隆（`clone-auto` 阶段；省略 `--auto-secret` 时沿用项目的部署密钥），阶段脚本仍在项目目录中执行，
 `AUTO` 指向自动化脚本目录；详见 `docs/automation/SKILL.md`。
 
+环境参数 `executionTimeout`（执行超时）用于设置默认 runner 的 `case` 阶段超时，格式为
+`<正整数>h` 或 `<正整数>d`，范围 1 小时到 365 天；默认 `4h`（14400 秒）。开启后平台会把它
+转换为 `LIGHTSTAR_TIMEOUT_CASE` 传入默认 runner。`executionTimeout` 不改变环境 TTL；
+需要运行超过 4 小时的用例时，请同时把 TTL 设置得足够长。页面创建/部署向导中可选择
+“小时”或“天”，CLI 使用 `--execution-timeout`，REST API 使用 `executionTimeout`。
+
 需要复制一个已配置好的环境时：
 
 ```bash

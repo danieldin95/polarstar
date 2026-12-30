@@ -772,6 +772,7 @@ func (c *commands) clusterEnvironmentCreate(args []string) int {
 	projectRef := fs.String("project-ref", "", "git ref")
 	projectPath := fs.String("project-path", "", "path inside the guest")
 	postCreate := fs.String("post-create", "", "post-create commands run in the project")
+	executionTimeout := fs.String("execution-timeout", "", "case-stage timeout such as 4h or 2d")
 	secretRef := fs.String("secret", "", "deploy key (secret) name")
 	cpu := fs.Uint("cpu", 0, "vCPU resource hint")
 	mem := fs.Uint("mem", 0, "memory resource hint in MiB")
@@ -802,6 +803,11 @@ func (c *commands) clusterEnvironmentCreate(args []string) int {
 	if err := validateCloneMode(*clone); err != nil {
 		return c.invalid(err)
 	}
+	if value := strings.TrimSpace(*executionTimeout); value != "" {
+		if _, err := schema.ParseExecutionTimeout(value); err != nil {
+			return c.invalid(err)
+		}
+	}
 	project := map[string]interface{}{"url": strings.TrimSpace(*projectURL)}
 	if strings.TrimSpace(*projectRef) != "" {
 		project["ref"] = strings.TrimSpace(*projectRef)
@@ -820,6 +826,9 @@ func (c *commands) clusterEnvironmentCreate(args []string) int {
 	body := map[string]interface{}{
 		"name":    strings.TrimSpace(*name),
 		"project": project,
+	}
+	if value := strings.TrimSpace(*executionTimeout); value != "" {
+		body["executionTimeout"] = value
 	}
 	if len(members) > 0 {
 		body["members"] = members

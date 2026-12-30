@@ -21,14 +21,15 @@ import (
 
 // Config describes one project bootstrap run.
 type Config struct {
-	Labels     map[string]string // Non-secret guest metadata, written before project setup.
-	User       string
-	RepoURL    string
-	Ref        string
-	RepoPath   string
-	PostCreate string
-	DeployKey  string // PEM private key; empty for public repositories
-	KnownHosts string // captured by Preflight; empty means accept-new
+	Labels           map[string]string // Non-secret guest metadata, written before project setup.
+	User             string
+	RepoURL          string
+	Ref              string
+	RepoPath         string
+	PostCreate       string
+	ExecutionTimeout string // case-stage timeout string such as 4h or 2d
+	DeployKey        string // PEM private key; empty for public repositories
+	KnownHosts       string // captured by Preflight; empty means accept-new
 	// Auto is the optional separate automation repository. Its stage scripts
 	// are executed against the project checkout, so the automation definition
 	// can be versioned independently from the project code.
@@ -975,6 +976,13 @@ else console=; fi`,
 		postCreate = postCreateCommand(postCreate)
 	}
 	commands := "set -e\ncd " + shellQuote(repoPath) + "\n"
+	timeoutSeconds, err := schema.ExecutionTimeoutSeconds(cfg.ExecutionTimeout)
+	if err != nil {
+		return "", nil, err
+	}
+	if strings.TrimSpace(cfg.ExecutionTimeout) != "" {
+		commands += "export LIGHTSTAR_TIMEOUT_CASE=" + strconv.FormatInt(timeoutSeconds, 10) + "\n"
+	}
 	if auto != nil {
 		if auto.Dir != "" {
 			commands += "export AUTO=" + shellQuote(path.Join(auto.Path, auto.Dir)) + "\n"

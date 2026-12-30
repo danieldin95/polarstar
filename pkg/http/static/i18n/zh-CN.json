@@ -1808,5 +1808,10 @@
   "save email": "保存邮箱",
   "alert email required": "启用接收时请填写邮箱。",
   "user alert email saved": "用户接收邮箱已保存。",
-  "admin user email hint": "启用并保存后，guest 的订阅将替换为本人资源的部署失败、部署恢复和自动化失败告警。"
+  "admin user email hint": "启用并保存后，guest 的订阅将替换为本人资源的部署失败、部署恢复和自动化失败告警。",
+  "execution timeout": "执行超时",
+  "execution timeout hint": "case 阶段最长执行时间，可按小时或天填写，默认 4 小时；运行时间超过 4 小时时请同时确保环境有效期足够。",
+  "execution timeout hours": "小时",
+  "execution timeout days": "天",
+  "invalid execution timeout": "请输入整数小时（1-8760）或天数（1-365）。"
 }

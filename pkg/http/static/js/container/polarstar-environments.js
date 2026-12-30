@@ -7,7 +7,8 @@ import {embeddedSSH} from "../widget/instance/polarstarssh.js";
 import {DEFAULT_DEPLOYMENT_DAYS, DEFAULT_DEPLOYMENT_TTL, EnvironmentDeployWid} from "../widget/automation/environmentdeploy.js";
 import {bindResourceNodes, environmentKeys, fillKeySelect, formatInstanceLabels, isSSHRepository,
     environmentSources, fillSources, instanceSource, selectedSource,
-    readInstanceLabels, visibilitySelect} from "../widget/automation/environmentfields.js";
+    readInstanceLabels, visibilitySelect, executionTimeoutParts, executionTimeoutValue,
+    executionTimeoutText} from "../widget/automation/environmentfields.js";
 import {readDataDisks, renderDataDisks} from "../widget/automation/environmentdisks.js";
 import {PolarStarPage, stateClass, stateLabel} from "./polarstar-guests.js";
 import {ClusterApi, ClusterGuestFactsApi} from "../api/clusterapi.js";
@@ -339,6 +340,8 @@ function normalizeEnvironment(item) {
         template,
         image: item.image ? String(item.image) : "",
         clone: item.clone ? String(item.clone) : "",
+        executionTimeout: item.executionTimeout ? String(item.executionTimeout) : "",
+        executionTimeoutLabel: executionTimeoutText(item.executionTimeout),
         dataDisks: item.dataDisks || [],
         resources: item.resources && typeof item.resources === "object" ? {...item.resources} : null,
         sshKeys: Array.isArray(item.sshKeys) ? item.sshKeys.map((key) => String(key)) : [],
@@ -380,7 +383,7 @@ function normalizeEnvironment(item) {
         // Filter the list by any member's guest name/UUID and networks, not
         // only the primary record-level instance.
         search: [node, name, environment, owner, visibility, visibilityText, template, item.image, projectURL, projectRef,
-            instanceName, instance, state, taskID,
+            executionTimeoutText(item.executionTimeout), instanceName, instance, state, taskID,
             ...instances.flatMap((entry) => [entry.text, entry.title]),
             ...networks.map((net) => net.name),
             ...members.flatMap(member => [member.name, member.template, member.image, member.labelsText, ...member.networks])]
@@ -537,6 +540,7 @@ const PARAMETERS_OVERVIEW = `
             ${OWNER_FACTS}
             {{if createdAt}}<div class="res-fact"><dt>{{'created at' | i}}</dt><dd title="{{createdAt}}">{{createdText}}</dd></div>{{/if}}
             {{if updatedAt && updatedAt !== createdAt}}<div class="res-fact"><dt>{{'updated at' | i}}</dt><dd title="{{updatedAt}}">{{updatedText}}</dd></div>{{/if}}
+            <div class="res-fact"><dt>{{'execution timeout' | i}}</dt><dd>{{executionTimeoutLabel}}</dd></div>
             <div class="res-fact"><dt>{{'ssh public keys' | i}}</dt><dd>{{parameters.sshCount}}</dd></div>
             {{if source}}
             <div class="res-fact res-fact-wide"><dt>{{'deployment source url' | i}}</dt><dd>{{source.url}}</dd></div>
@@ -616,6 +620,7 @@ const DEPLOYMENT_STATUS = `
             ${OWNER_FACTS}
             {{if createdAt}}<div class="res-fact"><dt>{{'created at' | i}}</dt><dd title="{{createdAt}}">{{createdText}}</dd></div>{{/if}}
             {{if revision}}<div class="res-fact"><dt>{{'revision' | i}}</dt><dd>v{{revision}}</dd></div>{{/if}}
+            <div class="res-fact"><dt>{{'execution timeout' | i}}</dt><dd>{{executionTimeoutLabel}}</dd></div>
         </dl>
     </div>`;
 
@@ -1749,6 +1754,7 @@ export class Environments extends EnvironmentPage {
             {label: "git ref", value: item.projectRef},
             {label: "guest path", value: item.projectPath},
             {label: "deploy key", value: item.secretRef},
+            {label: "execution timeout", value: item.executionTimeoutLabel},
         ];
         // Managed environments list every member (links, state and bootstrap
         // log) in the Members table below; an extra Instance row would repeat
@@ -1941,6 +1947,24 @@ export class Environments extends EnvironmentPage {
                                         </div>
                                     </div>
                                     <small class="form-text text-muted mb-2 mt-0" id="env-ttl-hint">{{'environment ttl hint' | i}}</small>
+                                    <div class="form-row">
+                                        <div class="form-group col-md-4 mb-0">
+                                            <label for="create-env-execution-timeout" class="col-form-label-sm">{{'execution timeout' | i}}</label>
+                                            <div class="input-group input-group-sm">
+                                                <input id="create-env-execution-timeout" name="executionTimeoutValue" type="number"
+                                                       min="1" max="8760" step="1" required value="4"
+                                                       class="form-control form-control-sm" aria-describedby="env-execution-timeout-hint">
+                                                <div class="input-group-append">
+                                                    <select id="create-env-execution-timeout-unit" name="executionTimeoutUnit"
+                                                            class="form-control form-control-sm">
+                                                        <option value="h" selected>{{'execution timeout hours' | i}}</option>
+                                                        <option value="d">{{'execution timeout days' | i}}</option>
+                                                    </select>
+                                                </div>
+                                            </div>
+                                            <small class="form-text text-muted mb-0" id="env-execution-timeout-hint">{{'execution timeout hint' | i}}</small>
+                                        </div>
+                                    </div>
                                     <div class="form-row">
                                         <div class="form-group col-md-5 mb-0">
                                             <label for="create-env-template" class="col-form-label-sm">{{'guest template' | i}}</label>
@@ -2585,6 +2609,9 @@ export class Environments extends EnvironmentPage {
         modal.find("[name=firstMemberName]").val(first && first.name !== source.name ? first.name : "");
         modal.find("[name=firstMemberLabels]").val(formatInstanceLabels(first?.labels || source.labels, true));
         modal.find("[name=clone]").val(source.clone === "full" ? "full" : "linked");
+        const timeout = executionTimeoutParts(source.executionTimeout);
+        modal.find("#create-env-execution-timeout").val(timeout.value);
+        modal.find("#create-env-execution-timeout-unit").val(timeout.unit);
         modal.find("[name=projectUrl]").val(source.projectURL || "");
         modal.find("[name=projectPath]").val(source.projectPath || "");
         modal.find("[name=postCreate]").val(source.postCreate || "");
@@ -2868,6 +2895,14 @@ export class Environments extends EnvironmentPage {
         if (days !== DEFAULT_DEPLOYMENT_DAYS) {
             body.ttl = days + "d";
         }
+        const timeout = executionTimeoutValue(modal.find("#create-env-execution-timeout").val(),
+            modal.find("#create-env-execution-timeout-unit").val());
+        if (!timeout) {
+            this.showCreateStep(0);
+            this.showCreateError(I18N.i("invalid execution timeout"));
+            return;
+        }
+        body.executionTimeout = timeout;
         if (members.length > 1 || members[0].name !== name) {
             body.members = members;
         } else {

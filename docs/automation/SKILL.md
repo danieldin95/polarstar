@@ -178,7 +178,7 @@ curl -sk -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 | `post` | 跳过 | 只写日志告警，不覆盖主结果 |
 
 - `post` 由 EXIT trap 调用：`prepare/build/case` 任一 `die` 后仍会执行，用于收集产物/清理。
-- 每个脚本统一套 `timeout`，默认 prepare 30 min、build 60 min、case 4 h、post 10 min，可用 `LIGHTSTAR_TIMEOUT_<STAGE>` 覆盖。
+- 每个脚本统一套 `timeout`，默认 prepare 30 min、build 60 min、case 4 h、post 10 min，可用 `LIGHTSTAR_TIMEOUT_<STAGE>` 覆盖。环境参数 `executionTimeout`（如 `6h`、`2d`，默认 4h）由平台换算为 `LIGHTSTAR_TIMEOUT_CASE`；不修改环境 TTL。
 - **业务结果 = `case` 脚本的退出码**；详细报告（run.md、junit、tar 等）由项目自己写到它习惯的位置，路径写进 `PROJECT.md`，回收时从客户机取，平台不读项目文件。
 - 同一环境可重跑；清理只删自己标签的资源，不做全局 prune。
 

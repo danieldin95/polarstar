@@ -158,11 +158,12 @@ func (c *commands) environment(args []string) int {
 		}
 		var resp struct {
 			Environment struct {
-				Name         string `json:"name"`
-				Image        string `json:"image"`
-				InstanceName string `json:"instanceName"`
-				Owner        string `json:"owner"`
-				Project      struct {
+				Name             string `json:"name"`
+				Image            string `json:"image"`
+				InstanceName     string `json:"instanceName"`
+				Owner            string `json:"owner"`
+				ExecutionTimeout string `json:"executionTimeout"`
+				Project          struct {
 					Url        string `json:"url"`
 					Ref        string `json:"ref"`
 					Path       string `json:"path"`
@@ -199,6 +200,9 @@ func (c *commands) environment(args []string) int {
 		}
 		if env.Project.PostCreate != "" {
 			fmt.Printf("post     %s\n", env.Project.PostCreate)
+		}
+		if env.ExecutionTimeout != "" {
+			fmt.Printf("timeout  %s\n", env.ExecutionTimeout)
 		}
 		if env.Project.Auto != nil {
 			fmt.Printf("auto     %s\n", env.Project.Auto.Url)
@@ -318,6 +322,7 @@ func (c *commands) environmentCreate(args []string) int {
 	sshKey := fs.String("ssh-key", "", "")
 	repoPath := fs.String("path", "", "")
 	postCreate := fs.String("post-create", "", "")
+	executionTimeout := fs.String("execution-timeout", "", "case-stage timeout such as 4h or 2d")
 	autoURL := fs.String("auto-url", "", "")
 	autoRef := fs.String("auto-ref", "", "")
 	autoPath := fs.String("auto-path", "", "")
@@ -333,6 +338,11 @@ func (c *commands) environmentCreate(args []string) int {
 	if *templateName == "" && *image == "" || *projectURL == "" {
 		return c.missing("environment create <name> --template <template> --project-url <url>")
 	}
+	if value := strings.TrimSpace(*executionTimeout); value != "" {
+		if _, err := schema.ParseExecutionTimeout(value); err != nil {
+			return c.invalid(err)
+		}
+	}
 	body := map[string]interface{}{
 		"name": name,
 		"project": map[string]interface{}{
@@ -341,6 +351,9 @@ func (c *commands) environmentCreate(args []string) int {
 			"path":       *repoPath,
 			"postCreate": *postCreate,
 		},
+	}
+	if value := strings.TrimSpace(*executionTimeout); value != "" {
+		body["executionTimeout"] = value
 	}
 	if *templateName != "" {
 		body["template"] = *templateName

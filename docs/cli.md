@@ -672,7 +672,8 @@ starctl secret list
 starctl environment create app-dev --template ubuntu --clone full \
   --project-url git@github.com:acme/app.git --ref main \
   --secret gh-deploy --ssh-key ~/.ssh/id_ed25519.pub \
-  --path /home/ubuntu/app --post-create "make setup" --wait
+  --path /home/ubuntu/app --post-create "make setup" \
+  --execution-timeout 2d --wait
 
 # 2a) 自动化脚本放独立仓库（项目仓库与 star/auto 仓库分离）
 starctl environment create app-dev --template ubuntu \
@@ -700,6 +701,7 @@ starctl environment delete app-dev
 - 创建前会在宿主机执行 `git ls-remote` 预检 URL 与凭据，失败直接返回 422，不创建客户机。
 - 分支、标签和 Gerrit 补丁共用 `project.ref`。指定补丁时，单节点使用 `--ref refs/changes/18/98518/1`，集群使用 `--project-ref refs/changes/18/98518/1`。节点预检完整引用，客户机通过 `git fetch` 拉取并检出该补丁。独立自动化仓库的 `--auto-ref` 也支持相同格式。
 - REST API 可加 `?async=true`：立即返回 202 与 `taskId`，使用 `GET /api/v1/task/{id}` 或 `starctl task show <taskId>` 查看 `environment.create` 的目标、阶段、进度和错误。Dashboard 的 New Environment 使用此模式；不加参数的同步 API 和现有 CLI 创建流程保持兼容。
+- `executionTimeout`（执行超时，`--execution-timeout`）设置 `case` 阶段时长，支持 `4h` 或 `2d` 这类小时/天格式（1 小时至 365 天），默认 `4h`。页面创建/部署向导、REST API 和 `starctl environment create` / `starctl cluster environment create` 使用同一字段；它不会自动修改环境 TTL，长稳运行前请同时设置足够的 TTL。平台将其换算为 `LIGHTSTAR_TIMEOUT_CASE` 传给默认 runner。
 - 兼容旧调用：仍可用 `--image/--cpu/--mem`，但新用法应使用 `--template`（两者不能同时传）。
 - `environment clone <source> <new-name>` 调用 `POST /api/v1/environment/{name}/clone`：复制源环境的模板/镜像、clone 方式、项目（URL/ref/path/postCreate/auth）与 SSH 公钥，新环境重新 clone 仓库并跑引导；客户机磁盘不复制，源环境保持不变。
 - deploy key 由服务端生成并以 AES-GCM 加密保存在 `secrets.json`（主密钥为 `secret.key`）；API 只返回公钥，私钥不外泄。
