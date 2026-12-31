@@ -95,6 +95,9 @@ type Environment struct {
 	// persisted. The janitor reclaims the whole environment when it passes.
 	TTL       string `json:"ttl,omitempty"`
 	ExpiresAt string `json:"expiresAt,omitempty"`
+	// ExecutionTimeout bounds the case automation stage ("4h", "2d"). Empty
+	// keeps the runner's four-hour default.
+	ExecutionTimeout string `json:"executionTimeout,omitempty"`
 }
 
 // ListEnvironment is the API list envelope for environments.

@@ -39,7 +39,7 @@
 | --- | --- | --- | --- |
 | `10-prepare.sh` | prepare | `<命令>` | `1800` |
 | `20-build.sh` | build | `<命令>` | `3600` |
-| `30-case.sh` | case | `<命令>` | `14400` |
+| `30-case.sh` | case | `<命令>` | `14400`（可由环境 `executionTimeout` 覆盖） |
 | `90-post.sh` | post | `<命令>` | `600` |
 
 业务结果：`<case 脚本退出码>`；详细报告：`<项目自己的报告路径，如 tests/reports/<stamp>>`。

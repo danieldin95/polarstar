@@ -348,15 +348,16 @@ func (EnvV1) EnvironmentClone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := schema.Environment{
-		Name:      strings.TrimSpace(body.Name),
-		Labels:    maps.Clone(source.Labels),
-		Template:  source.Template,
-		Image:     source.Image,
-		Clone:     source.Clone,
-		Resources: source.Resources,
-		DataDisks: source.DataDisks,
-		Project:   cloneEnvironmentProject(source.Project),
-		SSHKeys:   append([]string(nil), source.SSHKeys...),
+		Name:             strings.TrimSpace(body.Name),
+		Labels:           maps.Clone(source.Labels),
+		Template:         source.Template,
+		Image:            source.Image,
+		Clone:            source.Clone,
+		Resources:        source.Resources,
+		DataDisks:        source.DataDisks,
+		ExecutionTimeout: source.ExecutionTimeout,
+		Project:          cloneEnvironmentProject(source.Project),
+		SSHKeys:          append([]string(nil), source.SSHKeys...),
 	}
 	delete(next.Labels, clusterEnvironmentLabel)
 	if next.Template != "" {
@@ -400,6 +401,10 @@ func prepareEnvironmentPlan(req schema.Environment) (environmentPlan, int, strin
 	req.Project.Path = strings.TrimSpace(req.Project.Path)
 	req.Project.Auth.Type = strings.TrimSpace(req.Project.Auth.Type)
 	req.Project.Auth.SecretRef = strings.TrimSpace(req.Project.Auth.SecretRef)
+	req.ExecutionTimeout = strings.TrimSpace(req.ExecutionTimeout)
+	if _, err := schema.ParseExecutionTimeout(req.ExecutionTimeout); err != nil {
+		return environmentPlan{}, http.StatusUnprocessableEntity, "invalid_execution_timeout", err
+	}
 	if req.Project.Auto != nil {
 		auto := req.Project.Auto
 		auto.Url = strings.TrimSpace(auto.Url)
@@ -978,14 +983,15 @@ func createProjectEnvironment(owner string, plan environmentPlan, progress func(
 	// same directory even if the default landing path changes between builds.
 	req.Project.Path = repoPath
 	cfg := bootstrap.Config{
-		Labels:     req.Labels,
-		User:       loginUser,
-		RepoURL:    req.Project.Url,
-		Ref:        req.Project.Ref,
-		RepoPath:   repoPath,
-		PostCreate: req.Project.PostCreate,
-		DeployKey:  privateKey,
-		KnownHosts: knownHosts,
+		Labels:           req.Labels,
+		User:             loginUser,
+		RepoURL:          req.Project.Url,
+		Ref:              req.Project.Ref,
+		RepoPath:         repoPath,
+		PostCreate:       req.Project.PostCreate,
+		ExecutionTimeout: req.ExecutionTimeout,
+		DeployKey:        privateKey,
+		KnownHosts:       knownHosts,
 	}
 	if req.Project.Auto != nil {
 		autoPath := strings.TrimSpace(req.Project.Auto.Path)

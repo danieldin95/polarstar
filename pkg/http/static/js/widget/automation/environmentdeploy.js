@@ -6,7 +6,7 @@ import {SavedSSHKeysWid} from "./savedsshkeys.js";
 import {readDataDisks, renderDataDisks} from "./environmentdisks.js";
 import {bindResourceNodes, environmentKeys, fillKeySelect, formatInstanceLabels, isSSHRepository,
     environmentSources, fillSources, instanceSource, selectedSource,
-    readInstanceLabels, visibilitySelect} from "./environmentfields.js";
+    readInstanceLabels, visibilitySelect, executionTimeoutParts, executionTimeoutValue} from "./environmentfields.js";
 
 export const DEFAULT_DEPLOYMENT_DAYS = 3;
 export const DEFAULT_DEPLOYMENT_TTL = `${DEFAULT_DEPLOYMENT_DAYS}d`;
@@ -97,6 +97,22 @@ export class EnvironmentDeployWid extends Widget {
                     ${visibilitySelect("deploy-visibility")}
                 </div>
               </div>
+              <div class="form-row">
+                <div class="form-group col-sm-5">
+                    <label for="deploy-execution-timeout">{{'execution timeout' | i}}</label>
+                    <div class="input-group input-group-sm">
+                        <input id="deploy-execution-timeout" type="number" min="1" max="8760" step="1"
+                               class="form-control" required aria-describedby="deploy-execution-timeout-hint">
+                        <div class="input-group-append">
+                            <select id="deploy-execution-timeout-unit" class="form-control">
+                                <option value="h">{{'execution timeout hours' | i}}</option>
+                                <option value="d">{{'execution timeout days' | i}}</option>
+                            </select>
+                        </div>
+                    </div>
+                    <small id="deploy-execution-timeout-hint" class="form-text text-muted">{{'execution timeout hint' | i}}</small>
+                </div>
+              </div>
               <div id="deploy-share"></div>
               <small id="deploy-visibility-hint" class="form-text text-muted mb-2" hidden>{{'deployment public hint' | i}}</small>
               <div id="deployment-placement" class="d-flex align-items-center mb-1">
@@ -177,6 +193,9 @@ export class EnvironmentDeployWid extends Widget {
         this.tab("basics");
         find("#environment-deploy-name").val(name);
         find("#deploy-ttl").val(base.ttl || base.expiresAt || DEFAULT_DEPLOYMENT_TTL);
+        const executionTimeout = executionTimeoutParts(base.executionTimeout);
+        find("#deploy-execution-timeout").val(executionTimeout.value);
+        find("#deploy-execution-timeout-unit").val(executionTimeout.unit);
         bindVisibility(this.host, "deploy");
         const placement = find("[data-deploy-member]");
         const refreshNodes = () => find("[data-deploy-source], #deploy-project-key, #deploy-auto-key")
@@ -328,6 +347,10 @@ export class EnvironmentDeployWid extends Widget {
             delete parameters.expiresAt;
             parameters.ttl = lifetime || DEFAULT_DEPLOYMENT_TTL;
         }
+        const timeout = executionTimeoutValue(find("#deploy-execution-timeout").val(),
+            find("#deploy-execution-timeout-unit").val());
+        if (!timeout) this.invalid("basics", "invalid execution timeout", find("#deploy-execution-timeout"));
+        parameters.executionTimeout = timeout;
         const memberNodes = Object.create(null);
         this.instances.forEach(({row, member, kind, entries, labels, disks, clone}, i) => {
             const target = parameters.members?.[i] || parameters;

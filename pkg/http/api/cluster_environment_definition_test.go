@@ -403,7 +403,7 @@ func TestEnvironmentDeploymentReadsRepositoryManifest(t *testing.T) {
 	})
 	oldReader := readEnvironmentDeploymentSource
 	readEnvironmentDeploymentSource = func(context.Context, schema.EnvironmentDeploymentSource) ([]byte, error) {
-		return []byte(`{"node":"node-a","template":"from-repo","ttl":"4h","sshKeys":["ssh-ed25519 AAAABASE"],` +
+		return []byte(`{"node":"node-a","template":"from-repo","ttl":"4h","executionTimeout":"2d","sshKeys":["ssh-ed25519 AAAABASE"],` +
 			`"project":{"url":"https://github.com/danieldin95/polar-env.git"}}`), nil
 	}
 	t.Cleanup(func() { readEnvironmentDeploymentSource = oldReader })
@@ -422,7 +422,8 @@ func TestEnvironmentDeploymentReadsRepositoryManifest(t *testing.T) {
 		Defaults schema.ClusterEnvironmentCreate
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Defaults.Template != "override" ||
-		result.Defaults.TTL != "4h" || strings.Join(result.Defaults.SSHKeys, ",") != "ssh-ed25519 AAAABASE" || result.Defaults.Node != "" {
+		result.Defaults.TTL != "4h" || result.Defaults.ExecutionTimeout != "2d" ||
+		strings.Join(result.Defaults.SSHKeys, ",") != "ssh-ed25519 AAAABASE" || result.Defaults.Node != "" {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	w = call(http.MethodPost, "/api/v1/cluster/envs/repo-env/deployments",
@@ -436,7 +437,7 @@ func TestEnvironmentDeploymentReadsRepositoryManifest(t *testing.T) {
 		if ok && record.State == "ready" {
 			if record.Spec.Template != "override" || record.Spec.Clone != "full" || record.Source == nil ||
 				record.Source.Path != "env.json" || record.Spec.Project.Ref != "feature" || record.Spec.Project.Url == "" ||
-				strings.Join(record.Spec.SSHKeys, ",") != "ssh-ed25519 AAAATEMP" {
+				record.Spec.ExecutionTimeout != "2d" || strings.Join(record.Spec.SSHKeys, ",") != "ssh-ed25519 AAAATEMP" {
 				t.Fatalf("resolved deployment = %+v", record)
 			}
 			break

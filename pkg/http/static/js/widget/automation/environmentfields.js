@@ -172,3 +172,27 @@ export function isSSHRepository(value) {
     return /^(ssh|git\+ssh|ssh\+git):\/\//i.test(url) ||
         (!url.includes("://") && /^(?:[^@\s/]+@)?(?:\[[^\]]+\]|[^:\s/]+):.+/.test(url));
 }
+
+export const DEFAULT_EXECUTION_TIMEOUT = "4h";
+
+// Execution timeout uses the same "4h"/"2d" canonical form as the API while
+// the form edits the number and hour/day unit separately.
+export function executionTimeoutParts(value) {
+    const match = /^([1-9]\d*)([hd])$/.exec(String(value || "").trim().toLowerCase());
+    if (!match) return {value: 4, unit: "h"};
+    return {value: Number(match[1]), unit: match[2]};
+}
+
+export function executionTimeoutValue(value, unit) {
+    const amount = Number(value);
+    const selected = String(unit || "h").toLowerCase();
+    if (!Number.isInteger(amount) || amount < 1) return "";
+    if (selected === "d" && amount <= 365) return `${amount}d`;
+    if (selected === "h" && amount <= 365 * 24) return `${amount}h`;
+    return "";
+}
+
+export function executionTimeoutText(value) {
+    const {value: amount, unit} = executionTimeoutParts(value);
+    return `${amount} ${I18N.i(unit === "d" ? "execution timeout days" : "execution timeout hours")}`;
+}

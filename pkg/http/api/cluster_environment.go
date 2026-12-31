@@ -240,6 +240,10 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_project",
 			fmt.Errorf("project.url is required")
 	}
+	req.ExecutionTimeout = strings.TrimSpace(req.ExecutionTimeout)
+	if _, err := schema.ParseExecutionTimeout(req.ExecutionTimeout); err != nil {
+		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_execution_timeout", err
+	}
 	expiresAt, err := schema.ResolveEnvironmentExpiry(time.Now(), req.TTL, req.ExpiresAt)
 	if err != nil {
 		return schema.ClusterEnvironmentRecord{}, http.StatusUnprocessableEntity, "invalid_ttl", err
@@ -487,14 +491,15 @@ func prepareClusterEnvironment(req schema.ClusterEnvironmentCreate, user schema.
 		specImage = ""
 	}
 	spec := schema.Environment{
-		Name:      req.Name,
-		Owner:     user.Name,
-		Template:  specTemplate,
-		Image:     specImage,
-		Clone:     specClone,
-		Project:   req.Project,
-		SSHKeys:   append([]string(nil), req.SSHKeys...),
-		Resources: specResources,
+		Name:             req.Name,
+		Owner:            user.Name,
+		Template:         specTemplate,
+		Image:            specImage,
+		Clone:            specClone,
+		Project:          req.Project,
+		SSHKeys:          append([]string(nil), req.SSHKeys...),
+		Resources:        specResources,
+		ExecutionTimeout: req.ExecutionTimeout,
 	}
 	now := time.Now().Format(time.RFC3339)
 	return schema.ClusterEnvironmentRecord{
@@ -1161,14 +1166,15 @@ func (Cluster) CloneClusterEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := schema.ClusterEnvironmentCreate{
-		Name:      body.Name,
-		Node:      "",
-		Template:  source.Spec.Template,
-		Image:     source.Spec.Image,
-		Clone:     source.Spec.Clone,
-		Project:   source.Spec.Project,
-		SSHKeys:   append([]string(nil), source.Spec.SSHKeys...),
-		Resources: source.Spec.Resources,
+		Name:             body.Name,
+		Node:             "",
+		Template:         source.Spec.Template,
+		Image:            source.Spec.Image,
+		Clone:            source.Spec.Clone,
+		Project:          source.Spec.Project,
+		SSHKeys:          append([]string(nil), source.Spec.SSHKeys...),
+		Resources:        source.Spec.Resources,
+		ExecutionTimeout: source.Spec.ExecutionTimeout,
 	}
 	for _, network := range source.Networks {
 		network.VNI, network.Segments = 0, nil

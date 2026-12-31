@@ -157,6 +157,14 @@ func validateDefinitionRequest(request *schema.ClusterEnvironmentDefinitionReque
 			return err
 		}
 	}
+	var timeout struct {
+		ExecutionTimeout string `json:"executionTimeout"`
+	}
+	if err := json.Unmarshal(request.Parameters, &timeout); err == nil {
+		if _, err := schema.ParseExecutionTimeout(timeout.ExecutionTimeout); err != nil {
+			return err
+		}
+	}
 	delete(object, "name")
 	clearEnvironmentPlacement(object)
 	clean, err := json.Marshal(object)
@@ -803,8 +811,8 @@ func (Cluster) EnvironmentPlacement(w http.ResponseWriter, r *http.Request) {
 		"members": members, "nodes": nodes, "envId": definition.ID, "envRevision": definition.Revision,
 		"defaults": map[string]any{
 			"template": spec.Template, "image": spec.Image, "clone": spec.Clone,
-			"ttl": spec.TTL, "expiresAt": spec.ExpiresAt, "project": spec.Project,
-			"sshKeys": spec.SSHKeys, "labels": spec.Labels, "dataDisks": spec.DataDisks,
+			"ttl": spec.TTL, "expiresAt": spec.ExpiresAt, "executionTimeout": spec.ExecutionTimeout,
+			"project": spec.Project, "sshKeys": spec.SSHKeys, "labels": spec.Labels, "dataDisks": spec.DataDisks,
 			"members": instances, "networks": spec.Networks, "resources": spec.Resources, "links": spec.Links,
 		},
 	})

@@ -1808,5 +1808,10 @@
   "save email": "Save email",
   "alert email required": "Enter an email address before enabling receiving.",
   "user alert email saved": "User receiving email saved.",
-  "admin user email hint": "Enabling and saving replaces the guest's subscriptions with deployment failures, deployment recoveries and automation failures for their own resources."
+  "admin user email hint": "Enabling and saving replaces the guest's subscriptions with deployment failures, deployment recoveries and automation failures for their own resources.",
+  "execution timeout": "Execution timeout",
+  "execution timeout hint": "Maximum run time for the case stage, in hours or days. Defaults to 4 hours; leave enough environment TTL for longer runs.",
+  "execution timeout hours": "Hours",
+  "execution timeout days": "Days",
+  "invalid execution timeout": "Enter a whole number of hours (1-8760) or days (1-365)."
 }
