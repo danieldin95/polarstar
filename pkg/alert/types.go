@@ -15,24 +15,28 @@ import (
 )
 
 const (
-	EventAccessDenied         = "security.access_denied"
-	EventNodeUnreachable      = "node.unreachable"
-	EventNodeRecovered        = "node.recovered"
-	EventDeploymentFailed     = "deployment.failed"
-	EventDeploymentRecovered  = "deployment.recovered"
-	EventAutomationFailed     = "automation.failed"
-	StateFiring               = "firing"
-	StateResolved             = "resolved"
-	StatusQueued              = "queued"
-	StatusSent                = "sent"
-	StatusFailed              = "failed"
-	SecurityStartTLS          = "starttls"
-	SecurityTLS               = "tls"
-	SecurityNone              = "none"
-	DefaultPort               = 587
-	DefaultCooldownMinutes    = 30
-	maxRecipients             = 20
-	maxConfiguredHistoryItems = 500
+	EventAccessDenied            = "security.access_denied"
+	EventNodeUnreachable         = "node.unreachable"
+	EventNodeRecovered           = "node.recovered"
+	EventNodeTemperature         = "node.temperature"
+	EventDeploymentFailed        = "deployment.failed"
+	EventDeploymentRecovered     = "deployment.recovered"
+	EventAutomationFailed        = "automation.failed"
+	StateFiring                  = "firing"
+	StateResolved                = "resolved"
+	StatusQueued                 = "queued"
+	StatusSent                   = "sent"
+	StatusFailed                 = "failed"
+	SecurityStartTLS             = "starttls"
+	SecurityTLS                  = "tls"
+	SecurityNone                 = "none"
+	DefaultPort                  = 587
+	DefaultCooldownMinutes       = 30
+	DefaultTemperatureThresholdC = 80.0
+	minTemperatureThresholdC     = 30.0
+	maxTemperatureThresholdC     = 125.0
+	maxRecipients                = 20
+	maxConfiguredHistoryItems    = 500
 )
 
 var ErrInvalidSettings = errors.New("invalid alert settings")
@@ -46,6 +50,7 @@ var allEvents = []string{
 	EventAccessDenied,
 	EventNodeUnreachable,
 	EventNodeRecovered,
+	EventNodeTemperature,
 	EventDeploymentFailed,
 	EventDeploymentRecovered,
 	EventAutomationFailed,
@@ -60,29 +65,31 @@ var defaultUserEvents = []string{
 // Settings is the public alert configuration. Password is accepted on write
 // and is never returned by the API; PasswordSet reports whether one is stored.
 type Settings struct {
-	Enabled         bool     `json:"enabled"`
-	Host            string   `json:"host"`
-	Port            int      `json:"port"`
-	Security        string   `json:"security"`
-	Username        string   `json:"username,omitempty"`
-	Password        string   `json:"password,omitempty"`
-	PasswordSet     bool     `json:"passwordSet"`
-	ClearPassword   bool     `json:"clearPassword,omitempty"`
-	From            string   `json:"from"`
-	Recipients      []string `json:"recipients"`
-	PublicURL       string   `json:"publicUrl,omitempty"`
-	CooldownMinutes int      `json:"cooldownMinutes"`
-	Events          []string `json:"events"`
+	Enabled               bool     `json:"enabled"`
+	Host                  string   `json:"host"`
+	Port                  int      `json:"port"`
+	Security              string   `json:"security"`
+	Username              string   `json:"username,omitempty"`
+	Password              string   `json:"password,omitempty"`
+	PasswordSet           bool     `json:"passwordSet"`
+	ClearPassword         bool     `json:"clearPassword,omitempty"`
+	From                  string   `json:"from"`
+	Recipients            []string `json:"recipients"`
+	PublicURL             string   `json:"publicUrl,omitempty"`
+	CooldownMinutes       int      `json:"cooldownMinutes"`
+	TemperatureThresholdC float64  `json:"temperatureThresholdC"`
+	Events                []string `json:"events"`
 }
 
 // DefaultSettings returns a disabled configuration with all built-in alert
 // types selected. Operators only need to fill in SMTP and recipients.
 func DefaultSettings() Settings {
 	return Settings{
-		Port:            DefaultPort,
-		Security:        SecurityStartTLS,
-		CooldownMinutes: DefaultCooldownMinutes,
-		Events:          slices.Clone(allEvents),
+		Port:                  DefaultPort,
+		Security:              SecurityStartTLS,
+		CooldownMinutes:       DefaultCooldownMinutes,
+		TemperatureThresholdC: DefaultTemperatureThresholdC,
+		Events:                slices.Clone(allEvents),
 	}
 }
 
@@ -100,6 +107,9 @@ func normalizeSettings(s Settings) Settings {
 	}
 	if s.CooldownMinutes == 0 {
 		s.CooldownMinutes = DefaultCooldownMinutes
+	}
+	if s.TemperatureThresholdC == 0 {
+		s.TemperatureThresholdC = DefaultTemperatureThresholdC
 	}
 	if s.Events == nil {
 		s.Events = slices.Clone(allEvents)
@@ -154,6 +164,10 @@ func validateSettings(s Settings, requireDelivery bool) (Settings, error) {
 	}
 	if s.CooldownMinutes < 1 || s.CooldownMinutes > 7*24*60 {
 		return s, invalidSettingsf("cooldown must be between 1 and 10080 minutes")
+	}
+	if s.TemperatureThresholdC < minTemperatureThresholdC || s.TemperatureThresholdC > maxTemperatureThresholdC {
+		return s, invalidSettingsf("temperature threshold must be between %.0f and %.0f degrees Celsius",
+			minTemperatureThresholdC, maxTemperatureThresholdC)
 	}
 	if containsHeaderBreak(s.Host) || containsHeaderBreak(s.Username) || containsHeaderBreak(s.From) || containsHeaderBreak(s.PublicURL) {
 		return s, invalidSettingsf("configuration values must not contain line breaks")

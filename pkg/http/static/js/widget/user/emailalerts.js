@@ -5,6 +5,7 @@ import {I18N} from "../../lib/i18n.js";
 const USER_EVENTS = [
     ["node.unreachable", "node unreachable alert", "alert-event-user-node-down"],
     ["node.recovered", "node recovered alert", "alert-event-user-node-up"],
+    ["node.temperature", "node temperature alert", "alert-event-user-node-temperature"],
     ["deployment.failed", "deployment failed alert", "alert-event-user-deploy-fail"],
     ["deployment.recovered", "deployment recovered alert", "alert-event-user-deploy-up"],
     ["automation.failed", "automation failed alert", "alert-event-user-automation"],

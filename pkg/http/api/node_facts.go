@@ -49,6 +49,7 @@ const (
 	procLoadAvgPath = "/proc/loadavg"
 	procUptimePath  = "/proc/uptime"
 	procMemInfoPath = "/proc/meminfo"
+	sysClassPath    = "/sys/class"
 )
 
 // nodeFactsInclude selects the optional blocks of GET /api/v1/node/facts.
@@ -365,6 +366,30 @@ func readLoadAverage(path string) (load1, load5 float64) {
 
 func readMemInfo(path string) (totalMiB, freeMiB, availableMiB uint64, ok bool) {
 	return metrics.ReadMemInfo(path)
+}
+
+func collectNodeTemperature(sysClass string) *schema.NodeTemperature {
+	reading, ok := metrics.ReadTemperature(sysClass)
+	if !ok {
+		return nil
+	}
+	result := &schema.NodeTemperature{
+		MaxC:     reading.MaxC,
+		PackageC: reading.PackageC,
+		CoreAvgC: reading.CoreAvgC,
+		GPUC:     reading.GPUC,
+	}
+	if len(reading.Sensors) > 0 {
+		result.Sensors = make([]schema.NodeTemperatureSensor, 0, len(reading.Sensors))
+		for _, sensor := range reading.Sensors {
+			result.Sensors = append(result.Sensors, schema.NodeTemperatureSensor{
+				Chip:  sensor.Chip,
+				Label: sensor.Label,
+				TempC: sensor.TempC,
+			})
+		}
+	}
+	return result
 }
 
 // readLoad1 is kept for callers that only need the one minute average.

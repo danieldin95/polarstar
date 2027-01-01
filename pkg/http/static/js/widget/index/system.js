@@ -51,6 +51,9 @@ export class SystemWid extends Widget {
         let memUsed = Math.max(0, memTotal - memFree);
         let memUsedPct = memTotal > 0 ? clamp(memUsed / memTotal * 100, 0, 100) : 0;
 
+        let tempC = Number(hyper.temperature);
+        let temperature = Number.isFinite(tempC) && tempC > 0 ? tempC.toFixed(1) + "°C" : "-";
+
         return {
             hyper: hyper,
             version: version,
@@ -65,6 +68,7 @@ export class SystemWid extends Widget {
             memUsedPct: Math.round(memUsedPct),
             memDash: (memUsedPct / 100 * RING_CIRCUMFERENCE).toFixed(2),
             memTone: tone(memUsedPct),
+            temperature: temperature,
         };
     }
 
@@ -129,6 +133,10 @@ export class SystemWid extends Widget {
                         <div class="dash-fact">
                             <span class="dash-fact-label">{{'cores' | i}}</span>
                             <span class="dash-fact-value">{{cpuNum}}</span>
+                        </div>
+                        <div class="dash-fact">
+                            <span class="dash-fact-label">{{'temperature' | i}}</span>
+                            <span class="dash-fact-value">{{temperature}}</span>
                         </div>
                         <div class="dash-fact">
                             <span class="dash-fact-label">{{'uptime' | i}}</span>

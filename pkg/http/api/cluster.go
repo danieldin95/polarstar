@@ -1293,7 +1293,25 @@ func refreshNode(name string) (schema.ClusterNode, error) {
 	service.SERVICE.Cluster.Observe(name, status, identity.Version, identity.Capabilities, &facts)
 	updated, _ := service.SERVICE.Cluster.Get(name)
 	logProbeTransition(name, previous, updated.Status)
+	logNodeTemperature(name, facts.Temperature)
 	return updated, nil
+}
+
+func logNodeTemperature(name string, temperature *schema.NodeTemperature) {
+	if temperature == nil || temperature.MaxC < 0 {
+		return
+	}
+	detail := fmt.Sprintf("Max: %.1f°C", temperature.MaxC)
+	if temperature.PackageC > 0 {
+		detail += fmt.Sprintf("\nPackage: %.1f°C", temperature.PackageC)
+	}
+	if temperature.CoreAvgC > 0 {
+		detail += fmt.Sprintf("\nCore average: %.1f°C", temperature.CoreAvgC)
+	}
+	if temperature.GPUC > 0 {
+		detail += fmt.Sprintf("\nGPU: %.1f°C", temperature.GPUC)
+	}
+	alert.NotifyNodeTemperature(name, temperature.MaxC, detail)
 }
 
 // logProbeTransition records a node changing probe state. The UI and the node
