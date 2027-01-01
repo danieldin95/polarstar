@@ -10,6 +10,7 @@ const charts = [
     ]},
     {id:"cpu", title:"cpu usage", icon:"cpu", series:[{key:"cpu", color:"#38a5f6"}]},
     {id:"memory", title:"memory usage", icon:"stack", series:[{key:"memory", color:"#a78bfa"}]},
+    {id:"temperature", title:"host temperature", icon:"thermometer", series:[{key:"temp", color:"#ef4444"}]},
     {id:"disk", title:"disk usage", icon:"hdd", series:[{key:"disk", color:"#20b486"}]},
     {id:"io", title:"disk i/o", icon:"hdd-stack", series:[
         {key:"diskRead", label:"disk read", color:"#38a5f6"}, {key:"diskWrite", label:"disk write", color:"#f59e0b"},
@@ -17,6 +18,7 @@ const charts = [
 ];
 const tr = key => escapeHtml(I18N.i(key));
 const percent = value => Number(value.toFixed(1)) + "%";
+const celsius = value => Number(value.toFixed(1)) + "°C";
 function bandwidth(bytes) {
     let value = bytes * 8;
     const units = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"];
@@ -129,9 +131,10 @@ export class NodeHistory {
             const {id, series, title} = chart;
             const root = this.root.find('[data-trend="' + id + '"]');
             const plot = root.find(".trend-plot");
+            const temperature = id === "temperature";
             const rate = id === "network" || id === "io";
-            const format = id === "io" ? formatRate : rate ? bandwidth : percent;
-            const valid = v => (id !== "io" || data?.diskIO) && Number.isFinite(v) && v >= 0 && (rate || v <= 100);
+            const format = temperature ? celsius : id === "io" ? formatRate : rate ? bandwidth : percent;
+            const valid = v => (id !== "io" || data?.diskIO) && Number.isFinite(v) && v >= 0 && (rate || temperature || v <= 100);
             const samples = points.filter(p => series.every(s => valid(p[s.key])));
             for (const s of series) {
                 const value = latest?.[s.key];
@@ -146,7 +149,7 @@ export class NodeHistory {
             let divisions = 4;
             if (span >= 86400 && width < 620) divisions = width < 400 ? 1 : 2;
             const opts = {
-                width, height: 176, hover:true, leftFormat:format, leftMax:rate ? 0 : 100,
+                width, height: 176, hover:true, leftFormat:format, leftMax:rate || temperature ? 0 : 100,
                 leftNice: id === "io" ? "rate" : undefined, pad:{left:rate ? 81 : 46},
                 fixedWindow:true, start:data.end - span, end:data.end, xTickStep:span / divisions,
                 maxGap:1.5 * data.interval, bucketSeconds:data.step > data.interval ? data.step : 0,

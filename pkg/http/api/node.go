@@ -264,10 +264,11 @@ func collectLocalFactsUncached() schema.NodeFacts {
 			AvailableMiB: availableMiB,
 			UsedPercent:  memoryUsedPercent(totalMiB, availableMiB),
 		},
-		Storage:   localStorageFacts(),
-		Instances: stats,
-		Status:    schema.NodeStatus{State: schema.NodeStateReady},
-		Labels:    map[string]string{},
+		Temperature: collectNodeTemperature(sysClassPath),
+		Storage:     localStorageFacts(),
+		Instances:   stats,
+		Status:      schema.NodeStatus{State: schema.NodeStateReady},
+		Labels:      map[string]string{},
 	}
 	return facts
 }

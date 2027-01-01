@@ -63,6 +63,7 @@ type HostPoint struct {
 	TX        float64 `json:"tx"`
 	DiskRead  float64 `json:"diskRead"`
 	DiskWrite float64 `json:"diskWrite"`
+	Temp      float64 `json:"temp"`
 	// Weights are sent only in raw node responses, before aggregation.
 	CPUTicks  float64 `json:"cpuTicks,omitempty"`
 	MemoryMiB float64 `json:"memoryMiB,omitempty"`
@@ -125,6 +126,7 @@ type hostCounters struct {
 	cpu   cpuTimes
 	net   map[string]netCounters
 	disks map[string]diskSectors
+	temp  float64
 }
 
 type diskSectors struct{ read, written uint64 }
@@ -160,9 +162,12 @@ func readDiskSectors(root string) map[string]diskSectors {
 }
 
 func counters(stat, sys, block string) hostCounters {
-	c := hostCounters{at: time.Now(), net: make(map[string]netCounters)}
+	c := hostCounters{at: time.Now(), net: make(map[string]netCounters), temp: -1}
 	c.cpu, _ = readCPU(stat)
 	c.disks = readDiskSectors(block)
+	if reading, ok := ReadTemperature(filepath.Dir(sys)); ok {
+		c.temp = reading.MaxC
+	}
 	for _, name := range physicalNICs(sys) {
 		dir := filepath.Join(sys, name, "statistics")
 		rx, rxErr := readUint(filepath.Join(dir, "rx_bytes"))
@@ -177,7 +182,7 @@ func counters(stat, sys, block string) hostCounters {
 }
 
 func (cur hostCounters) point(prev hostCounters, mem string, interval time.Duration) HostPoint {
-	p := HostPoint{Time: cur.at.Unix(), CPU: -1, Memory: -1, Disk: -1, RX: -1, TX: -1, DiskRead: -1, DiskWrite: -1}
+	p := HostPoint{Time: cur.at.Unix(), CPU: -1, Memory: -1, Disk: -1, RX: -1, TX: -1, DiskRead: -1, DiskWrite: -1, Temp: -1}
 	if total, free, available, ok := ReadMemInfo(mem); ok && total > 0 {
 		if available == 0 {
 			available = free
@@ -186,6 +191,9 @@ func (cur hostCounters) point(prev hostCounters, mem string, interval time.Durat
 			p.MemoryMiB = float64(total)
 			p.Memory = 100 * float64(total-available) / float64(total)
 		}
+	}
+	if cur.temp >= 0 {
+		p.Temp = cur.temp
 	}
 	elapsed := cur.at.Sub(prev.at)
 	if elapsed <= 0 || elapsed > 2*interval {
@@ -325,6 +333,7 @@ func plotHistory(now time.Time, window time.Duration, width int, interval int64,
 				b.TX = max(b.TX, p.TX)
 				b.DiskRead = max(b.DiskRead, p.DiskRead)
 				b.DiskWrite = max(b.DiskWrite, p.DiskWrite)
+				b.Temp = max(b.Temp, p.Temp)
 				continue
 			}
 		}

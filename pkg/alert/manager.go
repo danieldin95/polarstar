@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"slices"
 	"sort"
@@ -395,6 +396,10 @@ type recipientGroup struct {
 	audience   string
 }
 
+func isClusterWideNodeEvent(event string) bool {
+	return event == EventNodeUnreachable || event == EventNodeRecovered || event == EventNodeTemperature
+}
+
 // Notify enqueues one lifecycle notification. Firing incidents are suppressed
 // during their cooldown unless the caller asks to bypass it. A resolved event
 // is only delivered when the same incident was previously fired.
@@ -439,7 +444,7 @@ func (m *Manager) Notify(notification Notification) {
 		if ok && userSettings.Enabled && slices.Contains(userSettings.Events, notification.Type) {
 			addUserRecipient(userSettings)
 		}
-	} else if notification.Type == EventNodeUnreachable || notification.Type == EventNodeRecovered {
+	} else if isClusterWideNodeEvent(notification.Type) {
 		for _, userSettings := range m.users {
 			if userSettings.Enabled && slices.Contains(userSettings.Events, notification.Type) {
 				addUserRecipient(userSettings)
@@ -725,6 +730,56 @@ func (m *Manager) notifyNodeState(name, previous, current, detail string) {
 			Subject: "Node recovered: " + name,
 			Message: fmt.Sprintf("Node %s is ready again.", name),
 			Node:    name, Resource: name, Incident: "node:" + name,
+		})
+	}
+}
+
+// NotifyNodeTemperature raises or resolves a node overheat incident. The
+// threshold comes from the current alert settings so operators can tune it
+// without restarting the manager. A small fall-off band avoids flapping emails
+// when a sensor hovers around the threshold.
+func NotifyNodeTemperature(name string, temperature float64, detail string) {
+	if m := Default(); m != nil {
+		m.notifyNodeTemperature(name, temperature, detail)
+	}
+}
+
+func (m *Manager) notifyNodeTemperature(name string, temperature float64, detail string) {
+	name = strings.TrimSpace(name)
+	if name == "" || math.IsNaN(temperature) || math.IsInf(temperature, 0) || temperature < 0 {
+		return
+	}
+	m.mu.Lock()
+	threshold := m.settings.TemperatureThresholdC
+	m.mu.Unlock()
+	if threshold <= 0 {
+		threshold = DefaultTemperatureThresholdC
+	}
+	incident := "temperature:" + name
+	if temperature >= threshold {
+		severity := "warning"
+		if temperature >= threshold+10 {
+			severity = "critical"
+		}
+		message := fmt.Sprintf("Node %s temperature is %.1f°C, above the %.1f°C threshold.",
+			name, temperature, threshold)
+		if detail != "" {
+			message += "\n\n" + detail
+		}
+		m.Notify(Notification{
+			Type: EventNodeTemperature, State: StateFiring, Severity: severity,
+			Subject: "Node temperature high: " + name, Message: message,
+			Node: name, Resource: name, Incident: incident,
+		})
+		return
+	}
+	if temperature <= threshold-2 {
+		m.Notify(Notification{
+			Type: EventNodeTemperature, State: StateResolved, Severity: "info",
+			Subject: "Node temperature recovered: " + name,
+			Message: fmt.Sprintf("Node %s temperature is %.1f°C, below the %.1f°C threshold.",
+				name, temperature, threshold),
+			Node: name, Resource: name, Incident: incident,
 		})
 	}
 }

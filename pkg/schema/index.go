@@ -26,17 +26,18 @@ func shortCommit(commit string) string {
 }
 
 type Hyper struct {
-	Name       string  `json:"name"`
-	Host       string  `json:"host"`
-	Hostname   string  `json:"hostname"`
-	CpuNum     uint    `json:"cpuNum"`
-	CpuVendor  string  `json:"cpuVendor"`
-	CpuUtils   uint64  `json:"cpuUtils"`
-	MemTotal   uint64  `json:"memTotal"`
-	MemFree    uint64  `json:"memFree"`
-	MemCached  uint64  `json:"memCached"`
-	MemPercent float64 `json:"memPercent"`
-	UpTime     int64   `json:"uptime"`
+	Name        string  `json:"name"`
+	Host        string  `json:"host"`
+	Hostname    string  `json:"hostname"`
+	CpuNum      uint    `json:"cpuNum"`
+	CpuVendor   string  `json:"cpuVendor"`
+	CpuUtils    uint64  `json:"cpuUtils"`
+	MemTotal    uint64  `json:"memTotal"`
+	MemFree     uint64  `json:"memFree"`
+	MemCached   uint64  `json:"memCached"`
+	MemPercent  float64 `json:"memPercent"`
+	UpTime      int64   `json:"uptime"`
+	Temperature float64 `json:"temperature,omitempty"`
 }
 
 type Index struct {

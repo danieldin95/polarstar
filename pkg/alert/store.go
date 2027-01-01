@@ -19,17 +19,18 @@ const (
 )
 
 type settingsRecord struct {
-	Enabled         bool     `json:"enabled"`
-	Host            string   `json:"host,omitempty"`
-	Port            int      `json:"port"`
-	Security        string   `json:"security"`
-	Username        string   `json:"username,omitempty"`
-	SealedPassword  string   `json:"sealedPassword,omitempty"`
-	From            string   `json:"from,omitempty"`
-	Recipients      []string `json:"recipients,omitempty"`
-	PublicURL       string   `json:"publicUrl,omitempty"`
-	CooldownMinutes int      `json:"cooldownMinutes"`
-	Events          []string `json:"events"`
+	Enabled               bool     `json:"enabled"`
+	Host                  string   `json:"host,omitempty"`
+	Port                  int      `json:"port"`
+	Security              string   `json:"security"`
+	Username              string   `json:"username,omitempty"`
+	SealedPassword        string   `json:"sealedPassword,omitempty"`
+	From                  string   `json:"from,omitempty"`
+	Recipients            []string `json:"recipients,omitempty"`
+	PublicURL             string   `json:"publicUrl,omitempty"`
+	CooldownMinutes       int      `json:"cooldownMinutes"`
+	TemperatureThresholdC float64  `json:"temperatureThresholdC,omitempty"`
+	Events                []string `json:"events"`
 }
 
 type store struct {
@@ -84,7 +85,8 @@ func (s *store) loadSettings() (Settings, string, error) {
 		Security: record.Security, Username: record.Username,
 		PasswordSet: record.SealedPassword != "", From: record.From,
 		Recipients: record.Recipients, PublicURL: record.PublicURL,
-		CooldownMinutes: record.CooldownMinutes, Events: record.Events,
+		CooldownMinutes: record.CooldownMinutes, TemperatureThresholdC: record.TemperatureThresholdC,
+		Events: record.Events,
 	}
 	password := ""
 	if record.SealedPassword != "" {
@@ -110,7 +112,8 @@ func (s *store) saveSettings(settings Settings, password string) error {
 		Enabled: settings.Enabled, Host: settings.Host, Port: settings.Port,
 		Security: settings.Security, Username: settings.Username, SealedPassword: sealed,
 		From: settings.From, Recipients: settings.Recipients, PublicURL: settings.PublicURL,
-		CooldownMinutes: settings.CooldownMinutes, Events: settings.Events,
+		CooldownMinutes: settings.CooldownMinutes, TemperatureThresholdC: settings.TemperatureThresholdC,
+		Events: settings.Events,
 	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {

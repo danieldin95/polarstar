@@ -958,8 +958,10 @@ The **Email Alerts** button in the Cluster toolbar opens the manager-wide
 **Email sending settings**. Administrators configure the SMTP server, port,
 connection security (STARTTLS, TLS or none), username, password, sender,
 global recipients and Dashboard URL, then select which events may send mail:
-node unreachable, node recovered, deployment failed, deployment recovered,
-automation run failed and access denied.
+node unreachable, node recovered, node temperature high, deployment failed,
+deployment recovered, automation run failed and access denied. The
+**temperature alert threshold** defaults to 80°C; an alert fires when the
+hottest node sensor reaches it and resolves after dropping at least 2°C.
 
 **Access denied** (`security.access_denied`) goes only to global recipients.
 Select it after an upgrade if you already saved an event list. The first denial
@@ -987,8 +989,8 @@ automation failures for their own resources. The test-recipient list refreshes i
 Every account, including guests, can open **My email alerts** from the account
 menu to configure its own receiving email, enable switch and subscribed events.
 Personal receiving settings contain no SMTP credentials and are separate from
-the administrator's sending settings. Node unreachable/recovered events go to
-personal accounts subscribed to those events; deployment and automation alerts
+the administrator's sending settings. Node unreachable/recovered/temperature
+events go to personal accounts subscribed to those events; deployment and automation alerts
 go only to the owning account's subscribed address, so other users do not see
 their resource details. Global recipients continue to receive mail according
 to the administrator's event selection. Duplicate addresses are delivered once.

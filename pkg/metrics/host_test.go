@@ -25,6 +25,7 @@ func TestHostHistoryWindow(t *testing.T) {
 		if i == 125 {
 			p.TX = 7000
 			p.DiskWrite = 88
+			p.Temp = 88
 		}
 		s.record(p)
 	}
@@ -33,15 +34,16 @@ func TestHostHistoryWindow(t *testing.T) {
 		h.Points[0].Time != h.Start+10 || h.Latest.Time != end.Unix() || h.Latest.CPU != 2 {
 		t.Fatalf("wrong window, count %d, first %+v, latest %+v", len(h.Points), h.Points[0], h.Latest)
 	}
-	var cpu, rx, tx, read, write float64
+	var cpu, rx, tx, read, write, temp float64
 	for i, p := range h.Points {
 		if i > 0 && p.Time <= h.Points[i-1].Time {
 			t.Fatal("ring is out of order")
 		}
 		read, write = max(read, p.DiskRead), max(write, p.DiskWrite)
 		cpu, rx, tx = max(cpu, p.CPU), max(rx, p.RX), max(tx, p.TX)
+		temp = max(temp, p.Temp)
 	}
-	if read != 77 || write != 88 || cpu != 99 || rx != 9000 || tx != 7000 {
+	if read != 77 || write != 88 || cpu != 99 || rx != 9000 || tx != 7000 || temp != 88 {
 		t.Fatal("lost transient spike")
 	}
 	delta := s.RawHistory(end, end.Unix()-10)

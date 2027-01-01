@@ -35,6 +35,9 @@ func (h Hyper) Get(w http.ResponseWriter, r *http.Request) {
 	index := schema.Index{}
 	index.Version = schema.NewVersion()
 	index.Hyper = compute.NewHyper()
+	if reading, ok := metrics.ReadTemperature(sysClassPath); ok {
+		index.Hyper.Temperature = reading.MaxC
+	}
 	index.User, _ = GetUser(r)
 	index.User = service.PublicUser(index.User)
 	ResponseJson(w, index)

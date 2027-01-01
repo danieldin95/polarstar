@@ -139,6 +139,16 @@ func weightedUsage(a, wa, b, wb float64) float64 {
 	return (a*wa + b*wb) / (wa + wb)
 }
 
+func maxTemperature(a, b float64) float64 {
+	if a < 0 {
+		return b
+	}
+	if b < 0 {
+		return a
+	}
+	return max(a, b)
+}
+
 // Align nodes to the slowest reporting interval. Use the latest reading
 // from each node in each slot, then reduce peaks across complete totals.
 func sumHostHistory(series [][]metrics.HostPoint, step int64) []metrics.HostPoint {
@@ -177,6 +187,7 @@ func sumHostHistory(series [][]metrics.HostPoint, step int64) []metrics.HostPoin
 			p.TX = sumRate(p.TX, q.TX)
 			p.DiskRead = sumRate(p.DiskRead, q.DiskRead)
 			p.DiskWrite = sumRate(p.DiskWrite, q.DiskWrite)
+			p.Temp = maxTemperature(p.Temp, q.Temp)
 		}
 		if complete {
 			points = append(points, p)

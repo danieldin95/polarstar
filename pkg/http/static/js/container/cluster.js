@@ -369,6 +369,7 @@ export class Cluster extends Container {
             $(this.id("#alert-recipients")).val((settings.recipients || []).join("\n"));
             $(this.id("#alert-public-url")).val(settings.publicUrl || "");
             $(this.id("#alert-cooldown")).val(settings.cooldownMinutes || 30);
+            $(this.id("#alert-temperature-threshold")).val(settings.temperatureThresholdC || 80);
             const selected = new Set(Array.isArray(settings.events) ? settings.events : []);
             $(this.id("#alert-settings-modal [data-alert-event]")).each(function () {
                 $(this).prop("checked", selected.has($(this).val()));
@@ -508,6 +509,7 @@ export class Cluster extends Container {
             recipients,
             publicUrl: String($(this.id("#alert-public-url")).val() || "").trim(),
             cooldownMinutes: Number($(this.id("#alert-cooldown")).val() || 30),
+            temperatureThresholdC: Number($(this.id("#alert-temperature-threshold")).val() || 80),
             events,
         };
     }
@@ -1749,6 +1751,14 @@ export class Cluster extends Container {
                                                class="form-control form-control-sm">
                                     </div>
                                 </div>
+                                <div class="form-row">
+                                    <div class="form-group col-md-4">
+                                        <label for="alert-temperature-threshold">{{'temperature threshold' | i}}</label>
+                                        <input id="alert-temperature-threshold" type="number" min="30" max="125" step="0.5"
+                                               class="form-control form-control-sm" placeholder="80">
+                                        <small class="form-text text-muted">{{'temperature threshold hint' | i}}</small>
+                                    </div>
+                                </div>
                                 <div class="form-group">
                                     <label for="alert-public-url">{{'dashboard URL' | i}}</label>
                                     <input id="alert-public-url" type="url" class="form-control form-control-sm"
@@ -1816,6 +1826,11 @@ export class Cluster extends Container {
                                             <input id="alert-event-node-up" type="checkbox"
                                                    value="node.recovered" data-alert-event>
                                             <span>{{'node recovered alert' | i}}</span>
+                                        </label></div>
+                                        <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
+                                            <input id="alert-event-node-temperature" type="checkbox"
+                                                   value="node.temperature" data-alert-event>
+                                            <span>{{'node temperature alert' | i}}</span>
                                         </label></div>
                                         <div class="col-md-6 mb-2"><label class="alert-check alert-checkbox">
                                             <input id="alert-event-deploy-fail" type="checkbox"

@@ -98,8 +98,8 @@ func TestDashboardHistoryAll(t *testing.T) {
 	t.Cleanup(func() { SetLocalNodeEnabled(old) })
 	router := federationRouter()
 	end := time.Now().Unix() / hostStep * hostStep
-	a := metrics.HostPoint{Time: end, CPU: 20, CPUTicks: 100, Memory: 40, MemoryMiB: 300, Disk: 80, DiskBytes: 10, RX: 11, TX: 21, DiskRead: 51, DiskWrite: 71}
-	b := metrics.HostPoint{Time: end, CPU: 80, CPUTicks: 300, Memory: 80, MemoryMiB: 100, Disk: 20, DiskBytes: 20, RX: 12, TX: 22, DiskRead: 52, DiskWrite: 72}
+	a := metrics.HostPoint{Time: end, CPU: 20, CPUTicks: 100, Memory: 40, MemoryMiB: 300, Disk: 80, DiskBytes: 10, RX: 11, TX: 21, DiskRead: 51, DiskWrite: 71, Temp: 42}
+	b := metrics.HostPoint{Time: end, CPU: 80, CPUTicks: 300, Memory: 80, MemoryMiB: 100, Disk: 20, DiskBytes: 20, RX: 12, TX: 22, DiskRead: 52, DiskWrite: 72, Temp: 77}
 	for name, p := range map[string]metrics.HostPoint{"all": a, "second": b} {
 		server := adminNodeServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/api/v1/node/history" || r.URL.Query().Get("since") != "0" {
@@ -118,7 +118,7 @@ func TestDashboardHistoryAll(t *testing.T) {
 	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &h) != nil || h.Total != 3 || h.Reporting != 2 || h.Latest == nil || len(h.Points) != 1 || h.End-h.Start != 86400 || h.Interval != 10 {
 		t.Fatalf("wrong node coverage %d %s", resp.Code, resp.Body)
 	}
-	if p := h.Latest; p.CPU != 65 || p.Memory != 50 || p.Disk != 40 || p.RX != 23 || p.TX != 43 || p.DiskRead != 103 || p.DiskWrite != 143 || p.CPUTicks != 0 {
+	if p := h.Latest; p.CPU != 65 || p.Memory != 50 || p.Disk != 40 || p.RX != 23 || p.TX != 43 || p.DiskRead != 103 || p.DiskWrite != 143 || p.Temp != 77 || p.CPUTicks != 0 {
 		t.Fatalf("wrong combined values %+v", p)
 	}
 }

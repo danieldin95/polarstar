@@ -114,6 +114,21 @@ type NodeMemory struct {
 	UsedPercent  float64 `json:"usedPercent,omitempty"`
 }
 
+// NodeTemperature is the host temperature summary published in node facts.
+type NodeTemperature struct {
+	MaxC     float64                 `json:"maxC"`
+	PackageC float64                 `json:"packageC,omitempty"`
+	CoreAvgC float64                 `json:"coreAvgC,omitempty"`
+	GPUC     float64                 `json:"gpuC,omitempty"`
+	Sensors  []NodeTemperatureSensor `json:"sensors,omitempty"`
+}
+
+type NodeTemperatureSensor struct {
+	Chip  string  `json:"chip"`
+	Label string  `json:"label"`
+	TempC float64 `json:"tempC"`
+}
+
 // NodeStorage is one datastore summary.
 type NodeStorage struct {
 	Name      string `json:"name"`
@@ -160,6 +175,7 @@ type NodeFacts struct {
 	Capabilities  []string          `json:"capabilities"`
 	CPU           NodeCPU           `json:"cpu"`
 	Memory        NodeMemory        `json:"memory"`
+	Temperature   *NodeTemperature  `json:"temperature,omitempty"`
 	Storage       []NodeStorage     `json:"storage,omitempty"`
 	Network       *NodeNetwork      `json:"network,omitempty"`
 	Instances     NodeInstanceStats `json:"instances"`
