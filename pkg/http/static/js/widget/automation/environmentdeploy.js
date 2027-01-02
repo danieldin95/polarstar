@@ -98,13 +98,13 @@ export class EnvironmentDeployWid extends Widget {
                 </div>
               </div>
               <div class="form-row">
-                <div class="form-group col-sm-5">
+                <div class="form-group col-sm-6 mt-2 mb-2">
                     <label for="deploy-execution-timeout">{{'execution timeout' | i}}</label>
-                    <div class="input-group input-group-sm">
+                    <div class="input-group">
                         <input id="deploy-execution-timeout" type="number" min="1" max="8760" step="1"
-                               class="form-control" required aria-describedby="deploy-execution-timeout-hint">
+                               class="form-control form-control-sm" required aria-describedby="deploy-execution-timeout-hint">
                         <div class="input-group-append">
-                            <select id="deploy-execution-timeout-unit" class="form-control">
+                            <select id="deploy-execution-timeout-unit" class="form-control form-control-sm">
                                 <option value="h">{{'execution timeout hours' | i}}</option>
                                 <option value="d">{{'execution timeout days' | i}}</option>
                             </select>
@@ -112,8 +112,8 @@ export class EnvironmentDeployWid extends Widget {
                     </div>
                     <small id="deploy-execution-timeout-hint" class="form-text text-muted">{{'execution timeout hint' | i}}</small>
                 </div>
+                <div id="deploy-share" class="col-sm-6"></div>
               </div>
-              <div id="deploy-share"></div>
               <small id="deploy-visibility-hint" class="form-text text-muted mb-2" hidden>{{'deployment public hint' | i}}</small>
               <div id="deployment-placement" class="d-flex align-items-center mb-1">
                 <strong>{{'instance placement' | i}}</strong>

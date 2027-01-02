@@ -1948,24 +1948,6 @@ export class Environments extends EnvironmentPage {
                                     </div>
                                     <small class="form-text text-muted mb-2 mt-0" id="env-ttl-hint">{{'environment ttl hint' | i}}</small>
                                     <div class="form-row">
-                                        <div class="form-group col-md-4 mb-0">
-                                            <label for="create-env-execution-timeout" class="col-form-label-sm">{{'execution timeout' | i}}</label>
-                                            <div class="input-group input-group-sm">
-                                                <input id="create-env-execution-timeout" name="executionTimeoutValue" type="number"
-                                                       min="1" max="8760" step="1" required value="4"
-                                                       class="form-control form-control-sm" aria-describedby="env-execution-timeout-hint">
-                                                <div class="input-group-append">
-                                                    <select id="create-env-execution-timeout-unit" name="executionTimeoutUnit"
-                                                            class="form-control form-control-sm">
-                                                        <option value="h" selected>{{'execution timeout hours' | i}}</option>
-                                                        <option value="d">{{'execution timeout days' | i}}</option>
-                                                    </select>
-                                                </div>
-                                            </div>
-                                            <small class="form-text text-muted mb-0" id="env-execution-timeout-hint">{{'execution timeout hint' | i}}</small>
-                                        </div>
-                                    </div>
-                                    <div class="form-row">
                                         <div class="form-group col-md-5 mb-0">
                                             <label for="create-env-template" class="col-form-label-sm">{{'guest template' | i}}</label>
                                             <select id="create-env-template" name="template"
@@ -1984,7 +1966,25 @@ export class Environments extends EnvironmentPage {
                                             ${visibilitySelect("create-env-visibility")}
                                         </div>
                                     </div>
-                                    <div id="create-env-share"></div>
+                                    <div class="form-row">
+                                        <div class="form-group col-md-6 mt-2 mb-2">
+                                            <label for="create-env-execution-timeout">{{'execution timeout' | i}}</label>
+                                            <div class="input-group">
+                                                <input id="create-env-execution-timeout" name="executionTimeoutValue" type="number"
+                                                       min="1" max="8760" step="1" required value="4"
+                                                       class="form-control form-control-sm" aria-describedby="env-execution-timeout-hint">
+                                                <div class="input-group-append">
+                                                    <select id="create-env-execution-timeout-unit" name="executionTimeoutUnit"
+                                                            class="form-control form-control-sm">
+                                                        <option value="h" selected>{{'execution timeout hours' | i}}</option>
+                                                        <option value="d">{{'execution timeout days' | i}}</option>
+                                                    </select>
+                                                </div>
+                                            </div>
+                                            <small class="form-text text-muted mb-0" id="env-execution-timeout-hint">{{'execution timeout hint' | i}}</small>
+                                        </div>
+                                        <div id="create-env-share" class="col-md-6"></div>
+                                    </div>
                                     <small id="create-env-visibility-hint" class="form-text text-muted" hidden>{{'parameters public hint' | i}}</small>
                                     <small class="form-text text-muted">{{'placement at deployment' | i}}</small>
                                     <div class="form-group mb-0 mt-2">

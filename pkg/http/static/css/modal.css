@@ -273,6 +273,12 @@
     height: min(86vh, 660px);
 }
 
+#create-env-execution-timeout-unit,
+#deploy-execution-timeout-unit {
+    min-width: 5.5rem;
+    padding-right: 1.75rem;
+}
+
 #environment-deploy-modal .env-wizard-steps button:not(.active):not(:hover) {
     background: transparent;
 }
